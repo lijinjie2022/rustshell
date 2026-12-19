@@ -1,0 +1,1031 @@
+//! topbar: the macOS Dock (style macos / macos-dark). The app buttons leave the menu bar and stand as a floating pill at the
+//! bottom edge of the screen: an icon per pinned or running app, a dot under every app that has windows, the hovered icon
+//! grows a little, and the trash closes the row after a hairline, as on a Mac. Start, search, the tray and the clock stay on the
+//! menu bar.
+//! shortcut: the primary monitor only, no tooltips or previews (the menu bar keeps those).
+use super::*;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering}; // the trash state, shared with its helper
+
+/// The slot of the trash at the end of the row: not a BTNS index, which start at 1.
+const TRASH: i32 = -777;
+/// Opens what was dropped on an app icon, once the drop has returned: the shell is still inside its own drag loop while
+/// `Drop` runs, and a process started from there comes up late or not at all.
+const OPEN_DROPPED: u32 = WM_APP + 41;
+
+thread_local! {
+    static PENDING: RefCell<Vec<(i32, String)>> = const { RefCell::new(Vec::new()) }; // files dropped on an icon, waiting
+    static LAST_DROP: RefCell<Option<(i32, u64, u64)>> = const { RefCell::new(None) }; // cell, files, when: the last drop
+}
+
+/// Whether this is the same drop the pill just handled (same cell, same files, well under a second apart). The shell may
+/// deliver one drop twice — through the OLE target and through the legacy message — and acting twice would open the app
+/// twice or empty half the trash again.
+fn repeat(i: i32, files: &[String]) -> bool {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    files.hash(&mut h);
+    let now = (i, h.finish(), unsafe { GetTickCount64() });
+    LAST_DROP.with_borrow_mut(|last| {
+        let same = last.is_some_and(|(cell, hash, at)| cell == now.0 && hash == now.1 && now.2.wrapping_sub(at) < 10_000);
+        *last = Some(now);
+        same
+    })
+}
+
+thread_local! {
+    static EXT_GAP: Cell<i32> = const { Cell::new(-1) }; // an app dragged in from outside: the gap it would fill, -1 none
+    static EXT_APP: Cell<i32> = const { Cell::new(-1) }; // -1 not known yet, 0 a document, 1 an app
+    static EXT_DATA: RefCell<Option<IDataObject>> = const { RefCell::new(None) }; // the drag's data, to read the names from
+}
+
+/// Whether the drag in flight is an app. The names are read on the first hover rather than on entry: a source may only
+/// render its file list once the target has asked for it, and the answer decides between "opens in this app" and "joins
+/// the row".
+fn ext_is_app() -> bool {
+    match EXT_APP.get() {
+        1 => return true,
+        0 => return false,
+        _ => {}
+    }
+    let files = EXT_DATA.with_borrow(|d| d.as_ref().map(|o| unsafe { files_of(o) }).unwrap_or_default());
+    note(&format!("hover files={files:?}"));
+    if files.is_empty() {
+        return false; // nothing to judge yet: the next hover asks again
+    }
+    let app = files.iter().all(|f| is_app_file(f));
+    EXT_APP.set(i32::from(app));
+    app
+}
+
+/// Whether a dropped path is an app rather than a document: a shortcut, an exe, a web shortcut. Such a drop adds the app to
+/// the dock — the row opens a gap for it — while a document dropped on an icon is opened by that app.
+fn is_app_file(path: &str) -> bool {
+    let p = path.to_lowercase();
+    p.ends_with(".lnk") || p.ends_with(".exe") || p.ends_with(".url") || p.ends_with(".appref-ms")
+}
+
+/// The gap an incoming app would be inserted in (0..=apps()): before the first icon, between two, or after the last.
+fn gap_at(x: i32) -> i32 {
+    let (cell, gap, pad, _) = metrics();
+    ((x - pad + gap / 2) / (cell + gap)).clamp(0, apps())
+}
+
+thread_local! {
+    static DOCK: Cell<HWND> = const { Cell::new(null_mut()) };
+    static PEEK: Cell<bool> = const { Cell::new(false) }; // the pill is down to its sliver for a fullscreen app
+    static DOCK_Y: Cell<i32> = const { Cell::new(i32::MIN) }; // where the pill is now, so the slide can step from it
+    static CREATED: Cell<u64> = const { Cell::new(0) }; // when the window was made: its first seconds repaint on every tick
+    static HOT: Cell<i32> = const { Cell::new(NONE) }; // the slot under the pointer (a BTNS index, TRASH, or NONE)
+    static KEY: Cell<u64> = const { Cell::new(0) }; // what the last frame was drawn from: redraw only when it changes
+    static PRESS: Cell<(i32, i32, i32)> = const { Cell::new((NONE, 0, 0)) }; // the cell the left button went down on, and where
+    static DRAG: Cell<(i32, i32)> = const { Cell::new((NONE, 0)) }; // the cell being dragged and the pointer's x
+    static DROP: RefCell<Option<windows::Win32::System::Ole::IDropTarget>> = const { RefCell::new(None) }; // the OLE drop target
+}
+
+use windows::{
+    core::{Ref, implement},
+    Win32::{
+        Foundation::{HWND as WHWND, POINTL},
+        System::{
+            Com::{CoTaskMemFree, DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL},
+            Ole::{CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, OleInitialize, RegisterDragDrop, ReleaseStgMedium},
+            SystemServices::MODIFIERKEYS_FLAGS,
+        },
+        UI::Shell::{IShellItemArray, SHCreateShellItemArrayFromDataObject, SIGDN_FILESYSPATH},
+    },
+};
+/// The pill as an OLE drop target. A `DragAcceptFiles` window is not a target for the shell's own drag loop, which is what
+/// Windows uses everywhere: without this the window behind the pill takes the file and moves it to the Desktop.
+#[implement(IDropTarget)]
+struct Dropper {
+    hwnd: HWND,
+}
+
+impl Dropper {
+    /// Screen x of the pill's left edge.
+    fn left(&self) -> i32 {
+        let mut r: RECT = unsafe { zeroed() };
+        unsafe { GetWindowRect(self.hwnd, &mut r) };
+        r.left
+    }
+    /// Lights the cell under the pointer and says what a drop there would do: a copy into the app, a move into the trash.
+    /// An app coming in from outside is another gesture — it joins the row, so the row opens a gap where it would land.
+    fn over(&self, pt: &POINTL, eff: *mut DROPEFFECT) {
+        let x = pt.x - self.left();
+        if ext_is_app() {
+            let g = gap_at(x);
+            let mut redraw = EXT_GAP.replace(g) != g;
+            redraw |= HOT.replace(NONE) != NONE;
+            if redraw {
+                unsafe { InvalidateRect(self.hwnd, null(), 0) };
+            }
+            unsafe { *eff = DROPEFFECT_COPY };
+            return;
+        }
+        if EXT_GAP.replace(-1) >= 0 {
+            unsafe { InvalidateRect(self.hwnd, null(), 0) };
+        }
+        let i = unsafe { hit(self.hwnd, x) };
+        if HOT.replace(i) != i {
+            unsafe { InvalidateRect(self.hwnd, null(), 0) };
+        }
+        unsafe {
+            *eff = if i == TRASH {
+                DROPEFFECT_MOVE
+            } else if i != NONE {
+                DROPEFFECT_COPY
+            } else {
+                DROPEFFECT_NONE
+            };
+        }
+    }
+}
+
+impl IDropTarget_Impl for Dropper_Impl {
+    fn DragEnter(&self, data: Ref<'_, IDataObject>, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, eff: *mut DROPEFFECT) -> windows::core::Result<()> {
+        EXT_DATA.with_borrow_mut(|d| *d = data.as_ref().cloned());
+        EXT_APP.set(-1);
+        EXT_GAP.set(-1);
+        self.over(pt, eff);
+        Ok(())
+    }
+    fn DragOver(&self, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, eff: *mut DROPEFFECT) -> windows::core::Result<()> {
+        self.over(pt, eff);
+        Ok(())
+    }
+    fn DragLeave(&self) -> windows::core::Result<()> {
+        EXT_GAP.set(-1);
+        EXT_APP.set(-1);
+        EXT_DATA.with_borrow_mut(|d| *d = None);
+        HOT.set(NONE);
+        unsafe { InvalidateRect(self.hwnd, null(), 0) };
+        Ok(())
+    }
+    fn Drop(&self, data: Ref<'_, IDataObject>, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, eff: *mut DROPEFFECT) -> windows::core::Result<()> {
+        let x = pt.x - self.left();
+        // where the preview opened the gap; a drop that never hovered (the data arrived only at the drop) falls back to the
+        // cell under the pointer, so an app never lands at the front of the row by accident
+        let gap = if EXT_GAP.get() >= 0 { EXT_GAP.get() } else { gap_at(x) };
+        EXT_GAP.set(-1);
+        EXT_APP.set(-1);
+        EXT_DATA.with_borrow_mut(|d| *d = None);
+        let i = unsafe { hit(self.hwnd, x) };
+        let files: Vec<String> = match data.as_ref() {
+            Some(obj) => unsafe { files_of(obj) },
+            None => Vec::new(),
+        };
+        let app = !files.is_empty() && files.iter().all(|f| is_app_file(f));
+        log_drop(i, pt, &files);
+        // The shell can hand the same drop over twice (OLE target and the legacy message); the second one must not act.
+        if files.is_empty() || repeat(i, &files) {
+            unsafe { *eff = DROPEFFECT_NONE };
+            HOT.set(NONE);
+            unsafe { InvalidateRect(self.hwnd, null(), 0) };
+            return Ok(());
+        }
+        // an app dropped anywhere on the pill joins the row at the gap the preview showed, whatever pin sits under it
+        if app {
+            unsafe {
+                *eff = DROPEFFECT_COPY;
+                pin_at_gap(&files, gap);
+                HOT.set(NONE);
+                InvalidateRect(self.hwnd, null(), 0);
+            }
+            return Ok(());
+        }
+        unsafe {
+            *eff = if i == TRASH {
+                DROPEFFECT_MOVE
+            } else if i != NONE {
+                DROPEFFECT_COPY
+            } else {
+                DROPEFFECT_NONE
+            };
+            if i == TRASH {
+                recycle(&files);
+            } else if i != NONE {
+                // Not here: the shell is still in its drag loop, and a process started from inside it never shows up.
+                PENDING.with_borrow_mut(|p| p.extend(files.iter().map(|f| (i, f.clone()))));
+                PostMessageW(self.hwnd, OPEN_DROPPED, 0, 0);
+            } else {
+                files.iter().for_each(|f| pin_exe(f, ""));
+                refresh_buttons();
+            }
+            HOT.set(NONE);
+            InvalidateRect(self.hwnd, null(), 0);
+        }
+        Ok(())
+    }
+}
+
+/// Pins every dropped app and moves each new pin to the gap it was dropped on, so a drop between two icons lands there.
+unsafe fn pin_at_gap(files: &[String], gap: i32) {
+    let mut at = gap.max(0);
+    for f in files {
+        let before = apps();
+        pin_exe(f, "");
+        refresh_buttons();
+        if apps() > before {
+            let from = apps(); // a pin joins at the end of the row: from there it is moved into the gap
+            reorder(from, (at + 1).min(from));
+            at = (at + 1).min(apps());
+        }
+    }
+}
+
+/// One line per drop on the pill, in %TEMP%\topbar-dock.log: the cell it landed on, the point and the files. A drop that
+/// reaches nothing is otherwise silent, and the shell has already taken the file back by the time Drop returns.
+fn log_drop(i: i32, pt: &POINTL, files: &[String]) {
+    note(&format!("drop cell={i} pt={},{} files={files:?}", pt.x, pt.y));
+}
+
+/// One line into %TEMP%\topbar-dock.log, the only place a drop can explain itself: the shell has already taken the file
+/// back by the time the handler returns, and a wrong branch looks exactly like nothing at all.
+pub(crate) fn note(text: &str) {
+    use std::io::Write;
+    let path = std::env::temp_dir().join("topbar-dock.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 200_000) {
+        return;
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{:>8} {text}", unsafe { GetTickCount64() % 100_000_000 });
+    }
+}
+
+/// The paths a drag carries. Most sources render CF_HDROP; a drag that starts on a Start-menu entry, a search result or a
+/// jump list carries only the shell's item list, and reading that is the difference between "joined the row" and nothing.
+unsafe fn files_of(data: &IDataObject) -> Vec<String> {
+    let files = files_from_hdrop(data);
+    if files.is_empty() {
+        return files_from_items(data);
+    }
+    files
+}
+
+/// The file names in a drop's data object (CF_HDROP), released again before returning.
+unsafe fn files_from_hdrop(data: &IDataObject) -> Vec<String> {
+    let fmt = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+    let Ok(mut med) = data.GetData(&fmt) else { return Vec::new() };
+    let hd: HDROP = med.u.hGlobal.0;
+    let n = DragQueryFileW(hd, u32::MAX, null_mut(), 0);
+    let files: Vec<String> = (0..n)
+        .map(|i| {
+            let len = DragQueryFileW(hd, i, null_mut(), 0) as usize;
+            let mut b = vec![0u16; len + 1];
+            DragQueryFileW(hd, i, b.as_mut_ptr(), b.len() as u32);
+            String::from_utf16_lossy(&b[..len])
+        })
+        .collect();
+    ReleaseStgMedium(&mut med);
+    files
+}
+
+/// The paths behind a drag's item list, asked one item at a time: an entry without a file of its own (a store app, a search
+/// answer) simply contributes nothing, and the rest still join the row.
+unsafe fn files_from_items(data: &IDataObject) -> Vec<String> {
+    let Ok(items) = SHCreateShellItemArrayFromDataObject::<_, IShellItemArray>(data) else { return Vec::new() };
+    let Ok(n) = items.GetCount() else { return Vec::new() };
+    let mut files = Vec::new();
+    for i in 0..n {
+        let Ok(item) = items.GetItemAt(i) else { continue };
+        let Ok(name) = item.GetDisplayName(SIGDN_FILESYSPATH) else { continue };
+        let path = String::from_utf16_lossy(name.as_wide());
+        CoTaskMemFree(Some(name.0 as *const _));
+        if !path.is_empty() {
+            files.push(path);
+        }
+    }
+    files
+}
+
+/// The dock takes the app buttons away from the bar: macOS themes only, and only with the bar at the top (otherwise the two
+/// would sit on the same edge).
+pub(crate) fn wanted() -> bool {
+    matches!(style(), Style::Macos | Style::MacosDark) && at_top()
+}
+
+/// How many app buttons the dock shows: every button but Start, which stays on the menu bar.
+fn apps() -> i32 {
+    BTNS.with_borrow(|b| b.len() as i32 - 1).max(0)
+}
+
+thread_local! {
+    static SCALE: Cell<(i32, u64)> = const { Cell::new((-1, 0)) }; // the desktop's icon scale, and when it was read
+}
+
+/// The icon size of the wallpaper's icons, so that the dock's icons are exactly as big as the ones on the desktop: the same
+/// setting rust-explorer keeps (75 / 85 / 100 / 125 %, 100 unless the user changed it).
+fn desktop_scale() -> i32 {
+    let (v, at) = SCALE.get();
+    let now = unsafe { GetTickCount64() };
+    if v >= 0 && now.saturating_sub(at) < 2_000 {
+        return v;
+    }
+    let v = std::env::var_os("APPDATA")
+        .map(|a| PathBuf::from(a).join(r"rust-explorer\desktop-scale.txt"))
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .filter(|v| [75, 85, 100, 125].contains(v))
+        .unwrap_or(100);
+    SCALE.set((v, now));
+    v
+}
+
+/// One dock icon: smaller than a desktop icon, so the pill reads as a strip of its own rather than a second row of the desk.
+fn icon_px() -> i32 {
+    sc((26 * desktop_scale() + 50) / 100).max(1)
+}
+
+/// (cell side, gap between cells, padding at both ends, dock height): the cell and the pill grow with the icon.
+fn metrics() -> (i32, i32, i32, i32) {
+    let ic = icon_px();
+    let cell = ic + sc(12);
+    (cell, sc(6), sc(12), cell + sc(12))
+}
+
+/// The hairline and the air on both of its sides, before the trash.
+fn sep_w() -> i32 {
+    sc(15)
+}
+
+/// The pinned apps at the head of the row: an app that is only running stands after them, past a hairline of its own, so
+/// the shortcuts and the windows that are open read as two groups.
+fn pin_end() -> i32 {
+    let n = apps().max(0) as usize;
+    BTNS.with_borrow(|b| b.iter().skip(1).take(n).take_while(|b| b.pin.is_some()).count() as i32)
+}
+
+/// Whether the row is cut in two: pinned apps first, then the ones that are only running.
+fn cut(n: i32) -> bool {
+    let p = pin_end();
+    p > 0 && p < n
+}
+
+/// Left edge of cell `i` of `n` app cells: the apps first, then the trash one, pushed right past the hairline.
+fn cell_at(i: i32, n: i32) -> i32 {
+    let (cell, gap, pad, _) = metrics();
+    // a row with two groups carries one more hairline: everything past it moves over by that room
+    let extra = if cut(n) && i >= pin_end() { sep_w() } else { 0 };
+    if i < n {
+        pad + i * (cell + gap) + extra
+    } else {
+        pad + n * (cell + gap) - gap + sep_w() + gap + extra
+    }
+}
+
+/// Left edge of cell `i` of the row as it stands now.
+fn cell_x(i: i32) -> i32 {
+    cell_at(i, apps())
+}
+
+/// The whole pill: every app cell, the hairline, then the trash.
+fn width(n: i32) -> i32 {
+    if n <= 0 {
+        0
+    } else {
+        let (cell, _, pad, _) = metrics();
+        cell_at(n, n) + cell + pad
+    }
+}
+
+/// What the dock is showing now, so that a change (launch, close, hover) is the only reason to repaint it.
+fn key() -> u64 {
+    let mut h = HOT.get() as u32 as u64;
+    h = h.wrapping_mul(1_000_003).wrapping_add(pin_end() as u64); // a running app opens or closes: the row is cut elsewhere
+    h = h.wrapping_mul(1_000_003).wrapping_add(matches!(style(), Style::MacosDark) as u64); // light / dark swap
+    h = h.wrapping_mul(1_000_003).wrapping_add(bin_full() as u64);
+    h = h.wrapping_mul(1_000_003).wrapping_add((EXT_GAP.get() + 1) as u64); // an app dragged in opens a gap in the row
+    // the trash icons arrive from the helper: a frame drawn before them must not stay
+    h = h.wrapping_mul(1_000_003).wrapping_add(BIN_IC_EMPTY.load(Ordering::Relaxed) as u64);
+    h = h.wrapping_mul(1_000_003).wrapping_add(BIN_IC_FULL.load(Ordering::Relaxed) as u64);
+    h = h.wrapping_mul(1_000_003).wrapping_add(icon_px() as u64); // the desktop's icon size changed: the icons must follow
+    BTNS.with_borrow(|b| {
+        for b in b.iter().skip(1) {
+            h = h.wrapping_mul(1_000_003).wrapping_add(b.wins.len() as u64 + 1);
+            h = h.wrapping_mul(1_000_003).wrapping_add(b.wins.first().map_or(0, |&w| w as usize as u64));
+            // the icons arrive after the buttons do: without them in the key the first, empty frame would stay
+            let pin = b.pin.and_then(|p| PINS.with_borrow(|pins| pins.get(p).map(|p| p.icon as usize as u64))).unwrap_or(0);
+            h = h.wrapping_mul(1_000_003).wrapping_add(pin).wrapping_add(b.icon as usize as u64);
+        }
+    });
+    h
+}
+
+// The trash is the one thing the pill cannot answer itself: the shell is asked, and the shell can take seconds on a cold
+// machine (a first logon, a big bin). Asking from the drawing thread froze the whole bar — the first pill came up half a
+// minute late — so a helper thread asks and the frames read what it found. These are its findings, shared across threads.
+static BIN_N: AtomicI32 = AtomicI32::new(-1); // items in the trash, -1 while unknown
+static BIN_AT: AtomicU64 = AtomicU64::new(0); // when that was read
+static BIN_BUSY: AtomicBool = AtomicBool::new(false); // a read is in flight
+static BIN_IC_EMPTY: AtomicUsize = AtomicUsize::new(0); // the shell's icon for an empty bin, once loaded
+static BIN_IC_FULL: AtomicUsize = AtomicUsize::new(0); // and for a full one
+
+/// Asks the shell how many items the trash holds, and loads its two icons, on a thread of its own: the answer is a slow
+/// one, and the pill must not wait for it.
+fn read_bin() {
+    std::thread::spawn(|| {
+        // the two icons first: they are cheap, and the pill must not stand there with an empty trash cell while the count
+        // below waits for a busy shell
+        for (full, slot) in [(true, &BIN_IC_FULL), (false, &BIN_IC_EMPTY)] {
+            if slot.load(Ordering::Relaxed) != 0 {
+                continue;
+            }
+            let mut info: SHSTOCKICONINFO = unsafe { zeroed() };
+            info.cbSize = size_of::<SHSTOCKICONINFO>() as u32;
+            let id = if full { SIID_RECYCLERFULL } else { SIID_RECYCLER };
+            if unsafe { SHGetStockIconInfo(id, SHGSI_ICON | SHGSI_LARGEICON, &mut info) } == 0 {
+                slot.store(info.hIcon as usize, Ordering::Relaxed);
+            }
+        }
+        let mut q: SHQUERYRBINFO = unsafe { zeroed() };
+        q.cbSize = size_of::<SHQUERYRBINFO>() as u32;
+        let n = unsafe { if SHQueryRecycleBinW(null(), &mut q) == 0 { q.i64NumItems.clamp(0, i32::MAX as i64) as i32 } else { 0 } };
+        BIN_N.store(n, Ordering::Relaxed);
+        BIN_AT.store(unsafe { GetTickCount64() }, Ordering::Relaxed);
+        BIN_BUSY.store(false, Ordering::Relaxed);
+    });
+}
+
+/// Sets off a read unless one is already running.
+fn ask_bin() {
+    if !BIN_BUSY.swap(true, Ordering::Relaxed) {
+        read_bin();
+    }
+}
+
+/// What the trash holds, as of the last read: asked once a minute, never read on this thread.
+fn bin_full() -> bool {
+    let (n, at) = (BIN_N.load(Ordering::Relaxed), BIN_AT.load(Ordering::Relaxed));
+    let now = unsafe { GetTickCount64() };
+    if n < 0 || now.saturating_sub(at) >= 60_000 {
+        ask_bin();
+    }
+    n > 0
+}
+
+/// The shell's trash icon, empty or full: whatever the helper has loaded so far, nothing on the first frames.
+fn bin_icon(full: bool) -> HICON {
+    let slot = if full { &BIN_IC_FULL } else { &BIN_IC_EMPTY };
+    let ic = slot.load(Ordering::Relaxed);
+    if ic == 0 {
+        ask_bin(); // not here yet: it arrives on the next repaint, which the key change brings
+        return null_mut();
+    }
+    ic as HICON
+}
+
+fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+    RECT { left, top, right, bottom }
+}
+
+unsafe fn make() -> HWND {
+    let hi = GetModuleHandleW(null());
+    let class = wide("topbar_dock");
+    RegisterClassW(&WNDCLASSW { style: CS_DROPSHADOW, lpfnWndProc: Some(proc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: class.as_ptr(), ..zeroed() });
+    let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, class.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null());
+    CREATED.set(GetTickCount64());
+    // files dragged from a window land on an icon (the app opens them) or on the trash (they are deleted to it): the OLE
+    // target is what the shell's drag loop looks for; DragAcceptFiles stays for the legacy sources that post WM_DROPFILES
+    let target: IDropTarget = Dropper { hwnd: hw }.into();
+    let ole = OleInitialize(None); // the drop target needs COM on this thread; a second call is harmless (S_FALSE)
+    let reg = RegisterDragDrop(WHWND(hw), &target);
+    note(&format!("ole={} RegisterDragDrop ok={} err={:#x}", ole.is_ok(), reg.is_ok(), reg.as_ref().err().map_or(0, |e| e.code().0)));
+    if reg.is_ok() {
+        DROP.set(Some(target));
+    }
+    DragAcceptFiles(hw, 1);
+    for m in [WM_DROPFILES, 0x49 /* WM_COPYGLOBALDATA */] {
+        ChangeWindowMessageFilterEx(hw, m, MSGFLT_ALLOW, null_mut());
+    }
+    DOCK.set(hw);
+    hw
+}
+
+thread_local! {
+    static SLIDE_ON: Cell<bool> = const { Cell::new(false) }; // the fast slide timer (9) runs
+}
+
+/// How much of the pill stays on screen while it is down for a fullscreen app: enough to see and to aim at.
+fn peek_h() -> i32 {
+    sc(6)
+}
+
+/// Whether the window in front takes the whole screen — a fullscreen app, or a maximized one, which on this shell stops at
+/// our own bar and so never counts as fullscreen. Only then does the pill step down: a window that merely reaches over it
+/// keeps the pill where it is, floating on top, as the dock does on a Mac.
+unsafe fn crowded(x: i32, w: i32, y: i32) -> bool {
+    // the window this bar answers for, which is the one in front of this screen even while another screen holds the focus
+    let fg = appmenu::front();
+    if fg.is_null() || fg == DOCK.get() || fg == BAR.load(Relaxed) as HWND || IsWindowVisible(fg) == 0 || IsIconic(fg) != 0 {
+        return false;
+    }
+    // a window that handed its bar over is no longer maximized in the system's eyes, but it covers the screen all the same
+    if IsZoomed(fg) == 0 && !appmenu::holds(fg) {
+        return false;
+    }
+    let mut cls = [0u16; 64];
+    let n = GetClassNameW(fg, cls.as_mut_ptr(), 64).max(0) as usize;
+    if matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "topbar" | "topbar_dock") {
+        return false;
+    }
+    let mut r: RECT = zeroed();
+    GetWindowRect(fg, &mut r);
+    let cx = x + w / 2; // the pill's centre column: a window over it is what pushes the pill down
+    let hit = r.left < cx && r.right > cx && r.bottom > y;
+    hit
+}
+
+/// Creates, places, shows or hides the dock after the bar's every tick: it follows the style, the app buttons and the monitor.
+/// A fullscreen app owns the whole screen: the pill then steps down to a thin sliver on the screen's edge, which brings it back
+/// up while the pointer reaches for it and lets it down again when the pointer leaves.
+pub(crate) unsafe fn sync() {
+    let hw = DOCK.get();
+    if !wanted() || apps() <= 0 {
+        if !hw.is_null() && IsWindowVisible(hw) != 0 {
+            ShowWindow(hw, SW_HIDE);
+        }
+        if SLIDE_ON.replace(false) && !hw.is_null() {
+            KillTimer(hw, 9);
+        }
+        PEEK.set(false);
+        DOCK_Y.set(i32::MIN);
+        return;
+    }
+    let hw = if hw.is_null() { make() } else { hw };
+    if hw.is_null() {
+        return;
+    }
+    // an app dragged in opens one more cell for the length of the drag, so the gap it would fill has room
+    let (w, h) = (width(apps() + i32::from(EXT_GAP.get() >= 0)), metrics().3);
+    let mut mi: MONITORINFO = zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    GetMonitorInfoW(MonitorFromWindow(BAR.load(Relaxed) as HWND, MONITOR_DEFAULTTONEAREST), &mut mi);
+    let x = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2;
+    let down = mi.rcMonitor.bottom - h; // where it rests when nothing is fullscreen: flush with the screen's edge
+    let away = mi.rcMonitor.bottom - peek_h(); // down to a sliver: the rest is below the screen
+    let mut r: RECT = zeroed();
+    GetWindowRect(hw, &mut r);
+    let mut fresh = false; // just placed or just shown: its first frame must not wait for a change of `key()`
+    // the sliver and the pill alike keep it up while the pointer is on them, so it never runs away from the hand
+    let blocked = FULLSCREEN.load(Relaxed) || crowded(x, w, down); // a fullscreen app, or any window lying over the pill
+    let target = if blocked {
+        let mut p: POINT = zeroed();
+        GetCursorPos(&mut p);
+        let reach = p.y >= mi.rcMonitor.bottom - peek_h() && p.x >= x - sc(24) && p.x < x + w + sc(24);
+        let held = !PEEK.get() && p.y >= r.top && p.y < r.bottom && p.x >= r.left && p.x < r.right;
+        if reach || held {
+            down
+        } else {
+            away
+        }
+    } else {
+        down
+    };
+    // the slide: half of what is left each frame, snapped once it is a couple of pixels away. A reach for the edge jumps most
+    // of the way on the first frame instead: the pointer is already there, and half a glide reads as a late answer
+    let cur = if DOCK_Y.get() == i32::MIN { r.top } else { DOCK_Y.get() };
+    let left = target - cur;
+    let rising = target == down && cur == away;
+    let y = if left.abs() <= 3 {
+        target
+    } else if rising {
+        cur + left * 3 / 4
+    } else {
+        cur + left / 2
+    };
+    DOCK_Y.set(y);
+    // the pointer is watched every frame while a window owns the screen or the pill is moving: waiting for the bar's 250 ms
+    // tick before the slide even starts is what made a reach feel half a beat late
+    if y != target || blocked {
+        if !SLIDE_ON.replace(true) {
+            SetTimer(hw, 9, 15, None);
+        }
+    } else if SLIDE_ON.replace(false) {
+        KillTimer(hw, 9);
+    }
+    let peek = y >= away; // fully down: only the sliver is on screen, and it must not answer clicks
+    PEEK.set(peek);
+    if (r.left, r.top, r.right - r.left, r.bottom - r.top) != (x, y, w, h) {
+        SetWindowPos(hw, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        // rounded corners and the soft shadow are the window's own shape, so the wallpaper shows through the corners
+        SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, sc(22), sc(22)), 1);
+        fresh = true;
+    } else if IsWindowVisible(hw) == 0 {
+        ShowWindow(hw, SW_SHOWNOACTIVATE);
+        fresh = true;
+    }
+    if peek && HOT.replace(NONE) != NONE {
+        fresh = true; // nothing is hovered while the pill is away
+    }
+    // a pointer that left without a leave message (a jump, or the pill shown under a still cursor) would leave one icon lit:
+    // the tick clears the light as soon as the real cursor is elsewhere
+    if HOT.get() != NONE {
+        let mut p: POINT = zeroed();
+        let mut c: RECT = zeroed();
+        GetCursorPos(&mut p);
+        GetClientRect(hw, &mut c);
+        let pt = POINT { x: p.x - r.left, y: p.y - r.top };
+        let inside = pt.x >= c.left && pt.x < c.right && pt.y >= c.top && pt.y < c.bottom;
+        if !inside && HOT.replace(NONE) != NONE {
+            InvalidateRect(hw, null(), 0);
+        }
+    }
+    let k = key();
+    // A window that has just been made can reach the screen before its pins and icons are loaded, and nothing would repaint
+    // it afterwards (`key()` only reports changes). For the first seconds every tick paints it again, so it cannot stay blank.
+    let young = CREATED.get() != 0 && GetTickCount64().wrapping_sub(CREATED.get()) < 6000;
+    if fresh || young || KEY.replace(k) != k {
+        if fresh || young {
+            // A fresh pill is on screen at once and above whatever window went topmost meanwhile: the restarted desktop paints
+            // the wallpaper over the dock's spot, and an invalidate alone leaves the pill blank until something else redraws
+            // it. Redrawing it now is what makes the icons show up without waiting for a hover.
+            SetWindowPos(hw, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            RedrawWindow(hw, null(), null_mut(), RDW_INVALIDATE | RDW_UPDATENOW | RDW_ERASE);
+        } else {
+            InvalidateRect(hw, null(), 0);
+        }
+    }
+}
+
+/// The slot under client x: a BTNS index, TRASH, or NONE.
+unsafe fn hit(_hwnd: HWND, x: i32) -> i32 {
+    let (cell, _, _, _) = metrics();
+    let n = apps();
+    for i in 0..n {
+        let cx = cell_at(i, n);
+        if x >= cx && x < cx + cell {
+            return i + 1;
+        }
+    }
+    let tx = cell_at(n, n);
+    if x >= tx && x < tx + cell {
+        TRASH
+    } else {
+        NONE
+    }
+}
+
+/// The gap an icon released at client x would be dropped in (0..=apps()-1), the index `reorder` takes after adding one.
+unsafe fn drop_cell(x: i32) -> i32 {
+    let (cell, gap, pad, _) = metrics();
+    ((x - pad + gap / 2) / (cell + gap)).clamp(0, (apps() - 1).max(0))
+}
+
+/// Whether the button can be moved: only a pinned app lives in an order the bar keeps (a running app's button just stands
+/// where its pin is, or at the end).
+fn movable(i: i32) -> bool {
+    BTNS.with_borrow(|b| b.get(i as usize).is_some_and(|b| b.pin.is_some()))
+}
+
+/// Puts the dragged pin where it was dropped and saves the new order with the bar's own list, so the menu bar's buttons and
+/// the next start of the bar show it too.
+unsafe fn reorder(from: i32, to: i32) {
+    if from == to {
+        return;
+    }
+    let keys = BTNS.with_borrow(|b| (b.get(from as usize).and_then(key_for_button), b.get(to as usize).and_then(key_for_button)));
+    if let (Some(a), Some(b)) = keys {
+        reorder_buttons(a, b);
+        save_button_order();
+    }
+}
+
+/// Opens the Recycle Bin: our own window when it is installed, the shell's folder otherwise.
+unsafe fn open_bin() {
+    if let Some(pf) = std::env::var_os("ProgramFiles") {
+        let exe = PathBuf::from(pf).join(r"rust-explorer\rust-explorer.exe");
+        if exe.is_file() {
+            AllowSetForegroundWindow(u32::MAX);
+            let _ = Command::new(exe).arg("--bin").creation_flags(NO_WINDOW).spawn();
+            return;
+        }
+    }
+    ShellExecuteW(null_mut(), wide("open").as_ptr(), wide("explorer.exe").as_ptr(), wide("shell:RecycleBinFolder").as_ptr(), null(), SW_SHOWNORMAL);
+}
+
+/// Deletes dropped files to the Recycle Bin (restorable), the way a drop on the trash ends on a Mac.
+unsafe fn recycle(files: &[String]) {
+    let mut from: Vec<u16> = Vec::new();
+    for f in files {
+        from.extend(f.encode_utf16());
+        from.push(0);
+    }
+    if from.is_empty() {
+        return;
+    }
+    from.push(0); // the shell's list ends with an empty name
+    let mut op: SHFILEOPSTRUCTW = zeroed();
+    op.wFunc = FO_DELETE;
+    op.pFrom = from.as_ptr();
+    op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI) as u16;
+    SHFileOperationW(&mut op);
+    BIN_N.store(-1, Ordering::Relaxed); // the count is read again: the bin's icon has to show the new state
+    ask_bin();
+}
+
+/// What each cell holds while an icon is dragged: the dragged one is gone from its place, the ones after it close up, and a
+/// zero opens where it would land — so the row itself shows the target, the way a Mac's dock does.
+fn drag_layout(n: i32, src: i32, to: i32) -> Vec<i32> {
+    let mut v: Vec<i32> = (1..=n).filter(|&i| i != src).collect();
+    let hole = (to - 1).clamp(0, v.len() as i32) as usize;
+    v.insert(hole, 0);
+    v
+}
+
+/// Which cell holds what while an app from outside hovers over the row: a zero opens at the gap it would fill, and every
+/// icon from there on steps one cell right — the same picture an icon dragged inside the row makes.
+fn ext_layout(n: i32, g: i32) -> Vec<i32> {
+    (0..n + 1).map(|j| if j == g { 0 } else if j < g { j + 1 } else { j }).collect()
+}
+
+unsafe fn paint(hwnd: HWND) {
+    let mut ps: PAINTSTRUCT = zeroed();
+    let dc = BeginPaint(hwnd, &mut ps);
+    let mut cr: RECT = zeroed();
+    GetClientRect(hwnd, &mut cr);
+    SetBkMode(dc, TRANSPARENT as i32);
+    let light = matches!(style(), Style::Macos);
+    // the frosted panel: a white sheet on the light theme, smoked glass on the dark one -- a pane a little lighter than the
+    // bar it hangs under, the way a Mac dock reads -- with a hairline rim
+    let pill = if light { mix(pal().bg, 0xFFFFFF, 0.72) } else { mix(pal().bg, 0xFFFFFF, 0.16) };
+    let rim = if light { mix(pal().line, 0xFFFFFF, 0.45) } else { mix(pal().line, 0xFFFFFF, 0.35) };
+    fill(dc, cr, rim, sc(22));
+    fill(dc, rect(1, 1, cr.right - 1, cr.bottom - 1), pill, sc(21));
+
+    let (cell, gap, pad, h) = metrics();
+    let top = (h - cell) / 2;
+    let drag = DRAG.get();
+    let hot = if drag.0 == NONE { HOT.get() } else { NONE }; // while dragging, the icon follows the pointer instead
+    let fg = GetForegroundWindow();
+    let chip = |r: RECT, on: bool| {
+        // the hovered icon stands on a slightly darker tile, like the magnified slot of a Mac dock
+        if on {
+            fill(dc, r, mix(pill, pal().hover, 0.85), sc(14));
+        }
+    };
+    let n = apps();
+    // a drag under way reorders the row as the pointer moves: the hole follows the pointer from cell to cell. An app dragged
+    // in from outside opens the same kind of hole, in the cell it would be inserted at.
+    let ext = EXT_GAP.get();
+    let m = n + i32::from(ext >= 0);
+    let slots = if drag.0 != NONE && movable(drag.0) {
+        Some(drag_layout(n, drag.0, drop_cell(drag.1) + 1))
+    } else if ext >= 0 {
+        Some(ext_layout(n, ext))
+    } else {
+        None
+    };
+    BTNS.with_borrow(|btns| {
+        for j in 0..m {
+            let i = match &slots { Some(s) => s.get(j as usize).copied().unwrap_or(0), None => j + 1 };
+            let x = cell_at(j, m);
+            let r = rect(x, top, x + cell, top + cell);
+            if i == 0 {
+                // the slot the dragged icon would land in: a ring sunk into the pill, wide enough to show around the icon
+                // that rides under the pointer, so the target is never in doubt
+                let m2 = sc(2);
+                fill(dc, rect(r.left + m2, r.top + m2, r.right - m2, r.bottom - m2), mix(pill, pal().accent, 0.62), sc(13));
+                let o = m2 + sc(2);
+                fill(dc, rect(r.left + o, r.top + o, r.right - o, r.bottom - o), mix(pill, pal().accent, 0.10), sc(11));
+                continue;
+            }
+            let Some(b) = btns.get(i as usize) else { continue };
+            let on = hot == i;
+            chip(r, on);
+            let act = b.wins.contains(&fg);
+            let ic = match b.pin {
+                Some(p) => PINS.with_borrow(|pins| pins.get(p).map_or(null_mut(), |p| p.icon)),
+                None => b.icon,
+            };
+            let ic = if ic.is_null() { b.wins.first().map_or(ic, |&w| icon_of(w)) } else { ic };
+            let isz = (icon_px() as f32 * if on { 1.14 } else { 1.0 }) as i32;
+            if !ic.is_null() {
+                DrawIconEx(dc, (r.left + r.right) / 2 - isz / 2, (r.top + r.bottom) / 2 - isz / 2, ic, isz, isz, 0, null_mut(), DI_NORMAL);
+            }
+            if !b.wins.is_empty() {
+                let d = sc(5);
+                let cx = (r.left + r.right) / 2;
+                let dot = if act { pal().accent } else { mix(pal().text, pill, 0.15) };
+                fill(dc, rect(cx - d / 2, r.bottom + sc(2), cx + d / 2, r.bottom + sc(2) + d), dot, d);
+            }
+        }
+    });
+
+    // the hairline between the shortcuts and the apps that are only open, then the row's own cells
+    let line = mix(pill, if light { pal().line } else { pal().dim }, 0.55);
+    let cutn = pin_end();
+    let two = cutn > 0 && cutn < m;
+    if two {
+        let px = pad + cutn * (cell + gap) - gap + sep_w() / 2;
+        fill(dc, rect(px, top + sc(12), px + 1, top + cell - sc(12)), line, 0);
+    }
+    // the hairline, then the trash: the same chip, with the shell's icon for an empty or a full bin
+    let sx = pad + m * (cell + gap) - gap + sep_w() / 2 + if two { sep_w() } else { 0 };
+    fill(dc, rect(sx, top + sc(12), sx + 1, top + cell - sc(12)), line, 0);
+    let tx = cell_at(m, m);
+    let tr = rect(tx, top, tx + cell, top + cell);
+    let on = hot == TRASH;
+    chip(tr, on);
+    let full = bin_full();
+    let ic = bin_icon(full);
+    let isz = (icon_px() as f32 * if on { 1.14 } else { 1.0 }) as i32;
+    if !ic.is_null() {
+        DrawIconEx(dc, (tr.left + tr.right) / 2 - isz / 2, (tr.top + tr.bottom) / 2 - isz / 2, ic, isz, isz, 0, null_mut(), DI_NORMAL);
+    }
+
+    // a drag in progress: the hole in the row shows where it lands, and the icon itself rides under the pointer
+    if drag.0 != NONE {
+        let mut p: POINT = zeroed();
+        GetCursorPos(&mut p);
+        let mut wr: RECT = zeroed();
+        GetWindowRect(hwnd, &mut wr);
+        let ic = BTNS.with_borrow(|b| {
+            b.get(drag.0 as usize).map(|b| match b.pin {
+                Some(i) => PINS.with_borrow(|pins| pins.get(i).map_or(b.icon, |p| p.icon)),
+                None => b.icon,
+            })
+        });
+        if let Some(ic) = ic.filter(|ic| !ic.is_null()) {
+            let s = (icon_px() as f32 * 1.12) as i32;
+            DrawIconEx(dc, p.x - wr.left - s / 2, top + cell / 2 - s / 2, ic, s, s, 0, null_mut(), DI_NORMAL);
+        }
+    }
+    // a pill that stepped down for a fullscreen app leaves only its top edge on screen: a tab as long as the pill itself marks
+    // where to reach, and it stays readable on a white window as well as on a dark one
+    if PEEK.get() {
+        let hh = peek_h();
+        let e = sc(4);
+        fill(dc, rect(e, 0, cr.right - e, hh), mix(pal().bg, pal().text, 0.26), hh / 2);
+    }
+    EndPaint(hwnd, &mut ps);
+}
+
+unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let x = (lp & 0xffff) as i16 as i32;
+    let y = (lp >> 16) as i16 as i32;
+    match msg {
+        WM_PAINT => paint(hwnd),
+        WM_ERASEBKGND => return 1,
+        // the slide's own frame timer: it runs only while the pill is moving
+        WM_TIMER if wp == 9 => sync(),
+        WM_MOUSEMOVE => {
+            let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+            TrackMouseEvent(&mut tme);
+            let now = hit(hwnd, x);
+            if HOT.replace(now) != now {
+                InvalidateRect(hwnd, null(), 0);
+            }
+            // moved with the button down: a click becomes a drag of that icon along the row
+            let (p, x0, y0) = PRESS.get();
+            let (d, _) = DRAG.get();
+            if p != NONE && d == NONE && (x - x0).abs() + (y - y0).abs() > sc(6) && movable(p) {
+                DRAG.set((p, x));
+                InvalidateRect(hwnd, null(), 0);
+            } else if d != NONE {
+                DRAG.set((d, x));
+                InvalidateRect(hwnd, null(), 0);
+            }
+        }
+        WM_MOUSELEAVE => {
+            HOT.set(NONE);
+            InvalidateRect(hwnd, null(), 0);
+        }
+        // the press only arms the cell: the click (or the drag) is decided on release. The sliver of a pill that stepped
+        // down for a fullscreen app answers no click at all: there the pointer only asks it to come back up
+        WM_LBUTTONDOWN => {
+            if PEEK.get() {
+                return 0;
+            }
+            let i = hit(hwnd, x);
+            if i != NONE {
+                PRESS.set((i, x, y));
+                SetCapture(hwnd);
+            }
+        }
+        WM_LBUTTONUP => {
+            let (p, _, _) = PRESS.get();
+            let (d, dx) = DRAG.get();
+            PRESS.set((NONE, 0, 0));
+            DRAG.set((NONE, 0));
+            if GetCapture() == hwnd {
+                ReleaseCapture();
+            }
+            if d != NONE {
+                reorder(d, drop_cell(dx) + 1);
+                InvalidateRect(hwnd, null(), 0);
+            } else if p == TRASH {
+                open_bin();
+            } else if p != NONE {
+                // the same click the menu bar's app button answers: launch the pin, or raise / minimize / step through windows
+                let wins = BTNS.with_borrow(|b| b.get(p as usize).map_or(0, |b| b.wins.len()));
+                if wins > 1 {
+                    // several windows of one app: the picker opens above this very icon, not under the menu bar
+                    let mut r: RECT = zeroed();
+                    GetWindowRect(hwnd, &mut r);
+                    let cx = r.left + cell_x(p - 1) + metrics().0 / 2;
+                    app_menu_at(hwnd, p, Some((cx, r.top)), true);
+                } else {
+                    click(p, true, false);
+                }
+            }
+        }
+        WM_CAPTURECHANGED => {
+            if PRESS.replace((NONE, 0, 0)) != (NONE, 0, 0) || DRAG.replace((NONE, 0)) != (NONE, 0) {
+                InvalidateRect(hwnd, null(), 0);
+            }
+        }
+        // right: the app's own menu (windows, pin, open, close) above the dock, the trash's menu on the trash
+        WM_RBUTTONDOWN => {
+            if PEEK.get() {
+                return 0;
+            }
+            let i = hit(hwnd, x);
+            let mut r: RECT = zeroed();
+            GetWindowRect(hwnd, &mut r);
+            let (cell, _, _, _) = metrics();
+            if i == TRASH {
+                let cx = r.left + cell_at(apps(), apps()) + cell / 2;
+                let full = bin_full();
+                let items = vec![
+                    fly::MItem::new(t!("Открыть корзину", "Open the Recycle Bin", ja: "ごみ箱を開く", pt: "Abrir a Lixeira", zh: "打开回收站")),
+                    fly::MItem::new(t!("Очистить корзину", "Empty the Recycle Bin", ja: "ごみ箱を空にする", pt: "Esvaziar a Lixeira", zh: "清空回收站")).danger(),
+                ];
+                fly::menu_over(cx, r.top, None, items, move |k| {
+                    if k == 0 {
+                        open_bin();
+                    } else if full {
+                        // the shell's own confirmation (no silent wipe), then the icon turns empty at once
+                        SHEmptyRecycleBinW(null_mut(), null(), 0);
+                        BIN_N.store(0, Ordering::Relaxed);
+                        BIN_AT.store(GetTickCount64(), Ordering::Relaxed);
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                });
+            } else if i != NONE {
+                let cx = r.left + cell_x(i - 1) + cell / 2;
+                app_menu_at(hwnd, i, Some((cx, r.top)), true);
+            }
+        }
+        // what was dropped on an icon, opened now that the shell's drag loop has returned
+        OPEN_DROPPED => {
+            let pending = PENDING.with_borrow_mut(std::mem::take);
+            for (i, f) in pending {
+                open_with(i, &f);
+            }
+        }
+        // files dropped from a window: on an icon they open in that app, on the trash they are deleted to it, between the
+        // icons an app joins the row, as on a Mac
+        WM_DROPFILES => {
+            // with the OLE target registered this never fires; kept for a source that still posts it
+            if DROP.with_borrow(|d| d.is_some()) {
+                return 0;
+            }
+            let hd = wp as HDROP;
+            let mut pt: POINT = zeroed();
+            DragQueryPoint(hd, &mut pt);
+            let n = DragQueryFileW(hd, u32::MAX, null_mut(), 0);
+            let files: Vec<String> = (0..n)
+                .map(|i| {
+                    let len = DragQueryFileW(hd, i, null_mut(), 0) as usize;
+                    let mut b = vec![0u16; len + 1];
+                    DragQueryFileW(hd, i, b.as_mut_ptr(), b.len() as u32);
+                    String::from_utf16_lossy(&b[..len])
+                })
+                .collect();
+            DragFinish(hd);
+            let i = hit(hwnd, pt.x);
+            note(&format!("legacy cell={i} files={files:?}"));
+            if repeat(i, &files) {
+                return 0;
+            }
+            if !files.is_empty() && files.iter().all(|f| is_app_file(f)) {
+                pin_at_gap(&files, gap_at(pt.x));
+            } else if i == TRASH {
+                recycle(&files);
+            } else if i != NONE {
+                // the same deferral as the OLE target: a process started inside the drag loop never comes up
+                PENDING.with_borrow_mut(|p| p.extend(files.iter().map(|f| (i, f.clone()))));
+                PostMessageW(hwnd, OPEN_DROPPED, 0, 0);
+            } else {
+                files.iter().for_each(|f| pin_exe(f, ""));
+                refresh_buttons();
+            }
+            InvalidateRect(hwnd, null(), 0);
+        }
+        _ => return DefWindowProcW(hwnd, msg, wp, lp),
+    }
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pill_holds_one_cell_per_app_and_the_trash() {
+        let (cell, gap, pad, _) = metrics();
+        assert_eq!(width(0), 0);
+        assert_eq!(width(1), 2 * pad + 2 * cell + gap + sep_w());
+        assert_eq!(width(3), 2 * pad + 4 * cell + 3 * gap + sep_w());
+    }
+}
