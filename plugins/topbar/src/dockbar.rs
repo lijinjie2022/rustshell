@@ -331,9 +331,11 @@ fn desktop_scale() -> i32 {
     v
 }
 
-/// One dock icon: smaller than a desktop icon, so the pill reads as a strip of its own rather than a second row of the desk.
+/// One dock icon, at the desktop's own size (`apply_icon_size` in rust-explorer asks for the same 32 px). Anything smaller
+/// than 32 lands between the frames an icon file actually carries, and the shell has to resample to get there: that
+/// resample is what looked soft.
 fn icon_px() -> i32 {
-    sc((26 * desktop_scale() + 50) / 100).max(1)
+    sc((32 * desktop_scale() + 50) / 100).max(1)
 }
 
 /// (cell side, gap between cells, padding at both ends, dock height): the cell and the pill grow with the icon.
@@ -484,6 +486,9 @@ fn bin_icon_at(full: bool, px: i32) -> HICON {
     let src = bin_icon(full);
     if src.is_null() {
         return src;
+    }
+    if px == 32 {
+        return src; // the shell''s own bin frame, drawn untouched
     }
     BIN_SIZED.with_borrow_mut(|m| *m.entry((full, px)).or_insert_with(|| unsafe { scale_icon(src, px) }))
 }
@@ -812,12 +817,12 @@ unsafe fn paint(hwnd: HWND) {
             let isz = (icon_px() as f32 * if on { 1.14 } else { 1.0 }) as i32;
             let ic = match b.pin {
                 Some(p) => {
-                    let i = PINS.with_borrow(|pins| pins.get(p).map_or(null_mut(), |p| pin_icon_at(&p.lnk, &p.target, isz)));
+                    let i = PINS.with_borrow(|pins| pins.get(p).map_or(null_mut(), |p| pin_icon_at(&p.lnk, &p.target, icon_px(), isz)));
                     if i.is_null() { PINS.with_borrow(|pins| pins.get(p).map_or(null_mut(), |p| p.icon)) } else { i }
                 }
                 None => {
                     let exe = b.wins.first().map_or(String::new(), |&w| exe_of(w));
-                    let i = icon_at_path(&exe, isz);
+                    let i = icon_at_path(&exe, icon_px(), isz);
                     if !i.is_null() {
                         i
                     } else {
@@ -870,7 +875,7 @@ unsafe fn paint(hwnd: HWND) {
         let ic = BTNS.with_borrow(|b| {
             b.get(drag.0 as usize).map(|b| match b.pin {
                 Some(i) => PINS.with_borrow(|pins| pins.get(i).map_or(b.icon, |p| {
-                    let at = pin_icon_at(&p.lnk, &p.target, s);
+                    let at = pin_icon_at(&p.lnk, &p.target, icon_px(), s);
                     if at.is_null() { p.icon } else { at }
                 })),
                 None => b.icon,

@@ -1155,30 +1155,24 @@ fn icon_px() -> i32 {
 /// Icon of a file, shortcut (its target's icon, no arrow) or shell item ("shell:AppsFolder\<app id>") rendered by the
 /// shell at exactly `px` pixels, the way Explorer gets its icons. Null if the shell has none.
 ///
-/// The shell is asked for a picture several times larger (`SIIGBF_BIGGERSIZEOK`: the original 256 px frame when the exe
-/// has one) and the shrink to `px` is done here with GDI+ bicubic. Letting the shell hand back a bitmap already sized to
-/// `px` is what made small icons soft: its own downscale is nearest-ish and throws the fine detail away.
+/// Asked for exactly the size that will be painted, without `SIIGBF_BIGGERSIZEOK`: an icon file carries a hand-tuned frame
+/// for each size it supports (16, 32, 48, 256), and taking the 256 px artwork and shrinking it here throws the pixel grid
+/// of the small frame away — which is what made the dock's icons look softer than the desktop's.
 unsafe fn item_icon(path: &str, px: i32) -> HICON {
     use windows::Win32::{
         Foundation::SIZE,
-        UI::Shell::{IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY},
+        UI::Shell::{IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY},
     };
     let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide(path).as_ptr()), None) else { return null_mut() };
     let Ok(f) = item.cast::<IShellItemImageFactory>() else { return null_mut() };
-    let want = (px * 4).clamp(64, 256); // enough source pixels that the bicubic shrink has something to work with
-    let Ok(bmp) = f.GetImage(SIZE { cx: want, cy: want }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK) else { return null_mut() };
+    let Ok(bmp) = f.GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY) else { return null_mut() };
     let color = bmp.0 as HBITMAP;
     let mask = CreateBitmap(px, px, 1, 1, null()); // ignored: the 32-bit colour bitmap carries the alpha
     let mut ii = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
     let ic = CreateIconIndirect(&mut ii);
     DeleteObject(mask);
     DeleteObject(color);
-    if ic.is_null() || want == px {
-        return ic;
-    }
-    let small = scale_icon(ic, px);
-    DestroyIcon(ic);
-    small
+    ic
 }
 
 /// `src` resampled to exactly px x px: GDI+ bicubic, 32-bit alpha kept. `DrawIconEx` stretches whatever size an icon
@@ -1221,22 +1215,33 @@ thread_local! {
     static SIZED_ICONS: RefCell<HashMap<(String, i32), HICON>> = RefCell::new(HashMap::new()); // app icons per path and pixel size
 }
 
-/// App icon at an arbitrary pixel size, cached by path and size: the dock draws its icons larger than the bar's, and this
-/// is what keeps them from being stretched copies of the bar's smaller ones.
-pub(crate) unsafe fn icon_at_path(path: &str, px: i32) -> HICON {
+/// App icon at `px` pixels, taken from the frame loaded at `native` (the dock's resting size) and cached by path and size:
+/// the resting cell draws the icon file's own frame untouched, and a hovered cell grows that same frame by a hair instead
+/// of asking the shell for a second, resampled one.
+pub(crate) unsafe fn icon_at_path(path: &str, native: i32, px: i32) -> HICON {
     if path.is_empty() {
         return null_mut();
     }
-    SIZED_ICONS.with_borrow_mut(|m| *m.entry((path.to_string(), px)).or_insert_with(|| item_icon(path, px)))
+    SIZED_ICONS.with_borrow_mut(|m| {
+        *m.entry((path.to_string(), px)).or_insert_with(|| {
+            let ic = item_icon(path, native);
+            if ic.is_null() || px == native {
+                return ic;
+            }
+            let scaled = scale_icon(ic, px);
+            DestroyIcon(ic);
+            scaled
+        })
+    })
 }
 
 /// Pinned app's icon at the dock's size, taken from the shortcut (its target's own icon, no shortcut arrow).
-pub(crate) unsafe fn pin_icon_at(lnk: &[u16], target: &str, px: i32) -> HICON {
-    let ic = icon_at_path(&resolve_cmd(&wstr_of(lnk)), px);
+pub(crate) unsafe fn pin_icon_at(lnk: &[u16], target: &str, native: i32, px: i32) -> HICON {
+    let ic = icon_at_path(&resolve_cmd(&wstr_of(lnk)), native, px);
     if !ic.is_null() || target.is_empty() {
         return ic;
     }
-    icon_at_path(target, px)
+    icon_at_path(target, native, px)
 }
 
 fn forget_sized_icons() {

@@ -68,12 +68,13 @@ modifier state so `M` can mean two different things, and `rs-shell` registers th
 Also fixed there: the `"topbar\0"` class name held a literal NUL byte instead of the `\0` escape, which made the file
 read as binary to tooling (it compiled either way).
 
-## 2026-12-19 — dock icons drawn at their own size
+## 2026-12-19 — dock icons at the desktop's size
 
-The dock loads its own icons instead of borrowing the bar's: 26 px (30 px while hovered) came from a 24 px handle that
-`DrawIconEx` stretched, which is where the softness came from.
+The dock used to paint 26 px icons from the bar's 24 px handles, stretched by `DrawIconEx`, and then briefly from 256 px
+artwork shrunk by hand. Neither is the frame an icon file carries for small sizes, so both read as soft next to the
+desktop's icons.
 
 | File | Change |
 |---|---|
-| `plugins/topbar/src/main.rs` | `item_icon` asks the shell for a picture up to 256 px (`SIIGBF_BIGGERSIZEOK`) and shrinks it here; new `scale_icon` does that with GDI+ high-quality bicubic; `icon_at_path` / `pin_icon_at` cache one icon per path and pixel size, dropped when the pins reload. |
-| `plugins/topbar/src/dockbar.rs` | App cells, the drag ghost and the trash draw icons requested at the exact size they paint; the trash's 32 px stock icon is resampled the same way and cached. |
+| `plugins/topbar/src/dockbar.rs` | Icons are 32 px, the size `apply_icon_size` gives the desktop, so a cell shows the same frame the desktop shows. The pill grows with them: cell 44 px, pill 56 px at 100 % DPI. |
+| `plugins/topbar/src/main.rs` | `item_icon` asks the shell for exactly the size that will be painted, without `SIIGBF_BIGGERSIZEOK`, so Windows hands back its own frame for that size instead of a resampled one. `icon_at_path` / `pin_icon_at` load at the resting size and grow that frame with GDI+ bicubic only for the hovered cell; both cache per path and size. `scale_icon` remains for the hovered trash. |
