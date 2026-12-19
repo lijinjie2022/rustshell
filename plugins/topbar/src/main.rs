@@ -577,20 +577,26 @@ fn vol_tip() -> String {
     }
 }
 
+/// The size of the small popup that holds `s`: the text measured in the tip font, plus its padding.
+unsafe fn tip_size(s: &str) -> (i32, i32) {
+    let tw = TIPWND.get();
+    let (dc, f) = (GetDC(tw), tip_font());
+    let of = SelectObject(dc, f);
+    let mut r = RECT { left: 0, top: 0, right: sc(280), bottom: 0 };
+    DrawTextW(dc, wide(s).as_ptr(), -1, &mut r, DT_CALCRECT | DT_NOPREFIX | DT_WORDBREAK);
+    SelectObject(dc, of);
+    DeleteObject(f);
+    ReleaseDC(tw, dc);
+    (r.right + sc(16), r.bottom + sc(10))
+}
+
 /// Shows `s` in a small rounded popup above the bar, centered on screen x `cx`.
 unsafe fn show_tip(s: String, cx: i32) {
     let tw = TIPWND.get();
     if s.is_empty() || tw.is_null() {
         return;
     }
-    let (dc, f) = (GetDC(tw), tip_font());
-    let of = SelectObject(dc, f);
-    let mut r = RECT { left: 0, top: 0, right: sc(280), bottom: 0 };
-    DrawTextW(dc, wide(&s).as_ptr(), -1, &mut r, DT_CALCRECT | DT_NOPREFIX | DT_WORDBREAK);
-    SelectObject(dc, of);
-    DeleteObject(f);
-    ReleaseDC(tw, dc);
-    let (w, h) = (r.right + sc(16), r.bottom + sc(10));
+    let (w, h) = tip_size(&s);
     TIP.set(s);
     SetWindowRgn(tw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(8), rr(8)), 1);
     if vert() {
@@ -602,6 +608,30 @@ unsafe fn show_tip(s: String, cx: i32) {
     let x = (cx - w / 2).min(GetSystemMetrics(SM_CXSCREEN) - w - sc(4)).max(sc(4));
     SetWindowPos(tw, HWND_TOPMOST, x, if at_top() { bar_h() - bar_off() + sc(6) } else { bar_top() + bar_off() - h - sc(6) }, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(tw, null(), 1);
+}
+
+/// The bar's popup, placed over the dock instead: `s` centered on screen x `cx`, its bottom edge on screen y `bottom`.
+/// A Mac dock names what the pointer rests on, so the hovered icon carries the app's name above it.
+pub(crate) unsafe fn dock_tip(s: String, cx: i32, bottom: i32) {
+    let tw = TIPWND.get();
+    if s.is_empty() || tw.is_null() {
+        return;
+    }
+    let (w, h) = tip_size(&s);
+    TIP.set(s);
+    SetWindowRgn(tw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(8), rr(8)), 1);
+    let x = (cx - w / 2).clamp(sc(4), (GetSystemMetrics(SM_CXSCREEN) - w - sc(4)).max(sc(4)));
+    let y = (bottom - h).max(sc(4));
+    SetWindowPos(tw, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(tw, null(), 1);
+}
+
+/// Takes the dock's label off the screen. The popup is the bar's own, so this is only ever called for a label the dock put up.
+pub(crate) unsafe fn hide_dock_tip() {
+    let tw = TIPWND.get();
+    if !tw.is_null() && IsWindowVisible(tw) != 0 {
+        ShowWindow(tw, SW_HIDE);
+    }
 }
 
 // ---------- Alt+Tab switcher: a grid of the open windows with live previews, most recently used first (#92) ----------

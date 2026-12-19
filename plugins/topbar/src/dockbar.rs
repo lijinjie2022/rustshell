@@ -541,10 +541,11 @@ unsafe fn make_mag() -> HWND {
     m
 }
 
-/// Takes the magnified copy off the screen.
+/// Takes the magnified copy off the screen, and the name it carries.
 fn stop_mag() {
     MAG_CELL.set(NONE);
     MAG_STEP.set(MAG_STEPS);
+    unsafe { hide_dock_tip() };
     let m = MAG.get();
     if m.is_null() {
         return;
@@ -564,8 +565,18 @@ fn stop_mag() {
 unsafe fn update_mag() {
     let dock = DOCK.get();
     let hot = HOT.get();
-    if dock.is_null() || hot == NONE || hot == TRASH || PEEK.get() || DRAG.get().0 != NONE {
+    if dock.is_null() || hot == NONE || PEEK.get() || DRAG.get().0 != NONE {
         stop_mag();
+        return;
+    }
+    let (cell, _, _, h) = metrics();
+    let mut wr: RECT = zeroed();
+    if hot == TRASH {
+        // the trash keeps the row's size, but its name still goes up over the pill
+        stop_mag();
+        GetWindowRect(dock, &mut wr);
+        let cx = wr.left + cell_at(apps(), apps()) + cell / 2;
+        dock_tip(t!("Корзина", "Recycle Bin", ja: "ごみ箱", pt: "Lixeira", zh: "回收站").into(), cx, wr.top - sc(6));
         return;
     }
     if MAG_CELL.replace(hot) != hot {
@@ -593,8 +604,6 @@ unsafe fn update_mag() {
             m
         }
     };
-    let (cell, _, _, h) = metrics();
-    let mut wr: RECT = zeroed();
     GetWindowRect(dock, &mut wr);
     let cx = wr.left + cell_at(hot - 1, apps()) + cell / 2;
     let baseline = wr.top + (h - cell) / 2 + cell / 2 + base / 2; // the resting icons' bottom edge
@@ -608,6 +617,8 @@ unsafe fn update_mag() {
         SetTimer(dock, MAG_TIMER, 12, None);
     } else {
         KillTimer(dock, MAG_TIMER);
+        // the icon has reached its size: the app's name goes above it, as on a Mac
+        dock_tip(tip_text(hot), cx, y - sc(6));
     }
 }
 
