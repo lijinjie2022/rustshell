@@ -25,6 +25,14 @@ pub(crate) fn db_dir() -> PathBuf {
 }
 
 /// Copies `exe` out of the payload into `dir` (an update: the running copy is killed first) and adds the Start Menu shortcut `lnk`.
+/// A shortcut the WinRust-named build wrote (`WinRust Settings.lnk`): removed when the RustShell-named one is
+/// created or removed, so an upgraded machine does not keep both.
+fn drop_legacy_lnk(n: &str) {
+    if let Some(rest) = n.strip_prefix("RustShell") {
+        let _ = fs::remove_file(start_lnk(&format!("WinRust{rest}")));
+    }
+}
+
 pub(crate) fn tool_install(exe: &str, dir: &Path, lnk: Option<&str>) -> Result<(), String> {
     with_payload(&[exe], |d| {
         let _ = run("taskkill", &["/f", "/im", exe]);
@@ -32,6 +40,7 @@ pub(crate) fn tool_install(exe: &str, dir: &Path, lnk: Option<&str>) -> Result<(
         let dst = dir.join(exe);
         put(&d.join(exe), &dst)?;
         if let Some(n) = lnk {
+            drop_legacy_lnk(n);
             soft(&tf!("ярлык «{n}» в меню Пуск не создан, поиск его не увидит", "Start menu shortcut '{n}' was not created, search will not find it", ja: "スタート メニューのショートカット '{n}' を作成できませんでした。検索で見つかりません", pt: "O atalho '{n}' do menu Iniciar não foi criado; a pesquisa não o encontrará", zh: "开始菜单快捷方式「{n}」未创建，搜索将找不到它"), shortcut(&start_lnk(n), &dst, ""));
         }
         Ok(())
@@ -41,6 +50,7 @@ pub(crate) fn tool_install(exe: &str, dir: &Path, lnk: Option<&str>) -> Result<(
 pub(crate) fn tool_remove(exe: &str, dir: &Path, lnk: Option<&str>) {
     if let Some(n) = lnk {
         let _ = fs::remove_file(start_lnk(n));
+        drop_legacy_lnk(n);
     }
     let _ = run("taskkill", &["/f", "/im", exe]);
     let _ = fs::remove_dir_all(dir);
@@ -90,6 +100,8 @@ pub(crate) fn pv_install() -> Result<(), String> {
     let f = pv_dir().join("register.reg");
     fs::write(&f, reg).map_err(|e| format!("{}: {e}", f.display()))?;
     let r = run("reg", &["import", &f.display().to_string()]);
+    // an older build registered the viewer as "WinRust Photo Viewer": drop that row, PV_APP replaces it
+    let _ = run("reg", &["delete", r"HKLM\SOFTWARE\RegisteredApplications", "/v", "WinRust Photo Viewer", "/f"]);
     let _ = fs::remove_file(&f);
     r
 }
@@ -99,6 +111,8 @@ pub(crate) fn pv_uninstall() -> Result<(), String> {
         let _ = run("reg", &["delete", &format!(r"HKLM\SOFTWARE\Classes\.{e}\OpenWithProgids"), "/v", PV_PROG, "/f"]);
     }
     let _ = run("reg", &["delete", r"HKLM\SOFTWARE\RegisteredApplications", "/v", PV_APP, "/f"]);
+    // the name the WinRust build registered under: leaving it behind keeps a dead "Default apps" row forever
+    let _ = run("reg", &["delete", r"HKLM\SOFTWARE\RegisteredApplications", "/v", "WinRust Photo Viewer", "/f"]);
     let _ = run("reg", &["delete", &format!(r"HKLM\SOFTWARE\Classes\{PV_PROG}"), "/f"]);
     let _ = run("reg", &["delete", r"HKLM\SOFTWARE\WinRust\PhotoView", "/f"]);
     tool_remove("photoview.exe", &pv_dir(), Some("Photo viewer"));
