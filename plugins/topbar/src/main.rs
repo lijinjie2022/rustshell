@@ -17,9 +17,9 @@ use std::{
     sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed},
 };
 #[macro_use]
-extern crate winrust_common;
-use winrust_common as i18n;
-use winrust_common::style::{Style, card, on_accent, pal, rgb, style, ui_face};
+extern crate rustshell_common;
+use rustshell_common as i18n;
+use rustshell_common::style::{Style, card, on_accent, pal, rgb, style, ui_face};
 mod clip;
 mod widgets; // the mods' widgets on the bar
 mod hist;
@@ -127,9 +127,9 @@ unsafe fn bar_y() -> i32 {
 unsafe fn pop_y(h: i32) -> i32 {
     if vert() { GetSystemMetrics(SM_CYSCREEN) - sc(8) - h } else if at_top() { bar_h() + sc(8) } else { bar_top() - sc(8) - h }
 }
-const GOOD: u32 = winrust_common::style::GOOD;
-const BAD: u32 = winrust_common::style::BAD;
-const WARN: u32 = winrust_common::style::WARN;
+const GOOD: u32 = rustshell_common::style::GOOD;
+const BAD: u32 = rustshell_common::style::BAD;
+const WARN: u32 = rustshell_common::style::WARN;
 const CALLBACK: u32 = WM_APP + 1;
 const WM_MOUSELEAVE: u32 = 0x02A3; // not exported under the enabled features
 const NO_WINDOW: u32 = 0x0800_0000;
@@ -1919,7 +1919,7 @@ unsafe fn dlg_paint(hw: HWND) {
     let badge = RECT { left: p, top: p, right: p + d, bottom: p + d };
     fill(dc, badge, mix(card(), pal().accent, 0.16), d);
 
-    let (face, gface) = (wide(ui_face()), wide(winrust_common::style::icon_face()));
+    let (face, gface) = (wide(ui_face()), wide(rustshell_common::style::icon_face()));
     let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
     let (f_glyph, f_title, f_body, f_btn) = (font(&gface, 20, 400), font(&face, 15, 600), font(&face, 12, 400), font(&face, 13, 500));
 
@@ -2604,7 +2604,7 @@ unsafe fn drag_hover(hwnd: HWND) {
 
 /// SetForegroundWindow that also works when the request comes from a keyboard hook (we have not "received input" then).
 unsafe fn force_fg(hw: HWND) {
-    winrust_common::fg::force(hw);
+    rustshell_common::fg::force(hw);
 }
 
 thread_local! {
@@ -2980,10 +2980,10 @@ unsafe fn bg_layer(wdc: HDC, cr: RECT) -> HDC {
             fill(dc, RECT { left: 0, top: y, right: cr.right, bottom: y + 1 }, mix(lit, pal().bg, (y as f32 / sc(18) as f32).min(1.0)), 0);
         }
     }
-    winrust_common::style::backdrop(dc, cr, sc(100) as f32 / 100.0);
+    rustshell_common::style::backdrop(dc, cr, sc(100) as f32 / 100.0);
     // only when the palette has been overridden on purpose does the mac pane wear the palette's colour: a hair lighter under
     // its rim than at its free edge. untouched, the pane keeps the stock mac surface, so the light theme stays stock light
-    if !vert() && winrust_common::style::custom_colors().is_some() && matches!(style(), Style::Macos | Style::MacosDark) {
+    if !vert() && rustshell_common::style::custom_colors().is_some() && matches!(style(), Style::Macos | Style::MacosDark) {
         let (top, bottom) = if style() == Style::Macos { (mix(p.bg, 0xFFFFFF, 0.55), p.bg) } else { (mix(p.bg, 0xFFFFFF, 0.085), mix(p.bg, 0x000000, 0.22)) };
         for y in 0..h {
             let t = y as f32 / h.max(1) as f32;
@@ -3012,7 +3012,7 @@ fn bar_fonts_key(scale: f32, ui: &str, icon: &str, icon_size: u8) -> u64 {
 /// The bar's four fonts, made again only when the scale, icon size or style's faces change.
 unsafe fn bar_fonts() -> [HFONT; 4] {
     let icon_size = i18n::style::icon_size();
-    let key = bar_fonts_key(SCALE.get(), ui_face(), winrust_common::style::icon_face(), icon_size);
+    let key = bar_fonts_key(SCALE.get(), ui_face(), rustshell_common::style::icon_face(), icon_size);
     let (fonts, k) = FONTS.get();
     if k == key {
         return fonts;
@@ -3020,7 +3020,7 @@ unsafe fn bar_fonts() -> [HFONT; 4] {
     fonts.iter().filter(|f| !f.is_null()).for_each(|&f| {
         DeleteObject(f);
     });
-    let (face, gface) = (wide(ui_face()), wide(winrust_common::style::icon_face()));
+    let (face, gface) = (wide(ui_face()), wide(rustshell_common::style::icon_face()));
     let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
     let icon_px = (16.0 * icon_size as f32 / 100.0).round() as i32;
     let fonts = [font(&face, 13, 400), font(&face, 12, 400), font(&gface, icon_px, 400), font(&face, 13, 600)];
@@ -3268,7 +3268,7 @@ unsafe fn open(path: &[u16]) {
         bump(&p);
     }
     if p.to_lowercase().starts_with("ms-settings:") {
-        return winrust_common::settings::open(&p); // needs Explorer as shell: it is started for the time Settings is open
+        return rustshell_common::settings::open(&p); // needs Explorer as shell: it is started for the time Settings is open
     }
     // Store (MSIX) apps: by app id through the activation manager. A path into the protected package folder ("no app
     // associated") and shell:AppsFolder via explorer ("class not registered" when Explorer is not the shell) both fail.
@@ -3278,8 +3278,8 @@ unsafe fn open(path: &[u16]) {
     }
     // A program is a path to Explorer, and Explorer is not the shell on a RustShell machine: `explorer.exe wt.exe` only
     // opens a folder window, so the Win+X "Terminal" item showed the file manager and a task manager never started.
-    if winrust_common::launch::is_program(&p) {
-        winrust_common::launch::program(&p);
+    if rustshell_common::launch::is_program(&p) {
+        rustshell_common::launch::program(&p);
         return;
     }
     // Everything else through explorer.exe: it hands paths, shortcuts, shell addresses and URIs to the shell with the
@@ -3497,7 +3497,7 @@ fn proc_args(pid: u32) -> String {
         return String::new();
     }
     // the PEB first (microseconds); WMI only for a process that cannot be opened for reading
-    let cl = winrust_common::proc::cmdline(pid).or_else(|| wmi::string(r"root\cimv2", &format!("SELECT CommandLine FROM Win32_Process WHERE ProcessId={pid}"), "CommandLine"));
+    let cl = rustshell_common::proc::cmdline(pid).or_else(|| wmi::string(r"root\cimv2", &format!("SELECT CommandLine FROM Win32_Process WHERE ProcessId={pid}"), "CommandLine"));
     let cl = cl.map(|c| c.trim().to_string()).unwrap_or_default();
     let rest = match cl.strip_prefix('"') {
         Some(r) => r.split_once('"').map_or("", |x| x.1),
@@ -3716,7 +3716,7 @@ unsafe fn start_menu() {
                     None => open(&wide("shell:MyComputerFolder")),
                 }
             }
-            "!desktop" => winrust_common::desktop::toggle(),
+            "!desktop" => rustshell_common::desktop::toggle(),
             "!taskview" => keys(&[VK_LWIN, VK_TAB]), // virtual desktops (#83)
             "!lock" => quiet(Command::new("rundll32.exe").args(["user32.dll,LockWorkStation"])),
             "!sleep" => fly::sleep_now(),
@@ -3932,7 +3932,7 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
                 }
             });
         }
-        SHOWDESK if left => winrust_common::desktop::toggle(),
+        SHOWDESK if left => rustshell_common::desktop::toggle(),
         POW_R | POW_S if left => power_click(h),
         GEAR => style_menu(),
         TAPP..=-900 => {
@@ -4354,8 +4354,8 @@ fn main() {
         load_pins();
         fly::init(GetModuleHandleW(null()));
         thread::spawn(fly::load_apps);
-        thread::spawn(winrust_common::eco::auto_loop); // efficiency mode for background CPU hogs while the Game profile is on
-        thread::spawn(winrust_common::mem::auto_loop); // standby purge when memory runs short, switched on from the task manager's Speed page
+        thread::spawn(rustshell_common::eco::auto_loop); // efficiency mode for background CPU hogs while the Game profile is on
+        thread::spawn(rustshell_common::mem::auto_loop); // standby purge when memory runs short, switched on from the task manager's Speed page
         let hi = GetModuleHandleW(null());
         let class = wide("topbar");
         let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: class.as_ptr(), ..zeroed() };

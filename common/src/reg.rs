@@ -141,7 +141,7 @@ pub fn dword(out: &str) -> Option<u32> {
 
 /// Set by the installer for its children when the signed-in user is not the elevated account (UAC was answered with another
 /// administrator): the SID of the signed-in user. Per-user keys then go to `HKU\<sid>`, not to the elevated account's HKCU.
-pub const SID_ENV: &str = "WINRUST_SID";
+pub const SID_ENV: &str = "RUSTSHELL_SID";
 
 pub fn valid_sid(s: &str) -> bool {
     s.starts_with("S-1-") && s.len() > 4 && s.chars().all(|c| c.is_ascii_digit() || c == '-' || c == 'S')
@@ -185,13 +185,13 @@ mod tests {
 
     #[test]
     fn native_write_enumerate_delete() {
-        let k = r"HKCU\Software\winrust-reg-test-5c1d";
+        let k = r"HKCU\Software\rustshell-reg-test-5c1d";
         assert!(set_dword(k, "a", 7) && get_dword(k, "a") == Some(7));
         assert!(set_dword(k, "a", 0x8000_0001) && get_dword(k, "a") == Some(0x8000_0001));
         assert_eq!(values(k), [("a".to_string(), 4, 0x8000_0001u32.to_le_bytes().to_vec())]);
         assert!(delete_value(k, "a") && get_dword(k, "a").is_none());
         assert!(delete_value(k, "a"), "already gone counts as done");
-        unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(windows_sys::Win32::System::Registry::HKEY_CURRENT_USER, w(r"Software\winrust-reg-test-5c1d").as_ptr()) };
+        unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(windows_sys::Win32::System::Registry::HKEY_CURRENT_USER, w(r"Software\rustshell-reg-test-5c1d").as_ptr()) };
         assert!(values(r"HKCU\Software\no-such-key-winrust").is_empty());
         let sz: Vec<u8> = w(r"C:\x.exe /s").iter().flat_map(|c| c.to_le_bytes()).collect();
         assert_eq!(text(1, &sz).as_deref(), Some(r"C:\x.exe /s"));

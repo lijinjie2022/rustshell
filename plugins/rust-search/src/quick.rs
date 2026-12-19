@@ -1,7 +1,7 @@
 //! Instant rows of the search card, shown above the file results: a calculator, Windows tools and settings by name, the
 //! commands of the user's mods, `kill <name>` for running programs. A row is one string
 //! "\u{1}title\u{1}subtitle\u{1}glyph\u{1}action" so it travels in the same list as the file paths.
-use winrust_common::{mods::{self, Mod}, t, tf};
+use rustshell_common::{mods::{self, Mod}, t, tf};
 
 pub const TAG: char = '\u{1}';
 /// The command of a script mod's hotkey or search command: "rhai:<script>:<h|c><index>" (rs-launcher calls the closure).
@@ -70,7 +70,7 @@ pub fn store_act(act: &str) -> Option<(bool, bool, &str)> {
 /// "mods" in the search card: the store opens in its own window; the folder and the how-to are one Enter away too.
 fn store_rows(v: &mut Vec<String>) {
     v.push(row(t!("Открыть магазин модов", "Open the mod store", ja: "MOD ストアを開く", pt: "Abrir a loja de mods", zh: "打开模组商店"), t!("Фишки от сообщества, проверенные модератором", "Features from the community, checked by a moderator", ja: "コミュニティ製の機能、モデレーター確認済み", pt: "Recursos da comunidade, verificados por um moderador", zh: "社区制作的功能，经审核员审核"), "\u{E719}", "store"));
-    v.push(row(t!("Папка модов", "Mods folder", ja: "MOD フォルダー", pt: "Pasta de mods", zh: "模组文件夹"), r"%APPDATA%\WinRust\mods", "\u{E838}", "mods"));
+    v.push(row(t!("Папка модов", "Mods folder", ja: "MOD フォルダー", pt: "Pasta de mods", zh: "模组文件夹"), r"%APPDATA%\RustShell\mods", "\u{E838}", "mods"));
     v.push(row(t!("Сделать свой мод", "Make your own mod", ja: "自分の MOD を作る", pt: "Criar seu próprio mod", zh: "制作自己的模组"), t!("Формат и как добавить его в магазин", "The format and how to add it to the store", ja: "形式とストアへの追加方法", pt: "O formato e como adicioná-lo à loja", zh: "格式以及如何加入商店"), "\u{E70F}", &format!("run:{}", mods::HOWTO)));
 }
 

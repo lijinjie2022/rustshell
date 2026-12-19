@@ -463,9 +463,9 @@ dependencies = [
  "ed25519-dalek",
  "embed-resource",
  "rhai",
+ "rustshell-common",
  "sha2",
  "windows-sys",
- "winrust-common",
 ]
 
 [[package]]
@@ -475,6 +475,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
  "semver",
+]
+
+[[package]]
+name = "rustshell-common"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
 ]
 
 [[package]]
@@ -806,13 +813,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
- "windows-sys",
-]
-
-[[package]]
-name = "winrust-common"
-version = "0.1.0"
-dependencies = [
  "windows-sys",
 ]
 

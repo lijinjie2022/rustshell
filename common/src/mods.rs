@@ -1,4 +1,4 @@
-//! Mods: small text files in %APPDATA%\WinRust\mods\*.txt that add hotkeys, search-card commands and programs to start
+//! Mods: small text files in %APPDATA%\RustShell\mods\*.txt that add hotkeys, search-card commands and programs to start
 //! at logon. The mod store (in the search card, type `mods`) lists `mods/index.txt` of the GitHub repository and installs
 //! a mod by downloading its file into that folder; anyone can add a mod with a pull request.
 //!
@@ -22,7 +22,7 @@ pub enum Mod {
 }
 
 pub fn dir() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join(r"WinRust\mods"))
+    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join(r"RustShell\mods"))
 }
 
 /// Every mod line of every file, files in name order. Bad lines are skipped.

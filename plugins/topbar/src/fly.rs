@@ -166,8 +166,8 @@ fn month_name(m: i32) -> &'static str {
 
 /// The calendar header: "Сентябрь 2026", "2026年9月".
 fn month_title(y: i32, m: i32) -> String {
-    match winrust_common::lang!() {
-        winrust_common::Lang::Ja | winrust_common::Lang::Zh => format!("{y}年{m}月"),
+    match rustshell_common::lang!() {
+        rustshell_common::Lang::Ja | rustshell_common::Lang::Zh => format!("{y}年{m}月"),
         _ => format!("{} {y}", month_name(m)),
     }
 }
@@ -416,7 +416,7 @@ fn find_loose_exes(hw: HWND) {
             return; // typed on: a newer search is coming
         }
         // straight to the service's pipes, every drive asked at once (in turn they cost 5 x 20 ms of this process' CPU)
-        let found = winrust_common::search::ask_all_par(&q, 64);
+        let found = rustshell_common::search::ask_all_par(&q, 64);
         let added = add_loose(&found);
         if !found.is_empty() {
             *LOOSE.lock().unwrap() = Some((q, found));
@@ -743,7 +743,7 @@ thread_local! {
 }
 
 fn order_file() -> std::path::PathBuf {
-    std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join(r"WinRust\tiles.txt")
+    std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join(r"RustShell\tiles.txt")
 }
 
 /// The saved order; unknown and repeated ids are skipped and tiles it does not name follow in their usual order.
@@ -1348,7 +1348,7 @@ unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
         }
         3 => {
             let p = String::from_utf16_lossy(&lnk[..lnk.len().saturating_sub(1)]);
-            winrust_common::reveal(&p);
+            rustshell_common::reveal(&p);
         }
         4 => {
             start_toggle(&path);
@@ -1522,7 +1522,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
     }
 }
 
-pub use winrust_common::power::sleep_now;
+pub use rustshell_common::power::sleep_now;
 
 // ---------- painting ----------
 
@@ -1567,7 +1567,7 @@ impl Painter {
         let dc = CreateCompatibleDC(wdc);
         let bmp = CreateCompatibleBitmap(wdc, key.4, key.5);
         let old = SelectObject(dc, bmp);
-        let (face, gface) = (wide(ui_face()), wide(winrust_common::style::icon_face()));
+        let (face, gface) = (wide(ui_face()), wide(rustshell_common::style::icon_face()));
         let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
         Painter {
             key,
@@ -1623,7 +1623,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
     });
     fill(dc, cr, if style().light() { mix(pal().bg, pal().dim, 0.3) } else { mix(pal().bg, pal().text, 0.12) }, sc(16));
     fill(dc, inset(cr, 1), pal().bg, sc(16));
-    winrust_common::style::backdrop(dc, inset(cr, 1), sc(100) as f32 / 100.0);
+    rustshell_common::style::backdrop(dc, inset(cr, 1), sc(100) as f32 / 100.0);
     SetBkMode(dc, TRANSPARENT as i32);
     let [f_txt, f_small, f_glyph, f_title, f_big, f_semi, f_head, f_gs, f_label] = fonts;
     let card = card();

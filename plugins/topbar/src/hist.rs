@@ -90,11 +90,11 @@ pub unsafe fn show(bar: HWND, cx: i32) {
     let target = GetForegroundWindow();
     let v = HIST.with_borrow(|v| v.clone());
     if v.is_empty() {
-        let items = vec![crate::fly::MItem::new(winrust_common::t!("Буфер обмена пуст: скопируйте текст", "The clipboard history is empty: copy some text", ja: "クリップボードの履歴は空です。テキストをコピーしてください", pt: "O histórico da área de transferência está vazio: copie um texto", zh: "剪贴板历史为空：请复制一些文本"))];
+        let items = vec![crate::fly::MItem::new(rustshell_common::t!("Буфер обмена пуст: скопируйте текст", "The clipboard history is empty: copy some text", ja: "クリップボードの履歴は空です。テキストをコピーしてください", pt: "O histórico da área de transferência está vazio: copie um texto", zh: "剪贴板历史为空：请复制一些文本"))];
         return crate::fly::menu(cx, None, items, |_| {});
     }
     let mut items: Vec<crate::fly::MItem> = v.iter().map(|s| crate::fly::MItem::new(label(s))).collect();
-    items.push(crate::fly::MItem::new(winrust_common::t!("Очистить всё", "Clear all", ja: "すべてクリア", pt: "Limpar tudo", zh: "全部清除")).sep());
+    items.push(crate::fly::MItem::new(rustshell_common::t!("Очистить всё", "Clear all", ja: "すべてクリア", pt: "Limpar tudo", zh: "全部清除")).sep());
     let bar = bar as usize;
     crate::fly::menu(cx, None, items, move |i| {
         let Some(s) = v.get(i) else {

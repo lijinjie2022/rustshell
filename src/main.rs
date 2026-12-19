@@ -7,8 +7,8 @@
 #![windows_subsystem = "windows"]
 #![allow(unsafe_op_in_unsafe_fn)]
 #[macro_use]
-extern crate winrust_common;
-use winrust_common as i18n;
+extern crate rustshell_common;
+use rustshell_common as i18n;
 mod cli;
 mod install;
 mod selection;
@@ -50,8 +50,8 @@ const BORDER: u32 = rgb(62, 62, 62);
 const TEXT: u32 = rgb(240, 240, 240);
 const DIM: u32 = rgb(160, 160, 160);
 const ACCENT: u32 = rgb(118, 185, 0);
-const GOOD: u32 = winrust_common::style::GOOD;
-const BAD: u32 = winrust_common::style::BAD;
+const GOOD: u32 = rustshell_common::style::GOOD;
+const BAD: u32 = rustshell_common::style::BAD;
 const WM_DONE: u32 = WM_APP + 1;
 const WM_MOUSELEAVE: u32 = 0x02A3; // not exported by windows-sys under the enabled features
 
@@ -197,7 +197,7 @@ fn main() {
         input.GdiplusVersion = 1;
         GdiplusStartup(&mut token, &input, null_mut());
         let hi = GetModuleHandleW(null());
-        let cls = wide("WinRust");
+        let cls = wide("RustShell");
         let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: cls.as_ptr(), ..zeroed() };
         RegisterClassW(&wc);
         let s = ui::scale();

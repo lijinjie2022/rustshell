@@ -4,7 +4,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use crate::w;
 use std::{ffi::c_void, ptr, sync::atomic::{AtomicBool, AtomicIsize, Ordering::SeqCst}};
-use winrust_common::{power::Action, t};
+use rustshell_common::{power::Action, t};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
     System::LibraryLoader::{GetProcAddress, LoadLibraryW},

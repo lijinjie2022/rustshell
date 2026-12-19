@@ -6,14 +6,14 @@
 // rs-shell --overlay    run NEXT TO explorer.exe (it stays the shell): topbar + desktop + keep the bar alive. Started at logon by the "rs-overlay" scheduled task (HKCU Run as the fallback).
 // Put it next to topbar.exe. Recovery from a black screen: Ctrl+Alt+Del -> Task Manager -> run explorer.exe,
 // then `rs-shell --disable`; or sign in as another admin and run `reg delete` on the key printed by --enable.
-// Also: starts `rust-explorer.exe --desktop` (desktop icons), Win+D = show desktop / bring the windows back (winrust-common),
+// Also: starts `rust-explorer.exe --desktop` (desktop icons), Win+D = show desktop / bring the windows back (rustshell-common),
 // Win+E = file manager (rust-explorer.exe if next to us). Put rust-explorer.exe next to rs-shell.exe.
 // shortcuts: Win+D only minimizes ordinary top-level windows (no per-monitor / virtual-desktop logic),
 // Run/Startup entries are started through `cmd /c start` (no RunOnce, no startup-delay rules, no disabled-list in
 // StartupApproved), topbar's "open" still shells out to explorer.exe for /select; upgrade when those matter.
 use std::{os::windows::process::CommandExt, path::PathBuf, process::Command, ptr, thread, time::{Duration, Instant}};
 use windows_sys::{core::BOOL, Win32::{Foundation::{HWND, LPARAM, RECT}, UI::{Input::KeyboardAndMouse::{MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, VK_HOME}, WindowsAndMessaging::*}}};
-use winrust_common::reg;
+use rustshell_common::reg;
 
 const WINLOGON: &str = r"HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
 const NO_WINDOW: u32 = 0x0800_0000;
@@ -170,7 +170,7 @@ unsafe extern "system" fn park(h: HWND, _: LPARAM) -> BOOL {
 /// Shell mode only: without explorer's transcoder the system desktop paints only BMP. Next to Explorer (`--overlay`) the
 /// system wallpaper is never touched: Explorer shows the original itself.
 fn set_wallpaper() {
-    let Some(path) = winrust_common::wallpaper::bmp(false) else { return };
+    let Some(path) = rustshell_common::wallpaper::bmp(false) else { return };
     unsafe { SystemParametersInfoW(0x14, 0, wide(&path.to_string_lossy()).as_ptr() as _, 0) }; // SPI_SETDESKWALLPAPER
 }
 
@@ -229,11 +229,11 @@ fn hotkey_loop() {
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, ptr::null_mut(), 0, 0) > 0 {
             match (m.message == WM_HOTKEY).then_some(m.wParam) {
-                Some(1) => winrust_common::desktop::toggle(),
+                Some(1) => rustshell_common::desktop::toggle(),
                 Some(2) => { let fm = dir().join("rust-explorer.exe"); let _ = quiet(if fm.exists() { fm } else { "explorer.exe".into() }).spawn(); }
-                Some(3) => winrust_common::desktop::minimize_all(),
-                Some(4) => winrust_common::desktop::restore_all(),
-                Some(5) => winrust_common::desktop::minimize_others(),
+                Some(3) => rustshell_common::desktop::minimize_all(),
+                Some(4) => rustshell_common::desktop::restore_all(),
+                Some(5) => rustshell_common::desktop::minimize_others(),
                 _ => {}
             }
         }
@@ -266,13 +266,13 @@ fn supervise() {
 /// Run key, so it can live in a folder the user owns (Windows stopped starting our own shell at logon).
 /// The rust-explorer plugin's "replace Explorer" switch (HKCU\Software\rs-shell\ReplaceExplorer = 1).
 fn replace_on() -> bool {
-    winrust_common::reg::get_dword(r"HKCU\Software\rs-shell", "ReplaceExplorer") == Some(1)
+    rustshell_common::reg::get_dword(r"HKCU\Software\rs-shell", "ReplaceExplorer") == Some(1)
 }
 
 /// Ends the Explorer that runs as the shell (started without arguments). Folder windows (started with a path) and the COM
 /// host (`/factory ... -Embedding`) are other explorer.exe processes and keep running.
 fn kill_shell_explorer() {
-    winrust_common::proc::kill_shell_explorers();
+    rustshell_common::proc::kill_shell_explorers();
     log("explorer shell stopped");
 }
 
@@ -293,7 +293,7 @@ fn startup_run() -> bool {
     unsafe { windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(std::process::id(), &mut sid) };
     let k = format!(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\{sid}");
     // read in place: this runs every 3 s during logon (it started two reg.exe processes each time)
-    ["RunStuffHasBeenRun", "StartupHasBeenRun"].iter().all(|n| winrust_common::reg::exists(&format!(r"{k}\{n}"), None))
+    ["RunStuffHasBeenRun", "StartupHasBeenRun"].iter().all(|n| rustshell_common::reg::exists(&format!(r"{k}\{n}"), None))
 }
 
 /// What Explorer's autostart should leave running: the exe names (lowercase) of the entries we can recognise, and how many
@@ -344,13 +344,13 @@ fn start_app_runtime() {
     if unsafe { !GetShellWindow().is_null() } { return; }
     let Some(root) = std::env::var_os("SystemRoot") else { return };
     let runtime = PathBuf::from(root).join(r"System32\ShellAppRuntime.exe");
-    if !runtime.exists() || winrust_common::proc::list().iter().any(|(_, n)| n.eq_ignore_ascii_case("ShellAppRuntime.exe")) { return; }
+    if !runtime.exists() || rustshell_common::proc::list().iter().any(|(_, n)| n.eq_ignore_ascii_case("ShellAppRuntime.exe")) { return; }
     log(&format!("ShellAppRuntime spawn -> {:?}", quiet(runtime).spawn().map(|p| p.id())));
 }
 
 /// Gives the user Explorer back (with a normal, not elevated, token: the shell must never run elevated).
 fn start_shell_explorer() {
-    let r = winrust_common::proc::start_shell_explorer();
+    let r = rustshell_common::proc::start_shell_explorer();
     log(&format!("explorer shell started -> {:?}", r.map(|_| ())));
 }
 
@@ -359,7 +359,7 @@ fn overlay() {
     let replace = replace_on();
     log(&format!("overlay start (replace explorer: {replace})"));
     if replace { watch_stray_windows(); } // Explorer is ended below: keep its dialogs on screen (#191)
-    let wp = thread::spawn(|| winrust_common::wallpaper::bmp(false)); // the BMP the desktop window paints; the system wallpaper stays Explorer's
+    let wp = thread::spawn(|| rustshell_common::wallpaper::bmp(false)); // the BMP the desktop window paints; the system wallpaper stays Explorer's
     if !bar_up() { log(&format!("topbar spawn -> {:?}", quiet(find_exe("topbar.exe")).spawn().map(|_| ()))); }
     // Win+I / Win+E / Win+D live in reshell: its Run entry may be missing (another account's HKCU), and without it Explorer's own Win+I
     // fails once the shell is gone. A second copy exits at once (one hook per session).
@@ -394,8 +394,8 @@ fn overlay_watch(replace: bool, desktop: PathBuf, up: impl Fn() -> bool) {
         if replace && !killed {
             // both our surfaces must be on screen before the system's one goes away
             stable = if bar_up() && up() { stable + 1 } else { 0 };
-            let missing = missing_autostart(&expected, &winrust_common::proc::list());
-            last = last_start(&mut kids, winrust_common::proc::children(&winrust_common::proc::shell_explorers()), last, Instant::now());
+            let missing = missing_autostart(&expected, &rustshell_common::proc::list());
+            last = last_start(&mut kids, rustshell_common::proc::children(&rustshell_common::proc::shell_explorers()), last, Instant::now());
             if stable >= 3 && may_end_explorer(startup_run(), began.elapsed(), missing.is_empty(), untracked, last.elapsed()) {
                 log(&format!("autostart done (markers: {}, after {} s, last start {} s ago, not running: {:?})", startup_run(), began.elapsed().as_secs(), last.elapsed().as_secs(), missing));
                 kill_shell_explorer();
@@ -413,7 +413,7 @@ fn overlay_watch(replace: bool, desktop: PathBuf, up: impl Fn() -> bool) {
         // the marker first: Settings sets it before it ends our desktop, so the gap until Explorer shows up is covered too
         // Only the marker counts. A shell Explorer turning up on its own (Windows restarts the shell when ours dies) is not a
         // lend: treating it as one left the desktop black and icon-less after a restart, since the respawn was skipped for good.
-        let lent = || winrust_common::settings::explorer_lent();
+        let lent = || rustshell_common::settings::explorer_lent();
         dmiss = if desktop.exists() && !up() && !lent() { dmiss + 1 } else { 0 };
         if dmiss >= 2 { log(&format!("desktop respawn -> {:?}", quiet(&desktop).arg("--desktop").spawn().map(|_| ()))); dmiss = 0; }
         if bar_up() { misses = 0; continue; }

@@ -119,7 +119,7 @@ fn debloat_exe() -> Option<PathBuf> {
 }
 
 fn debloat_applied(group: &str) -> bool {
-    program_data().join("winrust-debloat").join(format!("undo-{group}.txt")).is_file()
+    program_data().join("rustshell-debloat").join(format!("undo-{group}.txt")).is_file()
 }
 
 pub fn state(id: Id, is_admin: bool) -> State {
@@ -132,12 +132,12 @@ pub fn state(id: Id, is_admin: bool) -> State {
     let on = |b: bool| if b { State::On } else { State::Off };
     match id {
         Id::Game | Id::Work => on(active_profile() == Some(id)),
-        Id::MemNow => match winrust_common::mem::lists() {
+        Id::MemNow => match rustshell_common::mem::lists() {
             Some(l) => State::Info(tf!("свободно {}, кэш {}", "free {}, cache {}", ja: "空き {}、キャッシュ {}", pt: "livre {}, cache {}", zh: "可用 {}，缓存 {}", crate::ui::fmt_mem(l.free), crate::ui::fmt_mem(l.standby))),
             None => State::Unavailable(t!("нет права SeProfileSingleProcess", "no SeProfileSingleProcess right", ja: "SeProfileSingleProcess 権限がありません", pt: "sem o direito SeProfileSingleProcess", zh: "缺少 SeProfileSingleProcess 权限").into()),
         },
         Id::MemAuto if !topbar_installed() => State::Unavailable(t!("нужна панель topbar", "needs the topbar", ja: "topbar が必要です", pt: "requer a topbar", zh: "需要 topbar").into()),
-        Id::MemAuto => on(winrust_common::mem::auto_on()),
+        Id::MemAuto => on(rustshell_common::mem::auto_on()),
         Id::Shell if !topbar_installed() => State::Unavailable(t!("нужна панель topbar (без неё не будет меню «Пуск»)", "needs the topbar (no Start menu without it)", ja: "topbar が必要です (なければスタート メニューがありません)", pt: "requer a topbar (sem ela não há menu Iniciar)", zh: "需要 topbar（没有它就没有开始菜单）").into()),
         Id::Shell => on(shell_blocked()),
         _ => match (id.debloat_group(), debloat_exe()) {
@@ -175,16 +175,16 @@ fn run(id: Id, on: bool, donors: &[u32]) -> Result<String, String> {
         Id::Game | Id::Work if on => profile_on(id, donors),
         Id::Game | Id::Work => profile_off(donors),
         Id::MemNow => {
-            let before = winrust_common::mem::lists();
-            winrust_common::mem::purge_standby().map_err(|st| tf!("NTSTATUS 0x{:08X}", "NTSTATUS 0x{:08X}", ja: "NTSTATUS 0x{:08X}", pt: "NTSTATUS 0x{:08X}", zh: "NTSTATUS 0x{:08X}", st as u32))?;
-            let freed = match (before, winrust_common::mem::lists()) {
+            let before = rustshell_common::mem::lists();
+            rustshell_common::mem::purge_standby().map_err(|st| tf!("NTSTATUS 0x{:08X}", "NTSTATUS 0x{:08X}", ja: "NTSTATUS 0x{:08X}", pt: "NTSTATUS 0x{:08X}", zh: "NTSTATUS 0x{:08X}", st as u32))?;
+            let freed = match (before, rustshell_common::mem::lists()) {
                 (Some(a), Some(b)) => b.free.saturating_sub(a.free),
                 _ => 0,
             };
             Ok(tf!("освобождено {}", "{} freed", ja: "{} 解放", pt: "{} liberados", zh: "已释放 {}", crate::ui::fmt_mem(freed)))
         }
         Id::MemAuto => {
-            let f = winrust_common::mem::auto_file().ok_or("ProgramData?")?;
+            let f = rustshell_common::mem::auto_file().ok_or("ProgramData?")?;
             if on {
                 fs::create_dir_all(f.parent().unwrap()).and_then(|_| fs::write(&f, "1")).map_err(|e| e.to_string())?;
                 Ok(t!("включено (работает, пока запущена панель)", "on (works while the bar runs)", ja: "オン (バーの実行中に動作)", pt: "ligado (funciona enquanto a barra estiver em execução)", zh: "开（仅在 topbar 运行时有效）").into())
@@ -215,7 +215,7 @@ pub fn undo_all() -> Vec<String> {
         let applied = match id {
             Id::Game => active_profile().is_some(),
             Id::Work | Id::MemNow => false, // один файл профиля на оба; очистка — разовое действие
-            Id::MemAuto => winrust_common::mem::auto_on(),
+            Id::MemAuto => rustshell_common::mem::auto_on(),
             Id::Shell => SHELL_EXES.iter().any(|e| debugger(e).is_some_and(|d| ours(&d))),
             _ => id.debloat_group().is_some_and(debloat_applied),
         };
@@ -260,7 +260,7 @@ const WORK_PROCS: &[ProcSpec] = &[
 ];
 
 fn profile_file() -> PathBuf {
-    program_data().join(r"WinRust\profile.txt")
+    program_data().join(r"RustShell\profile.txt")
 }
 
 /// Файл профиля: первая строка game/work, дальше `svc|<имя>` (остановлено нами) и `run|<команда>` (закрыто нами).
@@ -343,7 +343,7 @@ fn profile_off(donors: &[u32]) -> Result<String, String> {
             launched += 1;
         } else if let Some(exe) = r.strip_prefix('"').and_then(|x| x.split('"').next()) {
             // без донора: программа запускается с обычными правами, но без аргументов
-            launched += winrust_common::launch::program(exe) as usize;
+            launched += rustshell_common::launch::program(exe) as usize;
         }
     }
     fs::remove_file(&f).map_err(|e| e.to_string())?;

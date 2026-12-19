@@ -21,7 +21,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-use winrust_common::{reg, t, tf};
+use rustshell_common::{reg, t, tf};
 
 // (service, what it is for). A function, not a `const`: `t!` needs the language at run time.
 fn services() -> Vec<(&'static str, &'static str)> {
@@ -106,7 +106,7 @@ const UPD_TASKS: &[&str] = &[
     r"\ZoomUpdateTask",
 ];
 
-const WINGET_TASK: &str = r"\WinRust\Update apps";
+const WINGET_TASK: &str = r"\RustShell\Update apps";
 
 // (key, value, DWORD data, what it does). A function, not a `const`: `t!` needs the language at run time.
 fn ntfs_regs() -> Vec<(&'static str, &'static str, u32, &'static str)> {
@@ -221,7 +221,7 @@ fn psq(s: &str) -> String {
 
 /// Current start mode as `sc config` spells it. None = service missing, or boot/system driver (never touched).
 fn start_mode(svc: &str) -> Option<&'static str> {
-    winrust_common::svc::start_mode(svc)
+    rustshell_common::svc::start_mode(svc)
 }
 
 #[derive(Debug, PartialEq)]
@@ -246,7 +246,7 @@ fn reg_set(key: &str, value: &str, data: u32) -> bool {
 }
 
 fn undo_path(g: Group) -> PathBuf {
-    PathBuf::from(env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into())).join("winrust-debloat").join(g.file())
+    PathBuf::from(env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into())).join("rustshell-debloat").join(g.file())
 }
 
 fn hosts_path() -> PathBuf {
@@ -428,8 +428,8 @@ fn apply_services(list: &[(&str, &str)], log: &mut Log) -> Result<u32, String> {
             Some("disabled") => println!("{}", tf!("пропуск {0}: уже отключена", "skip   {0}: already disabled", ja: "スキップ {0}: すでに無効です", pt: "ignorar {0}: já está desativado", zh: "跳过   {0}：已禁用", svc)),
             Some(mode) => {
                 log.line(&format!("svc|{svc}|{mode}"))?; // log BEFORE changing
-                let ok = winrust_common::svc::set_start(svc, "disabled");
-                winrust_common::svc::stop(svc);
+                let ok = rustshell_common::svc::set_start(svc, "disabled");
+                rustshell_common::svc::stop(svc);
                 failed += !ok as u32;
                 println!("{}", tf!("{0}  {1}: {2} -> disabled", "{0}  {1}: {2} -> disabled", ja: "{0}  {1}: {2} -> disabled", pt: "{0}  {1}: {2} -> disabled", zh: "{0}  {1}: {2} -> disabled", done(ok), svc, mode));
             }
@@ -480,13 +480,13 @@ fn apply_updaters(log: &mut Log) -> Result<u32, String> {
     } else {
         log.line(&format!("newtask|{WINGET_TASK}"))?;
         // as the signed-in user (winget is a per-user app), elevated so installers do not ask; no window (conhost --headless)
-        let user = env::var(winrust_common::reg::SID_ENV).ok().filter(|s| winrust_common::reg::valid_sid(s)).map_or("([Security.Principal.WindowsIdentity]::GetCurrent().Name)".to_string(), |s| psq(&s));
+        let user = env::var(rustshell_common::reg::SID_ENV).ok().filter(|s| rustshell_common::reg::valid_sid(s)).map_or("([Security.Principal.WindowsIdentity]::GetCurrent().Name)".to_string(), |s| psq(&s));
         let script = format!(
             "$a=New-ScheduledTaskAction -Execute 'conhost.exe' -Argument '--headless cmd.exe /c winget upgrade --all --silent --accept-source-agreements --accept-package-agreements --disable-interactivity'; \
              $t=New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At 12:00; \
              $s=New-ScheduledTaskSettingsSet -StartWhenAvailable -RunOnlyIfNetworkAvailable -AllowStartIfOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 2); \
              $p=New-ScheduledTaskPrincipal -UserId {user} -LogonType Interactive -RunLevel Highest; \
-             Register-ScheduledTask -TaskPath '\\WinRust\\' -TaskName 'Update apps' -Action $a -Trigger $t -Settings $s -Principal $p -Force -ErrorAction Stop | Out-Null"
+             Register-ScheduledTask -TaskPath '\\RustShell\\' -TaskName 'Update apps' -Action $a -Trigger $t -Settings $s -Principal $p -Force -ErrorAction Stop | Out-Null"
         );
         let ok = ps(&script).0;
         failed += !ok as u32;
@@ -664,7 +664,7 @@ fn restore_defender_exclusion(
 
 fn restore_entry(entry: UndoEntry<'_>) -> bool {
     match entry {
-        UndoEntry::Service { name, mode } => winrust_common::svc::set_start(name, mode),
+        UndoEntry::Service { name, mode } => rustshell_common::svc::set_start(name, mode),
         UndoEntry::Registry { key, value, previous: "-" } => delete_saved_value(key, value),
         UndoEntry::Registry { key, value, previous } => {
             previous.parse().is_ok_and(|data| reg_set(key, value, data))
@@ -724,7 +724,7 @@ fn undo(g: Group) -> Result<(), String> {
 }
 
 fn main() {
-    winrust_common::utf8_console();
+    rustshell_common::utf8_console();
     let args: Vec<String> = env::args().skip(1).collect();
     let group = match args.iter().find(|a| !a.starts_with("--")) {
         None => Group::Base,
@@ -773,7 +773,7 @@ mod tests {
     #[test]
     fn undo_leaves_journal_intact_until_a_retry_succeeds() {
         let dir = env::temp_dir().join(format!(
-            "winrust-debloat-undo-{}-{}",
+            "rustshell-debloat-undo-{}-{}",
             std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
         ));

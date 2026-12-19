@@ -150,7 +150,7 @@ pub unsafe fn message(h: HWND, msg: u32, lp: LPARAM) -> bool {
         fill(dc, RECT { left: r.left + sc(4), top: r.top + sc(1), right: r.right - sc(4), bottom: r.bottom - sc(1) }, pal().hover, sc(8));
     }
     SetBkMode(dc, TRANSPARENT as i32);
-    let (f_txt, f_glyph) = (font(14, 400, ui_face()) as HFONT, font(15, 600, winrust_common::style::icon_face()) as HFONT);
+    let (f_txt, f_glyph) = (font(14, 400, ui_face()) as HFONT, font(15, 600, rustshell_common::style::icon_face()) as HFONT);
     let old = SelectObject(dc, f_glyph as _);
     let hue = if e.off { pal().dim } else { tint(e.glyph) };
     text(dc, e.glyph, RECT { left: r.left + sc(12), right: r.left + sc(36), ..r }, if hue == 0 { pal().dim } else { hue }, DT_CENTER);

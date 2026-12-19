@@ -3,9 +3,9 @@
 // rs-du [X:] --clean [--apply [--all|--safe]]   list (or delete: default = green+yellow, --all = everything, --safe = green only)
 // rs-du [X:] --restore | --purge   bring quarantined files back | empty the quarantine now (it also empties itself after 30 days)
 #[macro_use]
-extern crate winrust_common;
+extern crate rustshell_common;
 mod clean;
-use winrust_common::mft::*;
+use rustshell_common::mft::*;
 // Reads the NTFS MFT (see mft.rs), sums sizes up the parent chain, prints the biggest folders and files. Needs admin (raw volume handle).
 // shortcuts: attribute lists / extension records are ignored (very fragmented files are undercounted),
 // folder index sizes are not counted; upgrade if numbers drift from Explorer.
@@ -27,7 +27,7 @@ fn wipe(p: &Path) {
 }
 
 fn main() {
-    winrust_common::utf8_console();
+    rustshell_common::utf8_console();
     let a: Vec<String> = env::args().skip(1).collect();
     let flag = |f: &str| a.iter().any(|x| x == f);
     let val = |f: &str, d: usize| a.iter().position(|x| x == f).and_then(|i| a.get(i + 1)?.parse().ok()).unwrap_or(d);

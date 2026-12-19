@@ -257,7 +257,7 @@ pub fn empty_bin(hwnd: HWND) -> bool {
 // Windows' own night light is an undocumented per-build registry blob, so this is a colour-temperature filter of its own:
 // a gamma ramp on every display, kept by a small background process of this exe (`--nightlight`) that follows the setting.
 
-const NIGHT: &str = r"Software\WinRust\NightLight";
+const NIGHT: &str = r"Software\RustShell\NightLight";
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
 /// The strengths on offer: Kelvin (0 = off).
@@ -279,12 +279,12 @@ pub fn set_night(k: u32) {
     sys::set_hkcu_dword(NIGHT, "Kelvin", k);
     if k > 0 {
         if let Ok(exe) = std::env::current_exe() {
-            sys::set_hkcu_string(RUN, "WinRustNightLight", &format!("\"{}\" --nightlight", exe.display()));
+            sys::set_hkcu_string(RUN, "RustShellNightLight", &format!("\"{}\" --nightlight", exe.display()));
             use std::os::windows::process::CommandExt;
             let _ = std::process::Command::new(exe).arg("--nightlight").creation_flags(0x0800_0000).spawn();
         }
     } else {
-        sys::set_hkcu_string(RUN, "WinRustNightLight", "");
+        sys::set_hkcu_string(RUN, "RustShellNightLight", "");
     }
 }
 
@@ -335,7 +335,7 @@ fn apply_ramp(k: u32) {
 pub fn night_helper() {
     use windows_sys::Win32::System::Threading::CreateMutexW;
     unsafe {
-        let m = CreateMutexW(null(), 0, wide("WinRustNightLight").as_ptr());
+        let m = CreateMutexW(null(), 0, wide("RustShellNightLight").as_ptr());
         if m.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
             return;
         }

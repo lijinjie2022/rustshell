@@ -1,9 +1,9 @@
 //! The mod runtime in rs-launcher: `every` / `at` timers, `on` events (windows, battery, clipboard), `expand` text
-//! expansions, `search` rows and `widget`s (written to %LOCALAPPDATA%\WinRust\widgets.txt, which the topbar shows).
+//! expansions, `search` rows and `widget`s (written to %LOCALAPPDATA%\RustShell\widgets.txt, which the topbar shows).
 //! Hooks and timers exist only while a loaded mod needs them, so a setup without mods costs nothing.
 use super::*;
 use script::{Host, Script};
-use winrust_common::tf;
+use rustshell_common::tf;
 use std::{
     sync::{Arc, Mutex, atomic::{AtomicIsize, Ordering::Relaxed}},
     time::{Duration, Instant},
@@ -48,7 +48,7 @@ fn fire(sc: Arc<Script>, f: rhai::FnPtr, args: impl rhai::FuncArgs + Send + 'sta
 }
 
 pub fn widgets_file() -> Option<std::path::PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|a| std::path::PathBuf::from(a).join(r"WinRust\widgets.txt"))
+    std::env::var_os("LOCALAPPDATA").map(|a| std::path::PathBuf::from(a).join(r"RustShell\widgets.txt"))
 }
 
 fn write_widgets() {
@@ -309,7 +309,7 @@ pub fn check_cli(path: &str) -> i32 {
         Box::new(std::io::stdout())
     } else {
         unsafe { AttachConsole(u32::MAX) };
-        winrust_common::utf8_console();
+        rustshell_common::utf8_console();
         fs::OpenOptions::new().write(true).open("CONOUT$").map_or_else(|_| Box::new(std::io::sink()) as Box<dyn Write>, |f| Box::new(f))
     };
     let src = match fs::read_to_string(path) {

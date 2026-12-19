@@ -1,5 +1,5 @@
 //! topbar: mod widgets. The `widget` blocks of the mods run in rs-launcher (with the user's normal rights, never in this
-//! elevated bar); their texts arrive in %LOCALAPPDATA%\WinRust\widgets.txt, one per line, rewritten only when one
+//! elevated bar); their texts arrive in %LOCALAPPDATA%\RustShell\widgets.txt, one per line, rewritten only when one
 //! changes. They sit as small pills between the tray icons and the system group. Not on a side bar: text does not fit.
 use super::*;
 use std::sync::Mutex;
@@ -8,7 +8,7 @@ static TEXTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static STAMP: Mutex<Option<std::time::SystemTime>> = Mutex::new(None);
 
 fn file() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|a| PathBuf::from(a).join(r"WinRust\widgets.txt"))
+    std::env::var_os("LOCALAPPDATA").map(|a| PathBuf::from(a).join(r"RustShell\widgets.txt"))
 }
 
 /// Reads the file again when it changed; true when the texts did.

@@ -55,7 +55,7 @@ mod tests {
     use super::*;
 
     fn dir(n: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("winrust-swap-{n}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("rustshell-swap-{n}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d

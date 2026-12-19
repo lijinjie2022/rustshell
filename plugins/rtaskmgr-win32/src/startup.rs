@@ -267,7 +267,7 @@ fn tasks() -> Vec<Item> {
 
 const SERVICES_KEY: &str = r"SYSTEM\CurrentControlSet\Services";
 /// Службы, отключённые здесь (Start 2 → 3): имя значения = имя службы.
-const SVC_OFF: &str = r"SOFTWARE\WinRust\rtaskmgr\StartupSvc";
+const SVC_OFF: &str = r"SOFTWARE\RustShell\rtaskmgr\StartupSvc";
 
 fn create(r: HKEY, path: &str) -> Option<HKEY> {
     let mut k: HKEY = null_mut();

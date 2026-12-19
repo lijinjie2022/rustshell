@@ -164,7 +164,7 @@ fn has_desktop(p: u32) -> bool {
     proc::cmdline(p).is_some_and(|c| c.contains("--desktop"))
 }
 
-const LENT: &str = "Local\\WinRust-ExplorerLent";
+const LENT: &str = "Local\\RustShell-ExplorerLent";
 
 /// True while a Settings page holds Explorer as the shell (rs-shell must not raise our desktop then: a desktop raised under it
 /// leaves Settings cloaked, and Explorer stays forever waiting for a window that never shows). A named object, set before our

@@ -3,13 +3,14 @@
 use crate::*;
 mod explorer;
 mod journal;
+mod migrate;
 mod search;
 mod session;
 mod taskmgr;
 mod tools;
 mod topbar;
 mod trial;
-pub(crate) use {explorer::*, journal::*, search::*, session::*, taskmgr::*, tools::*, topbar::*, trial::*};
+pub(crate) use {explorer::*, journal::*, migrate::*, search::*, session::*, taskmgr::*, tools::*, topbar::*, trial::*};
 
 pub(crate) fn out(prog: &str, args: &[&str]) -> Result<String, String> {
     // reg.exe: HKCU means the signed-in user's, not the elevated account's (see session.rs)
@@ -83,7 +84,7 @@ include!(concat!(env!("OUT_DIR"), "/payload.rs")); // PAYLOAD: the exes listed i
 
 /// Update without rebuilding the launcher: an exe in `payload\` next to this one (or two levels up, the cargo
 /// target\release layout) wins over the embedded copy. Trust level = the launcher exe's own folder. Two levels up only from
-/// target\release: from C:\Program Files\WinRust it would be C:\payload, which any user may create.
+/// target\release: from C:\Program Files\RustShell it would be C:\payload, which any user may create.
 pub(crate) fn disk_payload() -> Option<PathBuf> {
     let exe = env::current_exe().ok()?;
     let d = exe.parent()?;
@@ -126,6 +127,7 @@ pub(crate) fn install_plugin(i: usize) -> Result<String, String> {
     let p = &PLUGINS[i];
     let (inst, uninst) = p.actions.ok_or(t!("установка недоступна", "installation is not available", ja: "インストールは利用できません", pt: "a instalação não está disponível", zh: "安装不可用"))?;
     init().inspect_err(|e| log(&tf!("{}: ОШИБКА {e}", "{}: ERROR {e}", ja: "{}: エラー {e}", pt: "{}: ERRO {e}", zh: "{}：错误 {e}", p.name)))?; // before anything is written: no user, no install
+    migrate_legacy(); // a WinRust-named install takes the new name once, before the files are written over
     let was = (p.installed)(); // already installed = an update: a failure must not remove the working copy
     WARN.lock().unwrap().clear();
     soft(t!("точка восстановления не создана", "restore point was not created", ja: "復元ポイントを作成できませんでした", pt: "o ponto de restauração não foi criado", zh: "未创建还原点"), checkpoint());
@@ -141,7 +143,7 @@ pub(crate) fn install_plugin(i: usize) -> Result<String, String> {
         log(&format!("{}: {rollback}", p.name));
         return Err(format!("{e} ({rollback})"));
     }
-    updater_sync(); // first install: the WinRust-update task appears (a failure is a warning)
+    updater_sync(); // first install: the RustShell-update task appears (a failure is a warning)
     let w = WARN.lock().unwrap().clone();
     log(&format!("{}: {} {}", p.name, if was { t!("обновлён", "updated", ja: "更新済み", pt: "atualizado", zh: "已更新") } else { t!("установлен", "installed", ja: "インストール済み", pt: "instalado", zh: "已安装") }, w.join(" | ")));
     let note = if w.is_empty() { String::new() } else { tf!(" Предупреждений: {} (см. %ProgramData%\\plugin-launcher\\install.log).", " Warnings: {} (see %ProgramData%\\plugin-launcher\\install.log).", ja: " 警告: {} 件 (%ProgramData%\\plugin-launcher\\install.log を参照)。", pt: " Avisos: {} (veja %ProgramData%\\plugin-launcher\\install.log).", zh: " 警告：{}（见 %ProgramData%\\plugin-launcher\\install.log）。", w.len()) };

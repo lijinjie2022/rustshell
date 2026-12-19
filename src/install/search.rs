@@ -49,7 +49,7 @@ pub(crate) fn install() -> Result<(), String> {
         }
         // with the desktop user's normal token (launch::program): started from here it would inherit admin rights, and
         // every file opened from search would run elevated too.
-        let _ = winrust_common::launch::program(&dst.to_string_lossy());
+        let _ = rustshell_common::launch::program(&dst.to_string_lossy());
         if has_wsearch() {
             j.set_svc("WSearch", "disabled")?;
             let _ = run("sc.exe", &["stop", "WSearch"]);

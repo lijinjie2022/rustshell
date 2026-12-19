@@ -1,8 +1,8 @@
 // RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
 //! Code shared by the RustShell programs: the language switch (`t!`, `tf!`, `lang!`, `en!`), the NTFS MFT reader, Win+D.
-//! Use it with `#[macro_use] extern crate winrust_common;` at the crate root.
+//! Use it with `#[macro_use] extern crate rustshell_common;` at the crate root.
 //!
-//! The language of %ProgramData%\WinRust\lang.txt ("en", "ru", "ja", "pt" or "zh", written by the language list in the
+//! The language of %ProgramData%\RustShell\lang.txt ("en", "ru", "ja", "pt" or "zh", written by the language list in the
 //! installer and in rust-settings); until one is picked, the Windows display language (English if untranslated).
 //! Every program follows a switch live: the file is read again at most once a second, and the switch broadcasts the
 //! "style changed" message (`style::msg()`, which makes windows repaint and re-read it at once).
@@ -52,7 +52,7 @@ pub fn reveal(path: &str) {
     };
 }
 
-/// The UI languages. The Windows display language by default (English if untranslated); the choice lives in %ProgramData%\WinRust\lang.txt.
+/// The UI languages. The Windows display language by default (English if untranslated); the choice lives in %ProgramData%\RustShell\lang.txt.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Lang {
     En,
@@ -103,7 +103,7 @@ static LANG: AtomicU8 = AtomicU8::new(u8::MAX); // MAX = not read yet, else a `L
 static LANG_AT: AtomicU64 = AtomicU64::new(0); // when lang.txt was last read, ms since 1970
 
 fn file() -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join("lang.txt"))
+    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("RustShell").join("lang.txt"))
 }
 
 /// The current language at run time. In code that has unit tests use `lang!()` instead: it is always Russian under `cargo test`.

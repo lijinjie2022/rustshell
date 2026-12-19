@@ -13,7 +13,7 @@ RustShell 是 **[WinRust](https://github.com/Lemxy/WinRust) 的个人分支**，
 
 它不是给资源管理器套皮肤：顶栏取代任务栏，`rust-explorer` 可以取代文件管理器，设置应用把控制面板的页面换成了自己的原生页。
 
-> **状态：** 私有开发中的分支，暂无公开发布。上游项目仍在活跃开发，本分支只是松散跟随。
+> **状态：** 公开的开发中分支，带版本发布。上游项目仍在活跃开发，本分支只是松散跟随。
 
 ## 这个分支改了什么
 
@@ -24,7 +24,7 @@ RustShell 是 **[WinRust](https://github.com/Lemxy/WinRust) 的个人分支**，
 | **Dock** | 分组排列：快捷方式 \| 运行中 \| 回收站，中间竖杆分隔；26 px 图标、50 px 胶囊、悬停放大。 |
 | **主题** | 16 套调色板（graphite / terminal / ruby / aurora / mist / win98 / win7 / GNOME / Ubuntu / KDE / macOS 浅深色 …）。自定义配色必须显式写 `colors.txt` 才生效——不会再污染原厂浅色主题。 |
 | **rust-explorer** | 三行式顶栏：标签行 / 导航行 / 操作行。搜索框、`＋ 新建`、剪切/复制/粘贴/重命名/删除、`排序`、`查看` 下拉全部可用，驱动器卡片带 16 px 占用条。 |
-| **rust-settings** | 新增原生「任务栏」页：自动隐藏、任务栏大小（小/标准/大）、图标大小（50–100%）、任务栏位置（顶部/左侧/右侧/底部），写入 `%ProgramData%\WinRust\*.txt` 并广播重绘。 |
+| **rust-settings** | 新增原生「任务栏」页：自动隐藏、任务栏大小（小/标准/大）、图标大小（50–100%）、任务栏位置（顶部/左侧/右侧/底部），写入 `%ProgramData%\RustShell\*.txt` 并广播重绘。 |
 | **控制面板** | 「任务栏和导航」（CLSID `0DF44EAA…`）改为打开原生设置页，不再是“这是 UWP 页面”的警告框；`6DFD7C5C…` 改为提示选项的新位置。 |
 | **自动更新** | 指向**本仓库**，并使用**本分支自己的** ed25519 密钥签名。上游版本无法再覆盖本构建；本构建的版本也只有手动装过一次的人才能自动升级。 |
 
@@ -48,9 +48,10 @@ cargo build --release -p topbar -p rust-explorer -p rust-settings
 
 ## 更新
 
-发布包带签名：`update-key.pub` 是本分支的公钥，私钥在 `%USERPROFILE%\.winrust\update-signing.key`。只有携带对应公钥的构建才接受该发布，因此：
+发布包带签名：`update-key.pub` 是本分支的公钥，私钥在 `%USERPROFILE%\.rustshell\update-signing.key`。只有携带对应公钥的构建才接受该发布，因此：
 
 - 已安装的上游 WinRust **不会**自动升级成 RustShell，需要手动装一次；
+- 0.9 系列（exe 还叫 `WinRust.exe`、清单格式也旧）同样不会自动升上来：手动跑一次 0.10，它会就地完成改名（见 `CHANGES.md`）；
 - 已安装的 RustShell **不会**接受上游的发布包。
 
 ## 许可证

@@ -1,14 +1,27 @@
 // RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
 //! Signs RustShell release manifests for the auto-updater (src/update).
-//!   winrust-sign keygen <public key out>   new key pair; the private key goes to %USERPROFILE%\.winrust\update-signing.key
-//!   winrust-sign sign <file> <signature out>
+//!   rustshell-sign keygen <public key out>   new key pair; the private key goes to %USERPROFILE%\.rustshell\update-signing.key
+//!   rustshell-sign sign <file> <signature out>
 //! The private key never goes into the repository. Lose it and installed copies can no longer be updated automatically
 //! (they would need a new installer with a new public key): keep a backup somewhere offline.
 use ed25519_dalek::{Signer, SigningKey};
 use std::{env, fs, path::PathBuf, process::exit};
 
+/// %USERPROFILE%\.rustshell\update-signing.key; a key still at the pre-rename `.winrust` path is used as it is, so an
+/// existing backup keeps signing without a move.
 fn key_path() -> PathBuf {
-    env::var_os("WINRUST_SIGNING_KEY").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env::var_os("USERPROFILE").unwrap_or_default()).join(r".winrust\update-signing.key"))
+    for v in ["RUSTSHELL_SIGNING_KEY", "WINRUST_SIGNING_KEY"] {
+        if let Some(p) = env::var_os(v) {
+            return PathBuf::from(p);
+        }
+    }
+    let home = PathBuf::from(env::var_os("USERPROFILE").unwrap_or_default());
+    let new = home.join(r".rustshell\update-signing.key");
+    let old = home.join(r".winrust\update-signing.key");
+    if !new.is_file() && old.is_file() {
+        return old;
+    }
+    new
 }
 
 fn hex(b: &[u8]) -> String {
@@ -16,7 +29,7 @@ fn hex(b: &[u8]) -> String {
 }
 
 fn fail(m: &str) -> ! {
-    eprintln!("winrust-sign: {m}");
+    eprintln!("rustshell-sign: {m}");
     exit(1)
 }
 
@@ -47,6 +60,6 @@ fn main() {
             let data = fs::read(file).unwrap_or_else(|e| fail(&format!("{file}: {e}")));
             fs::write(out, hex(&load().sign(&data).to_bytes()) + "\n").unwrap_or_else(|e| fail(&e.to_string()));
         }
-        _ => fail("usage: winrust-sign keygen <public key out> | sign <file> <signature out>"),
+        _ => fail("usage: rustshell-sign keygen <public key out> | sign <file> <signature out>"),
     }
 }

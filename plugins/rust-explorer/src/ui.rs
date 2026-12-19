@@ -8,11 +8,11 @@ use std::{cell::Cell, collections::{HashMap, HashSet}, path::Path};
 use windows_sys::Win32::{Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*}, System::{LibraryLoader::{GetProcAddress, LoadLibraryW}, SystemInformation::GetTickCount64}, UI::Input::KeyboardAndMouse::{GetFocus, TRACKMOUSEEVENT, TME_LEAVE, TrackMouseEvent}};
 
 // The colours come from the RustShell style the topbar gear picks (normal, terminal, dock, tiling): the same palette as the bar.
-pub use winrust_common::style::{pal, ui_face};
-use winrust_common::{lang, Lang, t, tf};
+pub use rustshell_common::style::{pal, ui_face};
+use rustshell_common::{lang, Lang, t, tf};
 // sunk surfaces: darker than the window on the dark styles, white on the light one
-pub fn listbg() -> u32 { if winrust_common::style::style().light() { winrust_common::style::card() } else { mix(pal().bg, 0, 0.22) } }
-pub fn pill() -> u32 { if winrust_common::style::style().light() { mix(pal().bg, pal().text, 0.06) } else { mix(pal().bg, 0, 0.35) } }
+pub fn listbg() -> u32 { if rustshell_common::style::style().light() { rustshell_common::style::card() } else { mix(pal().bg, 0, 0.22) } }
+pub fn pill() -> u32 { if rustshell_common::style::style().light() { mix(pal().bg, pal().text, 0.06) } else { mix(pal().bg, 0, 0.35) } }
 pub fn off() -> u32 { mix(pal().dim, pal().bg, 0.45) }
 
 pub const CHROME_H: i32 = 128;
@@ -222,8 +222,8 @@ pub fn font(px: i32, weight: i32, face: &str) -> isize {
 pub fn dark_title(h: HWND) {
     unsafe {
         let set = |attr: u32, v: i32| { DwmSetWindowAttribute(h, attr, &v as *const _ as _, 4); };
-        set(20, !winrust_common::style::style().light() as i32); // immersive dark mode, except on the light style
-        set(33, if winrust_common::style::style().square() { 1 } else { 2 }); // round corners, square in the terminal and tiling styles
+        set(20, !rustshell_common::style::style().light() as i32); // immersive dark mode, except on the light style
+        set(33, if rustshell_common::style::style().square() { 1 } else { 2 }); // round corners, square in the terminal and tiling styles
         set(35, pal().bg as i32); // caption
         set(36, pal().text as i32); // caption text
         set(34, pal().line as i32); // border
@@ -237,7 +237,7 @@ pub fn dark_mode() {
         let m = LoadLibraryW(w("uxtheme.dll").as_ptr());
         if m.is_null() { return; }
         // SetPreferredAppMode: 0 default, 1 allow dark, 2 force dark, 3 force light
-        let mode = if winrust_common::style::style().light() { 3 } else { 2 };
+        let mode = if rustshell_common::style::style().light() { 3 } else { 2 };
         if let Some(f) = GetProcAddress(m, 135usize as *const u8) { std::mem::transmute::<_, extern "system" fn(i32) -> i32>(f)(mode); }
         if let Some(f) = GetProcAddress(m, 136usize as *const u8) { std::mem::transmute::<_, extern "system" fn()>(f)(); } // FlushMenuThemes
     }
@@ -271,7 +271,7 @@ pub unsafe fn restyle(h: HWND) {
 pub fn style_list(list: HWND) {
     unsafe {
         // the light style needs the plain theme back, or a list that was dark keeps its black scrollbars and header
-        let light = winrust_common::style::style().light();
+        let light = rustshell_common::style::style().light();
         SetWindowTheme(list, w(if light { "Explorer" } else { "DarkMode_Explorer" }).as_ptr(), ptr::null());
         let hdr = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
         SetWindowTheme(hdr, w(if light { "ItemsView" } else { "DarkMode_ItemsView" }).as_ptr(), ptr::null());
@@ -526,7 +526,7 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
         CDDS_POSTPAINT => {
             if SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) == 0 {
                 // an empty folder says so instead of showing a blank list
-                let (f_big, f_txt) = (font(34, 400, winrust_common::style::icon_face()) as HFONT, font(12, 400, ui_face()) as HFONT);
+                let (f_big, f_txt) = (font(34, 400, rustshell_common::style::icon_face()) as HFONT, font(12, 400, ui_face()) as HFONT);
                 SetBkMode(dc, TRANSPARENT as i32);
                 let mid = cr.bottom / 3;
                 let of = SelectObject(dc, f_big);
@@ -852,7 +852,7 @@ pub fn gdiplus_start() {
 
 /// Fills `r` (right / bottom exclusive) in `c`; `rad` > 0 rounds the corners (rad = corner diameter), anti-aliased.
 pub(crate) unsafe fn fill(dc: HDC, r: RECT, c: u32, rad: i32) {
-    let rad = if winrust_common::style::style().square() { 0 } else { rad };
+    let rad = if rustshell_common::style::style().square() { 0 } else { rad };
     use windows_sys::Win32::Graphics::GdiPlus::*;
     let (wd, ht) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
     if wd <= 0.0 || ht <= 0.0 { return; }
@@ -913,11 +913,11 @@ unsafe fn paint_chrome(hwnd: HWND) {
     let bg = CreateSolidBrush(pal().bg);
     FillRect(dc, &cr, bg);
     DeleteObject(bg);
-    winrust_common::style::backdrop(dc, cr, sc(100) as f32 / 100.0);
+    rustshell_common::style::backdrop(dc, cr, sc(100) as f32 / 100.0);
     SetBkMode(dc, TRANSPARENT as i32);
     let l = layout(cr.right, labels.len());
     let hot = HOT.get();
-    let (f_txt, f_glyph, f_small) = (font(12, 400, ui_face()) as HFONT, font(16, 400, winrust_common::style::icon_face()) as HFONT, font(11, 400, winrust_common::style::icon_face()) as HFONT);
+    let (f_txt, f_glyph, f_small) = (font(12, 400, ui_face()) as HFONT, font(16, 400, rustshell_common::style::icon_face()) as HFONT, font(11, 400, rustshell_common::style::icon_face()) as HFONT);
     let of = SelectObject(dc, f_txt);
 
     // tabs
@@ -1052,7 +1052,7 @@ pub unsafe fn paint_status(h: HWND) {
     let bg = CreateSolidBrush(pal().bg);
     FillRect(dc, &strip, bg);
     DeleteObject(bg);
-    winrust_common::style::backdrop(dc, strip, sc(100) as f32 / 100.0);
+    rustshell_common::style::backdrop(dc, strip, sc(100) as f32 / 100.0);
     fill(dc, rc(0, strip.top, cr.right, strip.top + 1), pal().line, 0); // hairline above the status line
     let snap = if crate::thispc::is_showing() { Some((crate::thispc::count(), 0, 0u64)) } else { ST.with(|c| {
         c.try_borrow().ok().map(|s| {
@@ -1227,9 +1227,9 @@ thread_local! {
     static PINSET: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };       // the pinned folders, as they were read for this pane
 }
 
-/// %APPDATA%\WinRust\rust-explorer-navopen.txt: one key per line. A file that was never written opens the two roots, the
+/// %APPDATA%\RustShell\rust-explorer-navopen.txt: one key per line. A file that was never written opens the two roots, the
 /// way Explorer starts.
-fn opened_file() -> Option<PathBuf> { env::var_os("APPDATA").map(|a| PathBuf::from(a).join("WinRust").join("rust-explorer-navopen.txt")) }
+fn opened_file() -> Option<PathBuf> { env::var_os("APPDATA").map(|a| PathBuf::from(a).join("RustShell").join("rust-explorer-navopen.txt")) }
 
 fn opened() -> HashSet<String> {
     if let Some(o) = OPENED.with_borrow(|o| o.clone()) { return o; }
@@ -1414,8 +1414,8 @@ const NAV_MAX: i32 = 460;
 const NAV_SB: i32 = 12;  // the scroll bar's width at the pane's right edge, when the items do not fit
 const NAV_GRIP: i32 = 5; // the edge the pointer resizes the pane from
 
-/// %APPDATA%\WinRust\rust-explorer-navwidth.txt: the pane's width, kept between runs like Explorer's.
-fn navw_file() -> Option<PathBuf> { env::var_os("APPDATA").map(|a| PathBuf::from(a).join("WinRust").join("rust-explorer-navwidth.txt")) }
+/// %APPDATA%\RustShell\rust-explorer-navwidth.txt: the pane's width, kept between runs like Explorer's.
+fn navw_file() -> Option<PathBuf> { env::var_os("APPDATA").map(|a| PathBuf::from(a).join("RustShell").join("rust-explorer-navwidth.txt")) }
 
 /// The pane's width in logical pixels: the one it was dragged to, else the default.
 pub fn nav_width() -> i32 {
@@ -1474,16 +1474,16 @@ fn nav_sb(cr: RECT, content: i32, max: i32) -> Option<(RECT, RECT)> {
     Some((track, rc(track.left, t, track.right, t + th)))
 }
 
-/// Folders the user pinned to Quick access: %APPDATA%\WinRust\rust-explorer-pins.txt, one path per line.
-fn pins_file() -> Option<PathBuf> { env::var_os("APPDATA").map(|a| PathBuf::from(a).join("WinRust").join("rust-explorer-pins.txt")) }
+/// Folders the user pinned to Quick access: %APPDATA%\RustShell\rust-explorer-pins.txt, one path per line.
+fn pins_file() -> Option<PathBuf> { env::var_os("APPDATA").map(|a| PathBuf::from(a).join("RustShell").join("rust-explorer-pins.txt")) }
 
 pub fn pins() -> Vec<PathBuf> {
     pins_file().and_then(|f| fs::read_to_string(f).ok()).map(|s| s.lines().map(str::trim).filter(|l| !l.is_empty()).map(PathBuf::from).collect()).unwrap_or_default()
 }
 
-/// The seven folders opened last (newest first): %APPDATA%\WinRust\rust-explorer-recent.txt. A pinned folder is never
+/// The seven folders opened last (newest first): %APPDATA%\RustShell\rust-explorer-recent.txt. A pinned folder is never
 /// one of them: the seven places stay seven however many folders are pinned.
-fn recent_file() -> Option<PathBuf> { env::var_os("APPDATA").map(|a| PathBuf::from(a).join("WinRust").join("rust-explorer-recent.txt")) }
+fn recent_file() -> Option<PathBuf> { env::var_os("APPDATA").map(|a| PathBuf::from(a).join("RustShell").join("rust-explorer-recent.txt")) }
 
 pub const RECENT_MAX: usize = 7;
 
@@ -1832,12 +1832,12 @@ unsafe fn paint_ribbon(hwnd: HWND) {
     let bg = CreateSolidBrush(pal().bg);
     FillRect(dc, &cr, bg);
     DeleteObject(bg);
-    winrust_common::style::backdrop(dc, cr, sc(100) as f32 / 100.0);
+    rustshell_common::style::backdrop(dc, cr, sc(100) as f32 / 100.0);
     SetBkMode(dc, TRANSPARENT as i32);
     let b = band(cr.right);
     let hot = RHOT.get();
     let picked = !super::net_selected().is_empty(); // 打开 and 远程桌面 need a device; 属性 / 网络 never do
-    let (f_txt, f_icon) = (font(11, 400, ui_face()) as HFONT, font(24, 400, winrust_common::style::icon_face()) as HFONT);
+    let (f_txt, f_icon) = (font(11, 400, ui_face()) as HFONT, font(24, 400, rustshell_common::style::icon_face()) as HFONT);
     let of = SelectObject(dc, f_icon);
     for it in rb_items() {
         let Some((_, r)) = b.cells.iter().find(|(id, _)| *id == it.id) else { continue };
@@ -1859,7 +1859,7 @@ unsafe fn paint_ribbon(hwnd: HWND) {
     if b.arrow.right > b.arrow.left {
         glow(dc, RB_ADD_MORE, b.arrow, pal().bg, pal().hover, sc(6), hot == RB_ADD_MORE);
         fill(dc, rc(b.arrow.left, b.arrow.top + sc(8), b.arrow.left + 1, b.arrow.bottom - sc(8)), pal().line, 0);
-        let fa = font(12, 400, winrust_common::style::icon_face()) as HFONT;
+        let fa = font(12, 400, rustshell_common::style::icon_face()) as HFONT;
         let ofa = SelectObject(dc, fa);
         text(dc, "\u{E70D}", b.arrow, pal().text, DT_CENTER);
         SelectObject(dc, ofa);
@@ -1973,9 +1973,9 @@ unsafe fn paint_nav(hwnd: HWND) {
     let bg = CreateSolidBrush(pal().bg);
     FillRect(dc, &cr, bg);
     DeleteObject(bg);
-    winrust_common::style::backdrop(dc, cr, sc(100) as f32 / 100.0);
+    rustshell_common::style::backdrop(dc, cr, sc(100) as f32 / 100.0);
     SetBkMode(dc, TRANSPARENT as i32);
-    let (f_txt, f_head, f_glyph, f_small, f_chev) = (font(12, 400, ui_face()) as HFONT, font(12, 600, ui_face()) as HFONT, font(16, 400, winrust_common::style::icon_face()) as HFONT, font(11, 400, ui_face()) as HFONT, font(11, 400, winrust_common::style::icon_face()) as HFONT);
+    let (f_txt, f_head, f_glyph, f_small, f_chev) = (font(12, 400, ui_face()) as HFONT, font(12, 600, ui_face()) as HFONT, font(16, 400, rustshell_common::style::icon_face()) as HFONT, font(11, 400, ui_face()) as HFONT, font(11, 400, rustshell_common::style::icon_face()) as HFONT);
     let (il, iw, ih) = sys_list();
     let of = SelectObject(dc, f_txt);
     // where we are = the deepest item that contains the current folder
@@ -2043,7 +2043,7 @@ unsafe fn paint_nav(hwnd: HWND) {
                 let bar = rc(tx, y + sc(30), r.right - sc(14), y + sc(34));
                 fill(dc, bar, mix(pal().bg, pal().text, 0.12), sc(4));
                 let fw = ((bar.right - bar.left) as f32 * used) as i32;
-                fill(dc, rc(bar.left, bar.top, bar.left + fw.max(sc(4)), bar.bottom), if used > 0.9 { winrust_common::style::BAD } else { pal().accent }, sc(4));
+                fill(dc, rc(bar.left, bar.top, bar.left + fw.max(sc(4)), bar.bottom), if used > 0.9 { rustshell_common::style::BAD } else { pal().accent }, sc(4));
                 SelectObject(dc, f_small);
                 let gb = |b: u64| b as f64 / 1_073_741_824.0;
                 // "67 GB 可用，共 280 GB", the same wording This PC's own page uses under its bars

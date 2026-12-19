@@ -58,7 +58,7 @@ use windows_sys::Win32::{
 
 type Rgb = (u8, u8, u8);
 // Colours of the RustShell style the topbar gear picks (normal, terminal, dock, tiling): the same palette as the bar.
-use winrust_common::style::{pal, style, ui_face};
+use rustshell_common::style::{pal, style, ui_face};
 fn cr(c: u32) -> Rgb {
     (c as u8, (c >> 8) as u8, (c >> 16) as u8)
 }
@@ -143,7 +143,7 @@ struct St {
     run: bool,              // Run mode (Win+R through the topbar): rows are commands, Enter starts the selected one
     run_src: Vec<run::Src>, // where each row of `results` comes from, in Run mode
     programs: Vec<String>,  // what Run can start by name (PATH, App Paths): read when Run mode opens
-    mods: Vec<winrust_common::mods::Mod>, // the user's mods, re-read on every open
+    mods: Vec<rustshell_common::mods::Mod>, // the user's mods, re-read on every open
     mod_keys: Vec<String>,  // command of each registered mod hotkey (hotkey id = MOD_KEY0 + index)
     scripts: Vec<(std::path::PathBuf, std::time::SystemTime, Option<std::sync::Arc<script::Script>>)>, // loaded script mods (None: failed)
 }
@@ -166,7 +166,7 @@ fn argb(c: Rgb) -> u32 {
 
 /// Asks every drive's service, in drive order; a drive whose service is down or busy is skipped.
 fn ask(q: &str) -> Vec<String> {
-    winrust_common::search::ask_all(q)
+    rustshell_common::search::ask_all(q)
 }
 
 fn is_app(path: &str) -> bool {
@@ -176,7 +176,7 @@ fn is_app(path: &str) -> bool {
 
 /// (title, subtitle) for a result row.
 fn labels(path: &str) -> (String, String) {
-    use winrust_common::t;
+    use rustshell_common::t;
     if let Some((a, b, ..)) = quick::split(path) {
         return (a.into(), b.into());
     }
@@ -193,7 +193,7 @@ fn labels(path: &str) -> (String, String) {
 
 /// (title, subtitle) for a Run mode row.
 fn run_labels(line: &str, src: Option<run::Src>) -> (String, String) {
-    use winrust_common::t;
+    use rustshell_common::t;
     let desc = |i: usize| {
         t!(run::KNOWN[i].1, run::KNOWN[i].2, ja: run::KNOWN[i].3, pt: run::KNOWN[i].4, zh: run::KNOWN[i].5)
     };
@@ -260,7 +260,7 @@ unsafe fn show(h: HWND, run: bool) {
     let (w, hgt, slide) = st(|s| ((W as f32 * s.scale) as i32, s.height as i32, s.slide as i32));
     SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA);
     SetWindowPos(h, HWND_TOPMOST, x, y + slide, w, hgt, SWP_SHOWWINDOW);
-    winrust_common::fg::force(h); // a plain SetForegroundWindow may be refused: the card shows, typing goes elsewhere (#72)
+    rustshell_common::fg::force(h); // a plain SetForegroundWindow may be refused: the card shows, typing goes elsewhere (#72)
     SetTimer(h, T_CARET, 530, None);
     start_anim(h);
 }
@@ -328,7 +328,7 @@ unsafe fn refresh(h: HWND) {
     let mods = st(|s| s.mods.clone());
     let scripts: Vec<_> = st(|s| s.scripts.iter().map(|x| x.2.clone()).collect());
     std::thread::spawn(move || {
-        let mut res = quick::answers(&q, &mods, winrust_common::proc::list);
+        let mut res = quick::answers(&q, &mods, rustshell_common::proc::list);
         res.extend(mods_rt::search_rows(&q, &scripts));
         res.extend(ask(&q));
         if QUERY_SEQ.load(SeqCst) == seq {
@@ -358,7 +358,7 @@ unsafe fn open(h: HWND, reveal: bool) {
         return quick_act(h, act);
     }
     if reveal {
-        winrust_common::reveal(&p);
+        rustshell_common::reveal(&p);
     } else {
         ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(&p).as_ptr(), null(), null(), SW_SHOWNORMAL);
     }
@@ -392,7 +392,7 @@ unsafe fn start_cmd(line: &str, admin: bool) -> bool {
         return true;
     }
     if GetLastError() != ERROR_CANCELLED {
-        note(&winrust_common::tf!("Не удалось найти «{}». Проверьте имя и попробуйте ещё раз.", "Windows cannot find '{}'. Make sure you typed the name correctly, and then try again.", ja: "Windows が '{}' を見つけられません。名前が正しいか確認して、もう一度お試しください。", pt: "O Windows não encontrou '{}'. Verifique se digitou o nome corretamente e tente novamente.", zh: "Windows 找不到“{}”。请检查名称拼写是否正确，然后重试。", file), MB_ICONERROR);
+        note(&rustshell_common::tf!("Не удалось найти «{}». Проверьте имя и попробуйте ещё раз.", "Windows cannot find '{}'. Make sure you typed the name correctly, and then try again.", ja: "Windows が '{}' を見つけられません。名前が正しいか確認して、もう一度お試しください。", pt: "O Windows não encontrou '{}'. Verifique se digitou o nome corretamente e tente novamente.", zh: "Windows 找不到“{}”。请检查名称拼写是否正确，然后重试。", file), MB_ICONERROR);
     }
     false
 }
@@ -402,8 +402,8 @@ static CHECKED: std::sync::Mutex<Option<HashMap<String, String>>> = std::sync::M
 
 /// The store's catalog with each mod's "checked by a moderator" mark, downloaded at most every 10 minutes (each keystroke
 /// asks again). Worker threads only. A missing or wrongly signed verified list just leaves every mod unchecked.
-fn store_catalog() -> Option<Vec<(winrust_common::mods::Entry, bool)>> {
-    use winrust_common::mods;
+fn store_catalog() -> Option<Vec<(rustshell_common::mods::Entry, bool)>> {
+    use rustshell_common::mods;
     static CACHE: std::sync::Mutex<Option<(Instant, Vec<mods::Entry>)>> = std::sync::Mutex::new(None);
     let cached = CACHE.lock().unwrap().as_ref().filter(|(at, _)| at.elapsed().as_secs() < 600).map(|(_, l)| l.clone());
     let list = match cached {
@@ -429,7 +429,7 @@ const WM_MODGOT: u32 = WM_APP + 10;
 /// Store: shows what the downloaded mod is and does and saves it when the user agrees. A mod marked as checked must be
 /// byte for byte the copy the moderator signed; scripts must compile. Startup programs and the script's top level run at once.
 unsafe fn mod_got(h: HWND, file: &str, checked: bool, text: Option<String>) {
-    use winrust_common::{mods::{self, Mod}, t, tf};
+    use rustshell_common::{mods::{self, Mod}, t, tf};
     store_win::refresh(); // the download is over: the store's button stops saying "Downloading"
     let Some(text) = text else {
         return note(&tf!("Не удалось скачать мод {file}. Проверьте подключение к интернету.", "Could not download the mod {file}. Check the internet connection.", ja: "MOD {file} をダウンロードできませんでした。インターネット接続を確認してください。", pt: "Não foi possível baixar o mod {file}. Verifique a conexão com a internet.", zh: "无法下载模组 {file}。请检查网络连接。"), MB_ICONERROR);
@@ -477,9 +477,9 @@ unsafe fn mod_got(h: HWND, file: &str, checked: bool, text: Option<String>) {
 }
 
 /// The `startup` lines: at the card's own start (logon) and when their mod is installed.
-unsafe fn run_startups(mods: &[winrust_common::mods::Mod]) {
+unsafe fn run_startups(mods: &[rustshell_common::mods::Mod]) {
     for m in mods {
-        if let winrust_common::mods::Mod::Startup { cmd, .. } = m {
+        if let rustshell_common::mods::Mod::Startup { cmd, .. } = m {
             run_mod_cmd(cmd);
         }
     }
@@ -497,7 +497,7 @@ unsafe fn run_mod_cmd(cmd: &str) {
     std::thread::spawn(move || {
         let f = if hot { sc.hotkeys.get(idx).map(|x| &x.1) } else { sc.commands.get(idx).map(|x| &x.1) };
         if let Some(Err(e)) = f.map(|f| sc.call(f, ())) {
-            note(&winrust_common::tf!("Ошибка в моде: {e}", "Mod error: {e}", ja: "MOD のエラー: {e}", pt: "Erro no mod: {e}", zh: "模组错误：{e}"), MB_ICONERROR);
+            note(&rustshell_common::tf!("Ошибка в моде: {e}", "Mod error: {e}", ja: "MOD のエラー: {e}", pt: "Erro no mod: {e}", zh: "模组错误：{e}"), MB_ICONERROR);
         }
     });
 }
@@ -509,13 +509,13 @@ unsafe fn quick_act(h: HWND, act: &str) {
         if add {
             let hw = h as isize;
             std::thread::spawn(move || {
-                let text = winrust_common::mods::fetch(&format!("{}{file}", winrust_common::mods::STORE));
+                let text = rustshell_common::mods::fetch(&format!("{}{file}", rustshell_common::mods::STORE));
                 unsafe { PostMessageW(hw as HWND, WM_MODGOT, 0, Box::into_raw(Box::new((file, checked, text))) as isize) };
             });
         } else {
-            let ask = winrust_common::tf!("Удалить мод {file}?", "Remove the mod {file}?", ja: "MOD {file} を削除しますか?", pt: "Remover o mod {file}?", zh: "移除模组 {file}？");
+            let ask = rustshell_common::tf!("Удалить мод {file}?", "Remove the mod {file}?", ja: "MOD {file} を削除しますか?", pt: "Remover o mod {file}?", zh: "移除模组 {file}？");
             if ask_box(h, &ask, MB_YESNO | MB_ICONQUESTION) == IDYES {
-                if let Err(e) = winrust_common::mods::remove(&file) {
+                if let Err(e) = rustshell_common::mods::remove(&file) {
                     note(&e, MB_ICONERROR);
                 }
                 load_mods(h);
@@ -533,11 +533,11 @@ unsafe fn quick_act(h: HWND, act: &str) {
     } else if let Some(cmd) = act.strip_prefix("run:") {
         run_mod_cmd(cmd);
     } else if let Some(pid) = act.strip_prefix("kill:").and_then(|p| p.parse().ok()) {
-        winrust_common::proc::kill(pid);
+        rustshell_common::proc::kill(pid);
     } else if act == "store" {
         store_win::open(h);
     } else if act == "mods" {
-        if let Some(d) = winrust_common::mods::dir() {
+        if let Some(d) = rustshell_common::mods::dir() {
             let _ = fs::create_dir_all(&d);
             ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(&d.to_string_lossy()).as_ptr(), null(), null(), SW_SHOWNORMAL);
         }
@@ -584,19 +584,19 @@ unsafe fn set_clip(text: &str) {
 // Mod hotkeys: ids from MOD_KEY0 up, re-registered on every open so an edited mod file takes effect without a restart.
 const MOD_KEY0: i32 = 100;
 unsafe fn load_mods(h: HWND) {
-    use winrust_common::mods::Mod;
+    use rustshell_common::mods::Mod;
     // an elevated card would run a user-writable file as admin: mods only with normal rights
-    if winrust_common::proc::elevated() {
+    if rustshell_common::proc::elevated() {
         return;
     }
-    let mut mods = winrust_common::mods::load();
+    let mut mods = rustshell_common::mods::load();
     load_scripts();
     // a script's hotkeys and commands join the list as "rhai:<script>:<h|c><n>" commands
     let scripts = st(|s| s.scripts.iter().map(|x| x.2.clone()).collect::<Vec<_>>());
     for (si, sc) in scripts.iter().enumerate() {
         let Some(sc) = sc else { continue };
         for (i, (combo, _)) in sc.hotkeys.iter().enumerate() {
-            if let Some((m, vk)) = winrust_common::mods::combo(combo) {
+            if let Some((m, vk)) = rustshell_common::mods::combo(combo) {
                 mods.push(Mod::Hotkey { mods: m, vk, cmd: format!("{}{si}:h{i}", quick::SCRIPT) });
             }
         }
@@ -623,7 +623,7 @@ unsafe fn load_mods(h: HWND) {
 /// The script mods, loaded again only when a file is new or changed (loading runs the script's top level). A script that
 /// fails to load says why once, and stays out until it is edited.
 unsafe fn load_scripts() {
-    let Some(d) = winrust_common::mods::dir() else { return };
+    let Some(d) = rustshell_common::mods::dir() else { return };
     let mut files: Vec<(std::path::PathBuf, std::time::SystemTime)> = fs::read_dir(&d).into_iter().flatten().flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("rhai")))
         .filter_map(|e| Some((e.path(), e.metadata().ok()?.modified().ok()?)))
@@ -641,7 +641,7 @@ unsafe fn load_scripts() {
         match loaded {
             Ok(sc) => out.push((p, t, Some(std::sync::Arc::new(sc)))),
             Err(e) => {
-                note(&winrust_common::tf!("Мод {} не загружен:\n{e}", "The mod {} did not load:\n{e}", ja: "MOD {} を読み込めませんでした:\n{e}", pt: "O mod {} não carregou:\n{e}", zh: "模组 {} 加载失败：\n{e}", p.display()), MB_ICONERROR);
+                note(&rustshell_common::tf!("Мод {} не загружен:\n{e}", "The mod {} did not load:\n{e}", ja: "MOD {} を読み込めませんでした:\n{e}", pt: "O mod {} não carregou:\n{e}", zh: "模组 {} 加载失败：\n{e}", p.display()), MB_ICONERROR);
                 out.push((p, t, None));
             }
         }
@@ -741,7 +741,7 @@ unsafe fn apply_style(main: HWND) {
         CreateFontW(-((px as f32 * scale).round() as i32), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET as _, 0, 0, CLEARTYPE_QUALITY as _, 0, wide(face).as_ptr()) as isize
     };
     let face = ui_face();
-    let fonts = [font(22, 400, face), font(16, 600, face), font(13, 400, face), font(20, 400, winrust_common::style::icon_face()), font(12, 400, face)];
+    let fonts = [font(22, 400, face), font(16, 600, face), font(13, 400, face), font(20, 400, rustshell_common::style::icon_face()), font(12, 400, face)];
     for f in st(|s| std::mem::replace(&mut s.fonts, fonts)) {
         if f != 0 {
             DeleteObject(f as _);
@@ -760,8 +760,8 @@ unsafe fn apply_style(main: HWND) {
 }
 
 unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if m == winrust_common::style::msg() {
-        winrust_common::style::reload();
+    if m == rustshell_common::style::msg() {
+        rustshell_common::style::reload();
         apply_style(h);
         InvalidateRect(h, null(), 0);
         return 0;
@@ -1020,13 +1020,13 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
 // item 3 is "Add to Start" / "Remove from Start" (the label is picked when drawing)
 fn menu_labels() -> [&'static str; 7] {
     [
-        winrust_common::t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开"),
-        winrust_common::t!("Запуск от имени администратора", "Run as administrator", ja: "管理者として実行", pt: "Executar como administrador", zh: "以管理员身份运行"),
-        winrust_common::t!("Показать в папке", "Show in folder", ja: "フォルダーで表示", pt: "Mostrar na pasta", zh: "在文件夹中显示"),
-        winrust_common::t!("Добавить в Пуск", "Add to Start", ja: "スタートに追加", pt: "Adicionar ao Iniciar", zh: "添加到开始菜单"),
-        winrust_common::t!("Переименовать", "Rename", ja: "名前の変更", pt: "Renomear", zh: "重命名"),
-        winrust_common::t!("В корзину", "Move to Recycle Bin", ja: "ごみ箱に移動", pt: "Mover para a Lixeira", zh: "移动到回收站"),
-        winrust_common::t!("Удалить навсегда и очистить реестр", "Delete forever + clean registry", ja: "完全に削除してレジストリを整理", pt: "Excluir para sempre e limpar o registro", zh: "永久删除并清理注册表"),
+        rustshell_common::t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开"),
+        rustshell_common::t!("Запуск от имени администратора", "Run as administrator", ja: "管理者として実行", pt: "Executar como administrador", zh: "以管理员身份运行"),
+        rustshell_common::t!("Показать в папке", "Show in folder", ja: "フォルダーで表示", pt: "Mostrar na pasta", zh: "在文件夹中显示"),
+        rustshell_common::t!("Добавить в Пуск", "Add to Start", ja: "スタートに追加", pt: "Adicionar ao Iniciar", zh: "添加到开始菜单"),
+        rustshell_common::t!("Переименовать", "Rename", ja: "名前の変更", pt: "Renomear", zh: "重命名"),
+        rustshell_common::t!("В корзину", "Move to Recycle Bin", ja: "ごみ箱に移動", pt: "Mover para a Lixeira", zh: "移动到回收站"),
+        rustshell_common::t!("Удалить навсегда и очистить реестр", "Delete forever + clean registry", ja: "完全に削除してレジストリを整理", pt: "Excluir para sempre e limpar o registro", zh: "永久删除并清理注册表"),
     ]
 }
 
@@ -1151,7 +1151,7 @@ unsafe fn run_menu(h: HWND, i: usize) {
 /// Rename happens in the input box itself: it shows the current name, Enter applies, Esc cancels.
 unsafe fn begin_rename(h: HWND, p: &str) {
     if protected(p) {
-        ask_box(h, winrust_common::t!("Это защищённое системное расположение.", "This is a protected system location.", ja: "これは保護されたシステムの場所です。", pt: "Este é um local protegido do sistema.", zh: "这是受保护的系统位置。"), MB_OK | MB_ICONWARNING);
+        ask_box(h, rustshell_common::t!("Это защищённое системное расположение.", "This is a protected system location.", ja: "これは保護されたシステムの場所です。", pt: "Este é um local protegido do sistema.", zh: "这是受保护的系统位置。"), MB_OK | MB_ICONWARNING);
         return;
     }
     KillTimer(h, T_DEBOUNCE);
@@ -1215,7 +1215,7 @@ fn note(text: &str, flags: u32) {
 /// Recycle Bin: reversible, no question asked. "Delete forever" opens the purge panel instead.
 unsafe fn remove(h: HWND, p: &str, purge: bool) {
     if protected(p) {
-        ask_box(h, winrust_common::t!("Это защищённое системное расположение.", "This is a protected system location.", ja: "これは保護されたシステムの場所です。", pt: "Este é um local protegido do sistema.", zh: "这是受保护的系统位置。"), MB_OK | MB_ICONWARNING);
+        ask_box(h, rustshell_common::t!("Это защищённое системное расположение.", "This is a protected system location.", ja: "これは保護されたシステムの場所です。", pt: "Este é um local protegido do sistema.", zh: "这是受保护的系统位置。"), MB_OK | MB_ICONWARNING);
         return;
     }
     if purge {
@@ -1303,16 +1303,16 @@ fn size_text(b: u64) -> String {
 
 /// "3 файла", "3 files", "3 ファイル", "3 arquivos", "3 个文件": Russian needs three forms, the others one.
 fn count_text(n: usize, ru: (&str, &str, &str), en: &str, ja: &str, pt: &str, zh: &str) -> String {
-    match winrust_common::lang!() {
-        winrust_common::Lang::Ru => format!("{n} {}", match (n % 10, n % 100) {
+    match rustshell_common::lang!() {
+        rustshell_common::Lang::Ru => format!("{n} {}", match (n % 10, n % 100) {
             (1, x) if x != 11 => ru.0,
             (2..=4, x) if !(12..=14).contains(&x) => ru.1,
             _ => ru.2,
         }),
-        winrust_common::Lang::Ja => format!("{n} {ja}"),
-        winrust_common::Lang::Pt => format!("{n} {pt}"),
-        winrust_common::Lang::Zh => format!("{n} {zh}"),
-        winrust_common::Lang::En => format!("{n} {en}{}", if n == 1 { "" } else { "s" }),
+        rustshell_common::Lang::Ja => format!("{n} {ja}"),
+        rustshell_common::Lang::Pt => format!("{n} {pt}"),
+        rustshell_common::Lang::Zh => format!("{n} {zh}"),
+        rustshell_common::Lang::En => format!("{n} {en}{}", if n == 1 { "" } else { "s" }),
     }
 }
 
@@ -1382,30 +1382,30 @@ unsafe fn run_purge(h: HWND) {
         wipe(std::path::Path::new(&path), &mut failed);
         let done = |title: &str, lines: Vec<String>, ok: bool, backup: Option<String>| Purge::Done { path: path.clone(), title: title.into(), lines, ok, backup, hot: 0 };
         if !failed.is_empty() {
-            let mut lines = vec![winrust_common::tf!("{} не удалось удалить (используется или нет доступа):", "{} could not be removed (in use or access denied):", ja: "{} を削除できませんでした（使用中またはアクセス拒否）:", pt: "{} não puderam ser removidos (em uso ou acesso negado):", zh: "{} 无法删除（正在使用或拒绝访问）：", items_text(failed.len()))];
+            let mut lines = vec![rustshell_common::tf!("{} не удалось удалить (используется или нет доступа):", "{} could not be removed (in use or access denied):", ja: "{} を削除できませんでした（使用中またはアクセス拒否）:", pt: "{} não puderam ser removidos (em uso ou acesso negado):", zh: "{} 无法删除（正在使用或拒绝访问）：", items_text(failed.len()))];
             lines.extend(failed.iter().take(3).cloned());
             if failed.len() > 3 {
-                lines.push(winrust_common::tf!("… и ещё {}", "... and {} more", ja: "…ほか {} 件", pt: "... e mais {}", zh: "……另有 {} 项", failed.len() - 3));
+                lines.push(rustshell_common::tf!("… и ещё {}", "... and {} more", ja: "…ほか {} 件", pt: "... e mais {}", zh: "……另有 {} 项", failed.len() - 3));
             }
-            lines.push(winrust_common::t!("Реестр не тронут. Закройте использующую их программу и попробуйте снова.", "The registry was not touched. Close the program using them and try again.", ja: "レジストリは変更していません。使用中のプログラムを閉じて、もう一度お試しください。", pt: "O registro não foi alterado. Feche o programa que os usa e tente de novo.", zh: "未改动注册表。请关闭正在使用它们的程序后重试。").into());
-            return post(hw, done(winrust_common::t!("Часть файлов осталась", "Some files are still there", ja: "一部のファイルが残っています", pt: "Alguns arquivos ainda estão lá", zh: "仍有部分文件未删除"), lines, false, None));
+            lines.push(rustshell_common::t!("Реестр не тронут. Закройте использующую их программу и попробуйте снова.", "The registry was not touched. Close the program using them and try again.", ja: "レジストリは変更していません。使用中のプログラムを閉じて、もう一度お試しください。", pt: "O registro não foi alterado. Feche o programa que os usa e tente de novo.", zh: "未改动注册表。请关闭正在使用它们的程序后重试。").into());
+            return post(hw, done(rustshell_common::t!("Часть файлов осталась", "Some files are still there", ja: "一部のファイルが残っています", pt: "Alguns arquivos ainda estão lá", zh: "仍有部分文件未删除"), lines, false, None));
         }
-        let mut lines = vec![winrust_common::tf!("{} удалено ({})", "{} removed ({})", ja: "{} 削除しました ({})", pt: "{} removidos ({})", zh: "已删除 {}（{}）", files_text(files as usize), size_text(bytes))];
+        let mut lines = vec![rustshell_common::tf!("{} удалено ({})", "{} removed ({})", ja: "{} 削除しました ({})", pt: "{} removidos ({})", zh: "已删除 {}（{}）", files_text(files as usize), size_text(bytes))];
         if hits.is_empty() {
-            lines.push(winrust_common::t!("В реестре нет записей, указывающих на него.", "No registry entries pointed to it.", ja: "これを指すレジストリ エントリはありません。", pt: "Nenhuma entrada do registro apontava para ele.", zh: "没有指向它的注册表项。").into());
-            return post(hw, done(winrust_common::t!("Удалено", "Deleted", ja: "削除しました", pt: "Excluído", zh: "已删除"), lines, true, None));
+            lines.push(rustshell_common::t!("В реестре нет записей, указывающих на него.", "No registry entries pointed to it.", ja: "これを指すレジストリ エントリはありません。", pt: "Nenhuma entrada do registro apontava para ele.", zh: "没有指向它的注册表项。").into());
+            return post(hw, done(rustshell_common::t!("Удалено", "Deleted", ja: "削除しました", pt: "Excluído", zh: "已删除"), lines, true, None));
         }
         let bak = backup_path(&path);
         if let Err(e) = regsweep::backup(&hits, &bak) {
-            lines.push(winrust_common::tf!("Реестр не тронут: не удалось записать копию ({}).", "Registry left as is: the backup could not be written ({}).", ja: "レジストリはそのままです: バックアップを書き込めませんでした ({}).", pt: "Registro mantido: não foi possível gravar o backup ({}).", zh: "注册表未改动：备份写入失败（{}）。", e));
-            return post(hw, done(winrust_common::t!("Удалено, реестр сохранён", "Deleted, registry kept", ja: "削除しました（レジストリは保持）", pt: "Excluído, registro mantido", zh: "已删除，注册表保留"), lines, false, None));
+            lines.push(rustshell_common::tf!("Реестр не тронут: не удалось записать копию ({}).", "Registry left as is: the backup could not be written ({}).", ja: "レジストリはそのままです: バックアップを書き込めませんでした ({}).", pt: "Registro mantido: não foi possível gravar o backup ({}).", zh: "注册表未改动：备份写入失败（{}）。", e));
+            return post(hw, done(rustshell_common::t!("Удалено, реестр сохранён", "Deleted, registry kept", ja: "削除しました（レジストリは保持）", pt: "Excluído, registro mantido", zh: "已删除，注册表保留"), lines, false, None));
         }
         let r = regsweep::delete(&hits);
-        lines.push(winrust_common::tf!("Удалено: {}", "{} removed", ja: "{} 削除", pt: "{} removidas", zh: "已删除 {}", entries_text(r.removed)));
+        lines.push(rustshell_common::tf!("Удалено: {}", "{} removed", ja: "{} 削除", pt: "{} removidas", zh: "已删除 {}", entries_text(r.removed)));
         if r.denied > 0 {
-            lines.push(winrust_common::tf!("{} требуют прав администратора и оставлены как есть", "{} need administrator rights and were left in place", ja: "{} は管理者権限が必要なため残しました", pt: "{} exigem direitos de administrador e foram mantidas", zh: "{} 需要管理员权限，已保留", entries_text(r.denied)));
+            lines.push(rustshell_common::tf!("{} требуют прав администратора и оставлены как есть", "{} need administrator rights and were left in place", ja: "{} は管理者権限が必要なため残しました", pt: "{} exigem direitos de administrador e foram mantidas", zh: "{} 需要管理员权限，已保留", entries_text(r.denied)));
         }
-        post(hw, done(winrust_common::t!("Удалено", "Deleted", ja: "削除しました", pt: "Excluído", zh: "已删除"), lines, r.denied == 0, Some(bak.display().to_string())));
+        post(hw, done(rustshell_common::t!("Удалено", "Deleted", ja: "削除しました", pt: "Excluído", zh: "已删除"), lines, r.denied == 0, Some(bak.display().to_string())));
     });
 }
 
@@ -1425,7 +1425,7 @@ unsafe fn purge_press(h: HWND, i: usize) {
             });
             if let Some(b) = b {
                 hide(h);
-                winrust_common::reveal(&b);
+                rustshell_common::reveal(&b);
             }
         }
         Some(_) => close_purge(h),
@@ -1502,44 +1502,44 @@ fn purge_view(s: &St) -> Option<PView> {
     Some(match s.purge.as_ref()? {
         Purge::Scanning(path) => PView {
             glyph: ("\u{E721}", c_dim()),
-            title: (winrust_common::t!("Проверяю, что будет удалено…", "Checking what will be removed\u{2026}", ja: "削除される内容を確認しています…", pt: "Verificando o que será removido…", zh: "正在检查要删除的内容…").into(), c_text()),
+            title: (rustshell_common::t!("Проверяю, что будет удалено…", "Checking what will be removed\u{2026}", ja: "削除される内容を確認しています…", pt: "Verificando o que será removido…", zh: "正在检查要删除的内容…").into(), c_text()),
             path: path.clone(),
-            lines: vec![(winrust_common::t!("Считаю файлы и ищу записи в реестре. Пока ничего не удалено.", "Counting files and searching the registry. Nothing is deleted yet.", ja: "ファイルを数え、レジストリを検索しています。まだ何も削除していません。", pt: "Contando arquivos e procurando no registro. Nada foi excluído ainda.", zh: "正在统计文件并搜索注册表，尚未删除任何内容。").into(), c_dim(), false)],
+            lines: vec![(rustshell_common::t!("Считаю файлы и ищу записи в реестре. Пока ничего не удалено.", "Counting files and searching the registry. Nothing is deleted yet.", ja: "ファイルを数え、レジストリを検索しています。まだ何も削除していません。", pt: "Contando arquivos e procurando no registro. Nada foi excluído ainda.", zh: "正在统计文件并搜索注册表，尚未删除任何内容。").into(), c_dim(), false)],
             note: String::new(),
             buttons: vec![],
         },
         Purge::Working(path) => PView {
             glyph: ("\u{E74D}", DANGER),
-            title: (winrust_common::t!("Удаляю…", "Deleting\u{2026}", ja: "削除しています…", pt: "Excluindo…", zh: "正在删除…").into(), c_text()),
+            title: (rustshell_common::t!("Удаляю…", "Deleting\u{2026}", ja: "削除しています…", pt: "Excluindo…", zh: "正在删除…").into(), c_text()),
             path: path.clone(),
-            lines: vec![(winrust_common::t!("Esc скроет карточку; результат появится при следующем Alt+Space.", "Esc hides this card; the result waits for the next Alt+Space.", ja: "Esc でこのカードを閉じます。結果は次回の Alt+Space で表示されます。", pt: "Esc oculta este cartão; o resultado aparece no próximo Alt+Space.", zh: "按 Esc 隐藏此卡片，结果会在下次 Alt+Space 时显示。").into(), c_dim(), false)],
+            lines: vec![(rustshell_common::t!("Esc скроет карточку; результат появится при следующем Alt+Space.", "Esc hides this card; the result waits for the next Alt+Space.", ja: "Esc でこのカードを閉じます。結果は次回の Alt+Space で表示されます。", pt: "Esc oculta este cartão; o resultado aparece no próximo Alt+Space.", zh: "按 Esc 隐藏此卡片，结果会在下次 Alt+Space 时显示。").into(), c_dim(), false)],
             note: String::new(),
             buttons: vec![],
         },
         Purge::Confirm { path, files, bytes, hits, hot } => {
             let mut lines = vec![(format!("{}  \u{00B7}  {}", files_text(*files as usize), size_text(*bytes)), c_text(), false)];
             if hits.is_empty() {
-                lines.push((winrust_common::t!("В реестре нет записей, указывающих на него.", "No registry entries point to it.", ja: "これを指すレジストリ エントリはありません。", pt: "Nenhuma entrada do registro aponta para ele.", zh: "没有指向它的注册表项。").into(), c_dim(), false));
+                lines.push((rustshell_common::t!("В реестре нет записей, указывающих на него.", "No registry entries point to it.", ja: "これを指すレジストリ エントリはありません。", pt: "Nenhuma entrada do registro aponta para ele.", zh: "没有指向它的注册表项。").into(), c_dim(), false));
             } else {
-                lines.push((winrust_common::tf!("{} указывают на него и будут удалены:", "{} point to it and will be removed:", ja: "{} がこれを指しており、削除されます:", pt: "{} apontam para ele e serão removidas:", zh: "{} 指向它，将被删除：", entries_text(hits.len())), c_dim(), false));
+                lines.push((rustshell_common::tf!("{} указывают на него и будут удалены:", "{} point to it and will be removed:", ja: "{} がこれを指しており、削除されます:", pt: "{} apontam para ele e serão removidas:", zh: "{} 指向它，将被删除：", entries_text(hits.len())), c_dim(), false));
                 lines.extend(hits.iter().take(LIST_MAX).map(|h| (h.describe(), c_faint(), true)));
                 if hits.len() > LIST_MAX {
-                    lines.push((winrust_common::tf!("+ ещё {}", "+ {} more", ja: "ほか {} 件", pt: "+ {} mais", zh: "另有 {} 项", hits.len() - LIST_MAX), c_faint(), true));
+                    lines.push((rustshell_common::tf!("+ ещё {}", "+ {} more", ja: "ほか {} 件", pt: "+ {} mais", zh: "另有 {} 项", hits.len() - LIST_MAX), c_faint(), true));
                 }
             }
             PView {
                 glyph: ("\u{E74D}", DANGER),
-                title: (winrust_common::t!("Удалить навсегда?", "Delete forever?", ja: "完全に削除しますか?", pt: "Excluir para sempre?", zh: "永久删除？").into(), DANGER),
+                title: (rustshell_common::t!("Удалить навсегда?", "Delete forever?", ja: "完全に削除しますか?", pt: "Excluir para sempre?", zh: "永久删除？").into(), DANGER),
                 path: path.clone(),
                 lines,
                 note: if hits.is_empty() {
-                    winrust_common::t!("Файлы минуют корзину, восстановить их будет нельзя.", "Files skip the Recycle Bin and cannot be restored.", ja: "ファイルはごみ箱を経由せず、復元できません。", pt: "Os arquivos não vão para a Lixeira e não podem ser restaurados.", zh: "文件不会进入回收站，且无法恢复。").into()
+                    rustshell_common::t!("Файлы минуют корзину, восстановить их будет нельзя.", "Files skip the Recycle Bin and cannot be restored.", ja: "ファイルはごみ箱を経由せず、復元できません。", pt: "Os arquivos não vão para a Lixeira e não podem ser restaurados.", zh: "文件不会进入回收站，且无法恢复。").into()
                 } else {
-                    winrust_common::t!("Файлы минуют корзину. Записи реестра сначала сохраняются в резервную копию .reg.", "Files skip the Recycle Bin. Registry entries are saved to a .reg backup first.", ja: "ファイルはごみ箱を経由しません。レジストリ エントリは先に .reg バックアップへ保存されます。", pt: "Os arquivos não vão para a Lixeira. As entradas do registro são salvas antes em um backup .reg.", zh: "文件不会进入回收站。注册表项会先保存为 .reg 备份。").into()
+                    rustshell_common::t!("Файлы минуют корзину. Записи реестра сначала сохраняются в резервную копию .reg.", "Files skip the Recycle Bin. Registry entries are saved to a .reg backup first.", ja: "ファイルはごみ箱を経由しません。レジストリ エントリは先に .reg バックアップへ保存されます。", pt: "Os arquivos não vão para a Lixeira. As entradas do registro são salvas antes em um backup .reg.", zh: "文件不会进入回收站。注册表项会先保存为 .reg 备份。").into()
                 },
                 buttons: btn(&[
-                    (winrust_common::t!("Отмена", "Cancel", ja: "キャンセル", pt: "Cancelar", zh: "取消"), false),
-                    (winrust_common::t!("Удалить навсегда", "Delete forever", ja: "完全に削除", pt: "Excluir para sempre", zh: "永久删除"), true),
+                    (rustshell_common::t!("Отмена", "Cancel", ja: "キャンセル", pt: "Cancelar", zh: "取消"), false),
+                    (rustshell_common::t!("Удалить навсегда", "Delete forever", ja: "完全に削除", pt: "Excluir para sempre", zh: "永久删除"), true),
                 ], *hot),
             }
         }
@@ -1548,14 +1548,14 @@ fn purge_view(s: &St) -> Option<PView> {
             title: (title.clone(), if *ok { c_text() } else { DANGER }),
             path: path.clone(),
             lines: lines.iter().enumerate().map(|(i, l)| (l.clone(), if i == 0 { c_text() } else { c_dim() }, false)).collect(),
-            note: backup.as_ref().map_or(String::new(), |b| winrust_common::tf!("Копия (двойной щелчок — восстановить): {}", "Backup (double-click to restore): {}", ja: "バックアップ（ダブルクリックで復元）: {}", pt: "Backup (clique duplo para restaurar): {}", zh: "备份（双击可还原）：{}", b)),
+            note: backup.as_ref().map_or(String::new(), |b| rustshell_common::tf!("Копия (двойной щелчок — восстановить): {}", "Backup (double-click to restore): {}", ja: "バックアップ（ダブルクリックで復元）: {}", pt: "Backup (clique duplo para restaurar): {}", zh: "备份（双击可还原）：{}", b)),
             buttons: if backup.is_some() {
                 btn(&[
-                    (winrust_common::t!("Закрыть", "Close", ja: "閉じる", pt: "Fechar", zh: "关闭"), false),
-                    (winrust_common::t!("Показать копию", "Show backup", ja: "バックアップを表示", pt: "Mostrar backup", zh: "显示备份"), false),
+                    (rustshell_common::t!("Закрыть", "Close", ja: "閉じる", pt: "Fechar", zh: "关闭"), false),
+                    (rustshell_common::t!("Показать копию", "Show backup", ja: "バックアップを表示", pt: "Mostrar backup", zh: "显示备份"), false),
                 ], *hot)
             } else {
-                btn(&[(winrust_common::t!("Закрыть", "Close", ja: "閉じる", pt: "Fechar", zh: "关闭"), false)], 0)
+                btn(&[(rustshell_common::t!("Закрыть", "Close", ja: "閉じる", pt: "Fechar", zh: "关闭"), false)], 0)
             },
         },
     })
@@ -1803,7 +1803,7 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
     let area = RECT { left: p(58), top: mid - p(18), right: w - p(24), bottom: mid + p(18) };
     let shown = String::from_utf16_lossy(&v.text);
     if v.text.is_empty() {
-        let hint = if v.run { winrust_common::t!("Программа, папка, документ или сайт", "Type a program, folder, document or website", ja: "プログラム、フォルダー、ドキュメント、Web サイトを入力", pt: "Digite um programa, pasta, documento ou site", zh: "键入程序、文件夹、文档或网站") } else { winrust_common::t!("Файлы, приложения, команды  ·  mods — магазин модов", "Files, apps, commands  ·  mods opens the mod store", ja: "ファイル、アプリ、コマンド  ·  mods で MOD ストア", pt: "Arquivos, apps, comandos  ·  mods abre a loja de mods", zh: "文件、应用、命令  ·  输入 mods 打开模组商店") };
+        let hint = if v.run { rustshell_common::t!("Программа, папка, документ или сайт", "Type a program, folder, document or website", ja: "プログラム、フォルダー、ドキュメント、Web サイトを入力", pt: "Digite um programa, pasta, documento ou site", zh: "键入程序、文件夹、文档或网站") } else { rustshell_common::t!("Файлы, приложения, команды  ·  mods — магазин модов", "Files, apps, commands  ·  mods opens the mod store", ja: "ファイル、アプリ、コマンド  ·  mods で MOD ストア", pt: "Arquivos, apps, comandos  ·  mods abre a loja de mods", zh: "文件、应用、命令  ·  输入 mods 打开模组商店") };
         text(dc, v.fonts[F_INPUT], c_faint(), area, hint, DT_SINGLELINE | DT_VCENTER);
     } else {
         let mut size: SIZE = zeroed();
@@ -1834,7 +1834,7 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
     }
     if nrows == 0 {
         if !v.text.is_empty() {
-            text(dc, v.fonts[F_NAME], c_dim(), RECT { left: 0, top: rows_top, right: w, bottom: rows_top + row_h as i32 }, winrust_common::t!("Нет результатов", "No results", ja: "結果なし", pt: "Nada encontrado", zh: "无结果"), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            text(dc, v.fonts[F_NAME], c_dim(), RECT { left: 0, top: rows_top, right: w, bottom: rows_top + row_h as i32 }, rustshell_common::t!("Нет результатов", "No results", ja: "結果なし", pt: "Nada encontrado", zh: "无结果"), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
         }
         return;
     }
@@ -1859,11 +1859,11 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
         c_faint(),
         RECT { left: p(PAD + 16), top: foot_y + p(4), right: w - p(PAD + 14), bottom: foot_y + p(FOOT_H) },
         &if v.run {
-            winrust_common::t!("{21B5} выполнить     Ctrl+Shift+{21B5} от администратора     Tab дополнить     Esc закрыть", "\u{21B5} run     Ctrl+Shift+\u{21B5} as administrator     Tab complete     Esc close", ja: "{21B5} 実行     Ctrl+Shift+{21B5} 管理者として実行     Tab 補完     Esc 閉じる", pt: "{21B5} executar     Ctrl+Shift+{21B5} como administrador     Tab completar     Esc fechar", zh: "↵ 运行     Ctrl+Shift+↵ 以管理员身份运行     Tab 补全     Esc 关闭").to_string()
+            rustshell_common::t!("{21B5} выполнить     Ctrl+Shift+{21B5} от администратора     Tab дополнить     Esc закрыть", "\u{21B5} run     Ctrl+Shift+\u{21B5} as administrator     Tab complete     Esc close", ja: "{21B5} 実行     Ctrl+Shift+{21B5} 管理者として実行     Tab 補完     Esc 閉じる", pt: "{21B5} executar     Ctrl+Shift+{21B5} como administrador     Tab completar     Esc fechar", zh: "↵ 运行     Ctrl+Shift+↵ 以管理员身份运行     Tab 补全     Esc 关闭").to_string()
         } else if v.renaming {
-            winrust_common::t!("Новое имя     ↵ переименовать     Esc отмена", "Type the new name     \u{21B5} rename     Esc cancel", ja: "新しい名前     ↵ 名前の変更     Esc キャンセル", pt: "Novo nome     ↵ renomear     Esc cancelar", zh: "新名称     ↵ 重命名     Esc 取消").to_string()
+            rustshell_common::t!("Новое имя     ↵ переименовать     Esc отмена", "Type the new name     \u{21B5} rename     Esc cancel", ja: "新しい名前     ↵ 名前の変更     Esc キャンセル", pt: "Novo nome     ↵ renomear     Esc cancelar", zh: "新名称     ↵ 重命名     Esc 取消").to_string()
         } else {
-            winrust_common::tf!("\u{2191}\u{2193} выбор     \u{21B5} открыть     Ctrl+\u{21B5} папка     ПКМ меню     Esc закрыть{}", "\u{2191}\u{2193} select     \u{21B5} open     Ctrl+\u{21B5} folder     Right-click menu     Esc close{}", ja: "\u{2191}\u{2193} 選択     \u{21B5} 開く     Ctrl+\u{21B5} フォルダー     右クリック メニュー     Esc 閉じる{}", pt: "\u{2191}\u{2193} selecionar     \u{21B5} abrir     Ctrl+\u{21B5} pasta     Menu do botão direito     Esc fechar{}", zh: "\u{2191}\u{2193} 选择     \u{21B5} 打开     Ctrl+\u{21B5} 文件夹     右键菜单     Esc 关闭{}", more)
+            rustshell_common::tf!("\u{2191}\u{2193} выбор     \u{21B5} открыть     Ctrl+\u{21B5} папка     ПКМ меню     Esc закрыть{}", "\u{2191}\u{2193} select     \u{21B5} open     Ctrl+\u{21B5} folder     Right-click menu     Esc close{}", ja: "\u{2191}\u{2193} 選択     \u{21B5} 開く     Ctrl+\u{21B5} フォルダー     右クリック メニュー     Esc 閉じる{}", pt: "\u{2191}\u{2193} selecionar     \u{21B5} abrir     Ctrl+\u{21B5} pasta     Menu do botão direito     Esc fechar{}", zh: "\u{2191}\u{2193} 选择     \u{21B5} 打开     Ctrl+\u{21B5} 文件夹     右键菜单     Esc 关闭{}", more)
         },
         DT_SINGLELINE | DT_VCENTER,
     );
@@ -1879,7 +1879,7 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
         round_rect(g, (l + pad) as f32, (t + pad + hot as i32 * ih) as f32, (mw - 2 * pad) as f32, ih as f32, 7.0 * s, c_menu_hot());
         GdipDeleteGraphics(g);
         for (i, label) in menu_labels().iter().enumerate() {
-            let label = if i == 3 && v.menu_pinned { winrust_common::t!("Убрать из Пуска", "Remove from Start", ja: "スタートから削除", pt: "Remover do Iniciar", zh: "从开始菜单移除") } else { label };
+            let label = if i == 3 && v.menu_pinned { rustshell_common::t!("Убрать из Пуска", "Remove from Start", ja: "スタートから削除", pt: "Remover do Iniciar", zh: "从开始菜单移除") } else { label };
             let y0 = t + pad + i as i32 * ih;
             let c = if i == menu_len() - 1 { DANGER } else { c_text() };
             text(dc, v.fonts[F_PATH], c, RECT { left: l + pad + p(12), top: y0, right: l + mw - pad, bottom: y0 + ih }, label, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
@@ -1888,7 +1888,7 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
 }
 
 fn kill_search_host() {
-    winrust_common::proc::pids("SearchHost.exe").into_iter().for_each(winrust_common::proc::kill);
+    rustshell_common::proc::pids("SearchHost.exe").into_iter().for_each(rustshell_common::proc::kill);
 }
 
 /// Ends SearchHost the moment it opens a window (a WinEvent, no polling: a process snapshot costs ~9 ms, every 2 s that was
@@ -1901,8 +1901,8 @@ fn search_host_guard() {
         if id != 0 || child != 0 || unsafe { GetWindowThreadProcessId(w, &mut pid) } == 0 || pid == 0 || LAST.replace(pid) == pid {
             return;
         }
-        if winrust_common::proc::exe_name(pid).is_some_and(|n| n.eq_ignore_ascii_case("SearchHost.exe")) {
-            winrust_common::proc::kill(pid);
+        if rustshell_common::proc::exe_name(pid).is_some_and(|n| n.eq_ignore_ascii_case("SearchHost.exe")) {
+            rustshell_common::proc::kill(pid);
         }
     }
     kill_search_host();
@@ -1926,7 +1926,7 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--autostart") {
         let exe = std::env::current_exe().unwrap();
         let ok = std::process::Command::new("reg")
-            .args(winrust_common::reg::user_args(&["add", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "rs-launcher", "/t", "REG_SZ", "/d", &format!("\"{}\"", exe.display()), "/f"]))
+            .args(rustshell_common::reg::user_args(&["add", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "rs-launcher", "/t", "REG_SZ", "/d", &format!("\"{}\"", exe.display()), "/f"]))
             .status()
             .map(|s| s.success())
             .unwrap_or(false);
@@ -1967,14 +1967,14 @@ fn main() {
         apply_style(main);
 
         if RegisterHotKey(main, 1, MOD_ALT | MOD_NOREPEAT, VK_SPACE as u32) == 0 {
-            MessageBoxW(null_mut(), wide(winrust_common::t!("Alt+Space занят (запускатель уже работает?)", "Alt+Space is taken (is the launcher already running?)", ja: "Alt+Space は使用中です（ランチャーが既に実行中では？）", pt: "Alt+Space está em uso (o iniciador já está em execução?)", zh: "Alt+Space 已被占用（启动器是否已在运行？）")).as_ptr(), wide("rs launcher").as_ptr(), MB_ICONERROR);
+            MessageBoxW(null_mut(), wide(rustshell_common::t!("Alt+Space занят (запускатель уже работает?)", "Alt+Space is taken (is the launcher already running?)", ja: "Alt+Space は使用中です（ランチャーが既に実行中では？）", pt: "Alt+Space está em uso (o iniciador já está em execução?)", zh: "Alt+Space 已被占用（启动器是否已在运行？）")).as_ptr(), wide("rs launcher").as_ptr(), MB_ICONERROR);
             return;
         }
         load_mods(main);
         run_startups(&st(|s| s.mods.clone()));
         // SearchHost is started by svchost as a packaged app, which ignores the IFEO block the installer sets: end it whenever it appears.
         // Only when the installer's block is present (an uninstalled / unblocked setup must get its search back).
-        let blocked = winrust_common::reg::exists(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\SearchHost.exe", Some("Debugger"));
+        let blocked = rustshell_common::reg::exists(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\SearchHost.exe", Some("Debugger"));
         if blocked {
             std::thread::spawn(|| search_host_guard());
         }

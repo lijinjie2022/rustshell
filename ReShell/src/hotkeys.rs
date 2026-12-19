@@ -57,18 +57,18 @@ fn open_files() {
 }
 
 fn open_settings() {
-    winrust_common::settings::open("ms-settings:");
+    rustshell_common::settings::open("ms-settings:");
 }
 
 /// What Win+<key> does here instead of in Explorer. `shift` distinguishes Win+M from Win+Shift+M.
 fn win_action(vk: u32, shift: bool) -> Option<fn()> {
     match (vk, shift) {
         (0x45, false) => Some(open_files),   // E
-        (0x44, _) => Some(winrust_common::desktop::toggle), // D (Shift+D is not ours, but swallowing both keeps Explorer out)
+        (0x44, _) => Some(rustshell_common::desktop::toggle), // D (Shift+D is not ours, but swallowing both keeps Explorer out)
         (0x49, false) => Some(open_settings), // I
-        (0x4D, false) => Some(winrust_common::desktop::minimize_all), // M
-        (0x4D, true) => Some(winrust_common::desktop::restore_all),   // Shift+M
-        (0x24, false) => Some(winrust_common::desktop::minimize_others), // Home
+        (0x4D, false) => Some(rustshell_common::desktop::minimize_all), // M
+        (0x4D, true) => Some(rustshell_common::desktop::restore_all),   // Shift+M
+        (0x24, false) => Some(rustshell_common::desktop::minimize_others), // Home
         _ => None,
     }
 }

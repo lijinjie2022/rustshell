@@ -20,7 +20,7 @@ pub(crate) fn reg_get(key: &str, name: &str) -> Option<(String, String)> {
 impl Journal {
     /// Opens `plugin`'s journal. A missing one starts with `legacy()`: what a launcher from before the journal changed.
     pub(crate) fn open(plugin: &str, legacy: impl FnOnce() -> Vec<Entry>) -> Result<Journal, String> {
-        let j = Journal(program_files().join(r"WinRust\journal").join(format!("{plugin}.txt")));
+        let j = Journal(program_files().join(r"RustShell\journal").join(format!("{plugin}.txt")));
         match fs::metadata(&j.0) {
             Ok(_) => {
                 j.entries()?;

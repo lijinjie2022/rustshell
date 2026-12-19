@@ -1,9 +1,9 @@
 # RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
-# Publishes a GitHub release with a fresh WinRust.exe.
+# Publishes a GitHub release with a fresh RustShell.exe.
 #   release.ps1 v0.2.0 [-Notes "text"]
 # Rebuilds everything (build-all.ps1), pushes pending changes, tags, uploads the exe.
 # For the auto-updater (src/update) it also uploads manifest.txt and manifest.sig, signed with the
-# private key in %USERPROFILE%\.winrust\update-signing.key (tools/winrust-sign). Without that key the release stops.
+# private key in %USERPROFILE%\.rustshell\update-signing.key (tools/rustshell-sign). A key left at the old .winrust path is used too. Without one the release stops.
 param([Parameter(Mandatory)][string]$Version, [string]$Notes)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
@@ -14,30 +14,30 @@ $toml = Get-Content "$root\Cargo.toml" -Raw
 $toml = [regex]::Replace($toml, '(?m)^version = "[^"]*"', "version = `"$($Version.TrimStart('v'))`"", 1)
 [IO.File]::WriteAllText("$root\Cargo.toml", $toml)
 & "$PSScriptRoot\build-all.ps1"
-cargo build --release -p winrust-sign; if ($LASTEXITCODE) { throw 'winrust-sign build failed' }
+cargo build --release -p rustshell-sign; if ($LASTEXITCODE) { throw 'rustshell-sign build failed' }
 # signed before anything is pushed or tagged: a missing key must not leave a half-made release
-$dir = Join-Path $env:TEMP "winrust-release-$Version"
+$dir = Join-Path $env:TEMP "rustshell-release-$Version"
 if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
 New-Item -ItemType Directory $dir | Out-Null
-$exe = Join-Path $dir 'WinRust.exe'
+$exe = Join-Path $dir 'RustShell.exe'
 Copy-Item "$root\target\release\plugin-launcher.exe" $exe -Force
 # Apache-2.0 section 4(a): a copy of the licence goes with every distribution, not just in the repository
 foreach ($doc in 'LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE.md') { Copy-Item "$root\$doc" (Join-Path $dir $doc) -Force }
 $sha = { param($p) (Get-FileHash $p -Algorithm SHA256).Hash.ToLower() }
 # manifest names are the payload.txt names; the asset gets dots for spaces (GitHub would rename it that way anyway)
-$lines = @('winrust-manifest 1', "version $Version", "$(& $sha $exe) WinRust.exe")
-# only WinRust.exe is attached (the plugins ride inside it); the manifest lists it alone, which the auto-updater accepts
+$lines = @('rustshell-manifest 1', "version $Version", "$(& $sha $exe) RustShell.exe")
+# only RustShell.exe is attached (the plugins ride inside it); the manifest lists it alone, which the auto-updater accepts
 $manifest = Join-Path $dir 'manifest.txt'
 [IO.File]::WriteAllText($manifest, ($lines -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
-& "$root\target\release\winrust-sign.exe" sign $manifest (Join-Path $dir 'manifest.sig')
-if ($LASTEXITCODE) { throw 'signing failed: is the key in %USERPROFILE%\.winrust\update-signing.key?' }
+& "$root\target\release\rustshell-sign.exe" sign $manifest (Join-Path $dir 'manifest.sig')
+if ($LASTEXITCODE) { throw 'signing failed: is the key in %USERPROFILE%\.rustshell\update-signing.key?' }
 $assets = @(Get-ChildItem $dir | ForEach-Object FullName)
 & "$PSScriptRoot\publish.ps1" -Message "Release $Version"
 git tag $Version
 git push origin $Version
 if ($Notes) {
     # through a file: Windows PowerShell mangles double quotes inside a multi-line argument to a native exe
-    $nf = Join-Path $env:TEMP "winrust-notes-$Version.md"
+    $nf = Join-Path $env:TEMP "rustshell-notes-$Version.md"
     [IO.File]::WriteAllText($nf, $Notes, (New-Object Text.UTF8Encoding $false))
     gh release create $Version @assets --repo lijinjie2022/rustshell --title "RustShell $Version" --notes-file $nf
     Remove-Item $nf

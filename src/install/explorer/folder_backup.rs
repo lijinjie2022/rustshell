@@ -113,7 +113,7 @@ mod tests {
         assert!(!uses_executable(&format!("\"{exe}.old\" \"%1\""), exe));
         assert!(!uses_executable(&format!("other.exe \"{exe}\""), exe));
         assert!(!uses_executable(&format!("\"{exe}\".old \"%1\""), exe));
-        assert!(uses_executable(r"C:\WinRust\rust-explorer.exe  %1", r"C:\WinRust\rust-explorer.exe"));
+        assert!(uses_executable(r"C:\RustShell\rust-explorer.exe  %1", r"C:\RustShell\rust-explorer.exe"));
     }
 
     #[test]

@@ -7,7 +7,7 @@
 use super::*;
 use std::{cell::{Cell, RefCell}, collections::HashMap, ffi::c_void};
 use windows_sys::Win32::{Graphics::Gdi::*, UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_UP}};
-use winrust_common::style::mix;
+use rustshell_common::style::mix;
 
 struct Item {
     name: String,
@@ -257,7 +257,7 @@ unsafe fn paint(h: HWND) {
                         let bar = rc(tx, r.top + ui::sc(40), r.right - ui::sc(14), r.top + ui::sc(56));
                         ui::fill(dc, bar, mix(p.bg, p.text, 0.16), ui::sc(2));
                         let fw = ((bar.right - bar.left) as f32 * used) as i32;
-                        ui::fill(dc, rc(bar.left, bar.top, bar.left + fw.max(ui::sc(4)), bar.bottom), if used > 0.9 { winrust_common::style::BAD } else { p.accent }, ui::sc(2));
+                        ui::fill(dc, rc(bar.left, bar.top, bar.left + fw.max(ui::sc(4)), bar.bottom), if used > 0.9 { rustshell_common::style::BAD } else { p.accent }, ui::sc(2));
                         let of = SelectObject(dc, f_cap);
                         ui::text(dc, &cap_text(free, total), rc(tx, r.top + ui::sc(60), r.right - ui::sc(10), r.top + ui::sc(80)), mix(p.dim, p.text, 0.45), DT_LEFT | DT_SINGLELINE | DT_VCENTER);
                         SelectObject(dc, of);

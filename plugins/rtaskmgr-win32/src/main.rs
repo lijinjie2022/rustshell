@@ -1,6 +1,6 @@
 #![windows_subsystem = "windows"]
 #[macro_use]
-extern crate winrust_common;
+extern crate rustshell_common;
 mod app;
 mod boost;
 mod data;

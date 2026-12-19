@@ -71,11 +71,11 @@ impl Ui {
         DeleteObject(f);
     }
     unsafe fn text(&self, s: &str, b: Box4, size: f32, weight: i32, color: u32, flags: u32) {
-        self.text_in(s, b, size, weight, color, flags, winrust_common::style::sans_face());
+        self.text_in(s, b, size, weight, color, flags, rustshell_common::style::sans_face());
     }
     /// Width of a single line of text, logical px.
     unsafe fn width(&self, s: &str, size: f32, weight: i32) -> f32 {
-        let f = self.font(size, weight, winrust_common::style::sans_face());
+        let f = self.font(size, weight, rustshell_common::style::sans_face());
         let of = SelectObject(self.dc, f);
         let mut r: RECT = zeroed();
         DrawTextW(self.dc, wide(s).as_ptr(), -1, &mut r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
@@ -273,7 +273,7 @@ pub(crate) fn lang_box(_w: f32) -> Box4 {
     [X1 - 132.0, 19.0, X1, 45.0]
 }
 const LANG_ITEM_H: f32 = 26.0; // one item of the open list
-const LANG_LIST: &str = "WinRustLangList";
+const LANG_LIST: &str = "RustShellLangList";
 
 /// Dialog panel and its (cancel, ok) buttons.
 pub(crate) fn dialog_boxes(w: f32) -> (Box4, Box4, Box4) {
@@ -327,7 +327,7 @@ unsafe fn check(ui: &Ui, b: Box4, on: bool, dim: bool) {
     let c = if dim { lerp(ACCENT, BG, 0.5) } else { ACCENT };
     if on {
         ui.round(b, 2.0, c, c);
-        ui.text_in("\u{E73E}", b, 11.0, 700, ON_ACCENT, DT_CENTER | DT_VCENTER | DT_SINGLELINE, winrust_common::style::icon_face());
+        ui.text_in("\u{E73E}", b, 11.0, 700, ON_ACCENT, DT_CENTER | DT_VCENTER | DT_SINGLELINE, rustshell_common::style::icon_face());
     } else {
         ui.round(b, 2.0, BG, if dim { BORDER } else { rgb(120, 120, 120) });
     }
@@ -394,7 +394,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     let w = cw as f32 / s;
     let hover = HOVER.get();
     let hot = |id: usize| hover == Some(id);
-    let icons = winrust_common::style::icon_face();
+    let icons = rustshell_common::style::icon_face();
     let hair = 1.0 / s;
     let page = PAGE.get();
     let custom = CUSTOM.get();
@@ -461,7 +461,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
             };
             title(&ui, t!("Параметры установки", "Installation options", ja: "インストール オプション", pt: "Opções de instalação", zh: "安装选项"), &sub);
             // the system check
-            let admin = winrust_common::proc::elevated();
+            let admin = rustshell_common::proc::elevated();
             let checks = [
                 (admin, if admin { t!("Права администратора есть", "Running as administrator", ja: "管理者として実行中", pt: "Executando como administrador", zh: "正以管理员身份运行") } else { t!("Нет прав администратора: запустите от имени администратора", "Not an administrator: run the installer as administrator", ja: "管理者ではありません: 管理者として実行してください", pt: "Sem direitos de administrador: execute como administrador", zh: "没有管理员权限：请以管理员身份运行") }),
                 (true, t!("Точка восстановления создаётся, если включена защита системы", "A restore point is made if System Protection is on", ja: "システムの保護が有効なら復元ポイントを作成します", pt: "Um ponto de restauração é criado se a Proteção do Sistema estiver ativa", zh: "如果已开启系统保护，将创建还原点")),
@@ -1084,7 +1084,7 @@ unsafe fn paint_lang_list(h: HWND) {
     let pad = (4.0 * s) as i32;
     let ih = (LANG_ITEM_H * s) as i32;
     let hover = LANG_HOVER.get();
-    let font = CreateFontW(-(13.0 * s) as i32, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(winrust_common::style::sans_face()).as_ptr());
+    let font = CreateFontW(-(13.0 * s) as i32, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(rustshell_common::style::sans_face()).as_ptr());
     for (i, l) in LANGS.iter().enumerate() {
         let r = RECT { left: (4.0 * s) as i32, top: pad + ih * i as i32, right: rc.right - (4.0 * s) as i32, bottom: pad + ih * (i as i32 + 1) };
         if i == hover {
@@ -1099,7 +1099,7 @@ unsafe fn paint_lang_list(h: HWND) {
         let mut tr = r;
         DrawTextW(dc, wide(l.name()).as_ptr(), -1, &mut tr, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
         if cur {
-            let icon = CreateFontW(-(12.0 * s) as i32, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(winrust_common::style::icon_face()).as_ptr());
+            let icon = CreateFontW(-(12.0 * s) as i32, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(rustshell_common::style::icon_face()).as_ptr());
             let fi = SelectObject(dc, icon);
             let mut tr = r;
             DrawTextW(dc, wide("\u{E73E}").as_ptr(), -1, &mut tr, DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
@@ -1226,11 +1226,11 @@ pub(crate) fn lang_changed(hwnd: HWND, written: bool) {
     } else {
         (
             t!(
-                "Язык переключён только в этом окне: %ProgramData%\\WinRust\\lang.txt защищён от записи. Запустите установщик от имени администратора, чтобы он применился везде.",
-                "Only this window switched: %ProgramData%\\WinRust\\lang.txt could not be written. Run the installer as administrator to apply the language everywhere.",
-                ja: "このウィンドウだけが切り替わりました: %ProgramData%\\WinRust\\lang.txt に書き込めません。すべてに反映するにはインストーラーを管理者として実行してください。",
-                pt: "Somente esta janela mudou: não foi possível gravar %ProgramData%\\WinRust\\lang.txt. Execute o instalador como administrador para aplicar o idioma em todos.",
-                zh: "只有这个窗口切换了：无法写入 %ProgramData%\\WinRust\\lang.txt。请以管理员身份运行安装程序，才能让所有程序都生效。"
+                "Язык переключён только в этом окне: %ProgramData%\\RustShell\\lang.txt защищён от записи. Запустите установщик от имени администратора, чтобы он применился везде.",
+                "Only this window switched: %ProgramData%\\RustShell\\lang.txt could not be written. Run the installer as administrator to apply the language everywhere.",
+                ja: "このウィンドウだけが切り替わりました: %ProgramData%\\RustShell\\lang.txt に書き込めません。すべてに反映するにはインストーラーを管理者として実行してください。",
+                pt: "Somente esta janela mudou: não foi possível gravar %ProgramData%\\RustShell\\lang.txt. Execute o instalador como administrador para aplicar o idioma em todos.",
+                zh: "只有这个窗口切换了：无法写入 %ProgramData%\\RustShell\\lang.txt。请以管理员身份运行安装程序，才能让所有程序都生效。"
             ),
             false,
         )

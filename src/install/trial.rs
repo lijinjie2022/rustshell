@@ -9,13 +9,13 @@ fn title() -> &'static str {
 }
 
 pub(crate) fn trial(minutes: u64) -> Result<String, String> {
-    if bar_dir().join("topbar.exe").is_file() || !winrust_common::proc::pids("topbar.exe").is_empty() {
+    if bar_dir().join("topbar.exe").is_file() || !rustshell_common::proc::pids("topbar.exe").is_empty() {
         return Err(t!("topbar уже установлен: пробный режим не нужен", "topbar is already installed: no trial needed", ja: "topbar は既にインストール済みです: 試用は不要です", pt: "o topbar já está instalado: não precisa de teste", zh: "topbar 已安装：无需试用").into());
     }
     // the folder of with_payload: under Program Files, so a user process cannot swap the exe while it runs
     with_payload(&["topbar.exe"], |d| {
         let bar = d.join("topbar.exe");
-        if !winrust_common::launch::program(&bar.to_string_lossy()) {
+        if !rustshell_common::launch::program(&bar.to_string_lossy()) {
             return Err(t!("не удалось запустить topbar", "could not start topbar", ja: "topbar を起動できませんでした", pt: "não foi possível iniciar o topbar", zh: "无法启动 topbar").into());
         }
         log(&format!("trial: {minutes} min"));

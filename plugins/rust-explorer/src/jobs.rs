@@ -10,7 +10,7 @@ use std::{
     },
     time::Instant,
 };
-use winrust_common::{t, tf};
+use rustshell_common::{t, tf};
 
 pub struct Progress {
     pub what: String, // "Copying", "Packing x.zip"...
@@ -129,7 +129,7 @@ pub fn can_fast_copy(from: &[PathBuf], to: &Path) -> bool {
 
 /// The destination accepts new files without elevation (otherwise the shell copy asks for it).
 pub fn writable(dir: &Path) -> bool {
-    let t = dir.join(format!(".winrust-{}.tmp", std::process::id()));
+    let t = dir.join(format!(".rustshell-{}.tmp", std::process::id()));
     let ok = fs::File::create(&t).is_ok();
     let _ = fs::remove_file(&t);
     ok

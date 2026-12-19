@@ -126,7 +126,7 @@ fn mk(face: &str, px: i32, weight: i32) -> HFONT {
 /// Есть ли в системе шрифт значков Windows 11.
 fn icon_face() -> &'static str {
     // Segoe Fluent Icons есть в Windows 11; в Windows 10 — Segoe MDL2 Assets (те же коды символов)
-    winrust_common::style::icon_face()
+    rustshell_common::style::icon_face()
 }
 
 impl Fonts {
@@ -134,12 +134,12 @@ impl Fonts {
         let p = |x: f64| (x * s).round() as i32;
         Fonts {
             f: [
-                mk(winrust_common::style::sans_face(), p(13.0), 400),
-                mk(winrust_common::style::sans_face(), p(12.0), 400),
-                mk(winrust_common::style::sans_face(), p(13.0), 600),
-                mk(winrust_common::style::sans_face(), p(22.0), 600),
-                mk(winrust_common::style::sans_face(), p(20.0), 400),
-                mk(winrust_common::style::sans_face(), p(30.0), 300),
+                mk(rustshell_common::style::sans_face(), p(13.0), 400),
+                mk(rustshell_common::style::sans_face(), p(12.0), 400),
+                mk(rustshell_common::style::sans_face(), p(13.0), 600),
+                mk(rustshell_common::style::sans_face(), p(22.0), 600),
+                mk(rustshell_common::style::sans_face(), p(20.0), 400),
+                mk(rustshell_common::style::sans_face(), p(30.0), 300),
                 mk(icon_face(), p(16.0), 400),
                 mk(icon_face(), p(13.0), 400),
             ],

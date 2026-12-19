@@ -147,7 +147,7 @@ name = "debloat"
 version = "0.1.0"
 dependencies = [
  "embed-resource",
- "winrust-common",
+ "rustshell-common",
 ]
 
 [[package]]
@@ -432,9 +432,9 @@ name = "photoview"
 version = "0.1.0"
 dependencies = [
  "embed-resource",
+ "rustshell-common",
  "windows",
  "windows-sys",
- "winrust-common",
 ]
 
 [[package]]
@@ -455,13 +455,13 @@ dependencies = [
 
 [[package]]
 name = "plugin-launcher"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "ed25519-dalek",
  "embed-resource",
+ "rustshell-common",
  "sha2",
  "windows-sys",
- "winrust-common",
 ]
 
 [[package]]
@@ -484,7 +484,7 @@ name = "purge"
 version = "0.1.0"
 dependencies = [
  "embed-resource",
- "winrust-common",
+ "rustshell-common",
 ]
 
 [[package]]
@@ -516,8 +516,8 @@ name = "reshell"
 version = "0.1.0"
 dependencies = [
  "embed-resource",
+ "rustshell-common",
  "windows-sys",
- "winrust-common",
 ]
 
 [[package]]
@@ -525,8 +525,8 @@ name = "rs-du"
 version = "0.1.0"
 dependencies = [
  "embed-resource",
+ "rustshell-common",
  "windows-sys",
- "winrust-common",
 ]
 
 [[package]]
@@ -534,8 +534,8 @@ name = "rs-shell"
 version = "0.1.0"
 dependencies = [
  "embed-resource",
+ "rustshell-common",
  "windows-sys",
- "winrust-common",
 ]
 
 [[package]]
@@ -544,10 +544,10 @@ version = "0.1.0"
 dependencies = [
  "embed-resource",
  "native-windows-gui",
+ "rustshell-common",
  "sysinfo",
  "winapi",
  "windows-sys",
- "winrust-common",
 ]
 
 [[package]]
@@ -555,11 +555,11 @@ name = "rust-explorer"
 version = "0.1.0"
 dependencies = [
  "embed-resource",
+ "rustshell-common",
  "sevenz-rust2",
  "windows",
  "windows-core",
  "windows-sys",
- "winrust-common",
  "zip",
 ]
 
@@ -568,10 +568,10 @@ name = "rust-settings"
 version = "0.1.0"
 dependencies = [
  "embed-resource",
+ "rustshell-common",
  "windows",
  "windows-core",
  "windows-sys",
- "winrust-common",
 ]
 
 [[package]]
@@ -581,6 +581,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
  "semver",
+]
+
+[[package]]
+name = "rustshell-common"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
+]
+
+[[package]]
+name = "rustshell-sign"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "getrandom 0.2.17",
 ]
 
 [[package]]
@@ -782,10 +797,10 @@ name = "topbar"
 version = "0.1.0"
 dependencies = [
  "embed-resource",
+ "rustshell-common",
  "windows",
  "windows-core",
  "windows-sys",
- "winrust-common",
 ]
 
 [[package]]
@@ -1046,27 +1061,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "winrust-common"
-version = "0.1.0"
-dependencies = [
- "windows-sys",
-]
-
-[[package]]
-name = "winrust-sign"
-version = "0.1.0"
-dependencies = [
- "ed25519-dalek",
- "getrandom 0.2.17",
-]
-
-[[package]]
 name = "wiztree"
 version = "0.1.0"
 dependencies = [
  "embed-resource",
+ "rustshell-common",
  "windows-sys",
- "winrust-common",
 ]
 
 [[package]]

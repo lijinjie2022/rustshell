@@ -63,8 +63,12 @@ pub(crate) fn st_install() -> Result<(), String> {
 pub(crate) fn st_uninstall() -> Result<(), String> {
     tool_remove("rust-settings.exe", &st_dir(), Some("RustShell Settings")); // also ends the night-light helper (same exe)
     // what the night-light switch left for the user: its autostart value and its setting
-    let _ = run("reg", &["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "WinRustNightLight", "/f"]);
-    let _ = run("reg", &["delete", r"HKCU\Software\WinRust\NightLight", "/f"]);
+    for v in ["RustShellNightLight", "WinRustNightLight"] {
+        let _ = run("reg", &["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", v, "/f"]);
+    }
+    for k in [r"HKCU\Software\RustShell\NightLight", r"HKCU\Software\WinRust\NightLight"] {
+        let _ = run("reg", &["delete", k, "/f"]);
+    }
     Ok(())
 }
 
@@ -78,7 +82,7 @@ pub(crate) fn wz_uninstall() -> Result<(), String> {
 }
 
 pub(crate) const PV_EXTS: [&str; 11] = ["jpg", "jpeg", "jfif", "png", "bmp", "gif", "tif", "tiff", "webp", "heic", "avif"]; // keep in step with photoview's EXTS
-pub(crate) const PV_PROG: &str = "WinRustPhoto";
+pub(crate) const PV_PROG: &str = "RustShellPhoto";
 pub(crate) const PV_APP: &str = "RustShell Photo Viewer";
 
 /// "Open with" entry and a Default apps entry; the default itself stays the user's choice (Windows does not allow setting it from code).
@@ -87,12 +91,12 @@ pub(crate) fn pv_install() -> Result<(), String> {
     let exe = pv_dir().join("photoview.exe").display().to_string().replace('\\', r"\\");
     let mut reg = format!(
         "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Classes\\{PV_PROG}]\r\n@=\"Picture\"\r\n\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Classes\\{PV_PROG}\\shell\\open\\command]\r\n@=\"\\\"{exe}\\\" \\\"%1\\\"\"\r\n\r\n\
-         [HKEY_LOCAL_MACHINE\\SOFTWARE\\WinRust\\PhotoView\\Capabilities]\r\n\"ApplicationName\"=\"{PV_APP}\"\r\n\"ApplicationDescription\"=\"Fast picture viewer\"\r\n\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\WinRust\\PhotoView\\Capabilities\\FileAssociations]\r\n"
+         [HKEY_LOCAL_MACHINE\\SOFTWARE\\RustShell\\PhotoView\\Capabilities]\r\n\"ApplicationName\"=\"{PV_APP}\"\r\n\"ApplicationDescription\"=\"Fast picture viewer\"\r\n\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\RustShell\\PhotoView\\Capabilities\\FileAssociations]\r\n"
     );
     for e in PV_EXTS {
         reg += &format!("\".{e}\"=\"{PV_PROG}\"\r\n");
     }
-    reg += &format!("\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\RegisteredApplications]\r\n\"{PV_APP}\"=\"SOFTWARE\\\\WinRust\\\\PhotoView\\\\Capabilities\"\r\n");
+    reg += &format!("\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\RegisteredApplications]\r\n\"{PV_APP}\"=\"SOFTWARE\\\\RustShell\\\\PhotoView\\\\Capabilities\"\r\n");
     for e in PV_EXTS {
         reg += &format!("\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Classes\\.{e}\\OpenWithProgids]\r\n\"{PV_PROG}\"=hex(0):\r\n");
     }
@@ -114,7 +118,7 @@ pub(crate) fn pv_uninstall() -> Result<(), String> {
     // the name the WinRust build registered under: leaving it behind keeps a dead "Default apps" row forever
     let _ = run("reg", &["delete", r"HKLM\SOFTWARE\RegisteredApplications", "/v", "WinRust Photo Viewer", "/f"]);
     let _ = run("reg", &["delete", &format!(r"HKLM\SOFTWARE\Classes\{PV_PROG}"), "/f"]);
-    let _ = run("reg", &["delete", r"HKLM\SOFTWARE\WinRust\PhotoView", "/f"]);
+    let _ = run("reg", &["delete", r"HKLM\SOFTWARE\RustShell\PhotoView", "/f"]);
     tool_remove("photoview.exe", &pv_dir(), Some("Photo viewer"));
     Ok(())
 }

@@ -9,7 +9,7 @@ Open Start: **Mod store** is pinned at the top and opens the store window (typin
 - **✓ Checked by a moderator**: a WinRust moderator reviewed this exact file and signed it. WinRust verifies the signature and the file's hash before installing; a file changed after the review loses the mark and is refused.
 - **Not checked**: in the catalog but not reviewed yet. You are warned before installing.
 
-**Install** shows what the mod is, who made it and which permissions it asks for, and asks first; **Remove** takes it away. An installed script mod has two small buttons: its **log** (what it printed, its errors) and its **settings**. Installed mods live in `%APPDATA%\WinRust\mods\`; the search card picks up changes the next time it opens.
+**Install** shows what the mod is, who made it and which permissions it asks for, and asks first; **Remove** takes it away. An installed script mod has two small buttons: its **log** (what it printed, its errors) and its **settings**. Installed mods live in `%APPDATA%\RustShell\mods\`; the search card picks up changes the next time it opens.
 
 ## Writing a mod
 

@@ -20,7 +20,7 @@
 //   drag-to-position / auto-arrange, items from the public desktop can't be renamed.
 #![windows_subsystem = "windows"]
 use std::{cell::RefCell, env, fs, os::windows::fs::MetadataExt, path::{Path, PathBuf}, process::Command, ptr, sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}};
-use winrust_common::{t, tf};
+use rustshell_common::{t, tf};
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::{GetStockObject, GetTextExtentPoint32W, InvalidateRect, ScreenToClient, RedrawWindow, RDW_INVALIDATE, RDW_UPDATENOW, RDW_ERASE}, System::LibraryLoader::GetModuleHandleW, UI::{Controls::*, Input::KeyboardAndMouse::{GetCapture, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL}, Shell::*, WindowsAndMessaging::*}};
 
 mod zipx; // our own ZIP engine (deflate, inflate, container)
@@ -60,9 +60,9 @@ thread_local! {
 
 /// Repaints the desktop when the wallpaper was changed (#188). Without explorer a change is not always announced, so the
 /// desktop's 2 s timer asks too. The first call only remembers what is there.
-fn follow_wallpaper(h: HWND) {    let now = winrust_common::wallpaper::stamp();
+fn follow_wallpaper(h: HWND) {    let now = rustshell_common::wallpaper::stamp();
     if WALL_STAMP.replace(Some(now.clone())).is_some_and(|old| old != now) {
-        winrust_common::wallpaper::bmp(true);
+        rustshell_common::wallpaper::bmp(true);
         reload_wall();
         unsafe { InvalidateRect(h, ptr::null(), 1) };
         let list = ST.with_borrow(|st| st.list);
@@ -182,8 +182,8 @@ unsafe fn fit_saved(h: HWND) {
     unsafe { SetWindowPos(h, 0 as _, nx, ny, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE) };
 }
 /// The bar's actual edge wins over a stale work area left by its previous position.
-fn bar_strips(side: winrust_common::style::Side, theme: winrust_common::style::Style, autohide: bool, b: RECT, sh: i32) -> (i32, i32) {
-    use winrust_common::style::{Side, Style};
+fn bar_strips(side: rustshell_common::style::Side, theme: rustshell_common::style::Style, autohide: bool, b: RECT, sh: i32) -> (i32, i32) {
+    use rustshell_common::style::{Side, Style};
     if autohide || (theme == Style::Dock && side == Side::Bottom) { return (0, 0); }
     if side == Side::Top || (side == Side::Bottom && theme == Style::Tiling) {
         (b.bottom.max(0), 0)
@@ -202,14 +202,14 @@ fn work_strips() -> (i32, i32) {
     let fallback = (r.top.max(0), (sh - r.bottom).max(0));
     let bar = unsafe { FindWindowW(w("topbar").as_ptr(), ptr::null()) };
     if bar.is_null() { return fallback; }
-    use winrust_common::style;
+    use rustshell_common::style;
     let mut b: RECT = unsafe { std::mem::zeroed() };
     if unsafe { GetWindowRect(bar, &mut b) } == 0 { return fallback; }
     bar_strips(style::side(), style::style(), style::autohide(), b, sh)
 }
 /// What a side bar covers on the left and right (#295).
 fn desk_sides() -> (i32, i32) {
-    use winrust_common::style::{self, Side};
+    use rustshell_common::style::{self, Side};
     let bar = unsafe { FindWindowW(w("topbar").as_ptr(), ptr::null()) };
     let mut b: RECT = unsafe { std::mem::zeroed() };
     if bar.is_null() || style::autohide() || unsafe { GetWindowRect(bar, &mut b) } == 0 { return (0, 0); }
@@ -236,7 +236,7 @@ fn desk_bottom() -> i32 {
     if reserved > 0 { return reserved + ui::sc(4); }
     if top > 0 { return 0; } // a top bar leaves the bottom edge available for desktop icons
     let bar_up = unsafe { !FindWindowW(w("topbar").as_ptr(), ptr::null()).is_null() };
-    if bar_up && winrust_common::style::style() == winrust_common::style::Style::Dock { ui::sc(52) } else { ui::sc(8) }
+    if bar_up && rustshell_common::style::style() == rustshell_common::style::Style::Dock { ui::sc(52) } else { ui::sc(8) }
 }
 const THUMB: i32 = 96;
 
@@ -754,7 +754,7 @@ fn zip_names(paths: &[PathBuf]) -> Option<(PathBuf, Vec<String>)> {
 /// Folders of earlier days are cleaned up here.
 fn materialize(arc: &Path, names: &[String]) -> Result<Vec<PathBuf>, String> {
     static N: AtomicUsize = AtomicUsize::new(0);
-    let root = env::temp_dir().join("WinRust-zip");
+    let root = env::temp_dir().join("RustShell-zip");
     for e in fs::read_dir(&root).into_iter().flatten().flatten() {
         if e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > std::time::Duration::from_secs(86_400)) {
             let _ = fs::remove_dir_all(e.path());
@@ -1081,9 +1081,9 @@ fn set_wallpaper(p: &Path) {
         // the value and the SPI_SETDESKWALLPAPER broadcast other shell parts expect (+ our desktop's own follow)
         let _ = SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, path.as_ptr() as *mut _, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
     }
-    winrust_common::wallpaper::bmp(true); // the BMP this desktop paints
+    rustshell_common::wallpaper::bmp(true); // the BMP this desktop paints
     reload_wall();
-    WALL_STAMP.replace(Some(winrust_common::wallpaper::stamp())); // the 2 s check has nothing left to do
+    WALL_STAMP.replace(Some(rustshell_common::wallpaper::stamp())); // the 2 s check has nothing left to do
     unsafe {
         let d = FindWindowW(w("Progman").as_ptr(), w("rs-desktop").as_ptr());
         if d.is_null() { return; }
@@ -1094,7 +1094,7 @@ fn set_wallpaper(p: &Path) {
 }
 
 /// "Hide desktop icons" is a marker file, so it survives restarts.
-fn icons_marker() -> PathBuf { PathBuf::from(env::var_os("APPDATA").unwrap_or_default()).join(r"WinRust\desktop-icons-hidden.txt") }
+fn icons_marker() -> PathBuf { PathBuf::from(env::var_os("APPDATA").unwrap_or_default()).join(r"RustShell\desktop-icons-hidden.txt") }
 fn small_marker() -> PathBuf { icons_marker().with_file_name("small-icons") }
 fn desktop_scale_file() -> PathBuf { icons_marker().with_file_name("desktop-scale.txt") }
 fn desktop_scale() -> u32 {
@@ -5033,9 +5033,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         }
         // same guard as the box window: a nested dispatch (the shell pumping while we hold ST) is dropped
         if ST.with(|c| c.try_borrow().is_err()) { return DefWindowProcW(h, m, wp, lp); }
-        if m == winrust_common::style::msg() {
+        if m == rustshell_common::style::msg() {
             // the topbar switched the RustShell style: take it now (the desktop's list keeps its see-through colours)
-            winrust_common::style::reload();
+            rustshell_common::style::reload();
             if desk() { InvalidateRect(h, ptr::null(), 1); } else { ui::restyle(h); }
             return 0;
         }
@@ -5815,7 +5815,7 @@ mod tests {
 
     #[test]
     fn desktop_follows_the_bars_current_edge() {
-        use winrust_common::style::{Side, Style};
+        use rustshell_common::style::{Side, Style};
         let top = super::RECT { left: 0, top: 0, right: 1920, bottom: 34 };
         let bottom = super::RECT { left: 0, top: 1046, right: 1920, bottom: 1080 };
         assert_eq!(super::bar_strips(Side::Top, Style::Normal, false, top, 1080), (34, 0));
@@ -5905,7 +5905,7 @@ mod tests {
         assert_eq!(shown_name("Notes.txt", true), "Notes.txt");
         assert_eq!(shown_name(super::BIN, true), "Корзина");
         assert_eq!(shown_name(r"C:\x\Game.URL", true), "Game");
-        assert_eq!(shown_name(r"C:\x\Steam.lnk", false), r"C:\x\Steam.lnk");
+        assert_eq!(shown_name(r"C:\x\Steam.lnk", false), "Steam.lnk"); // a folder list shows the name, not the path
     }
 
     #[test]

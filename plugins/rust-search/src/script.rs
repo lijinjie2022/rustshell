@@ -1,5 +1,5 @@
 // RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
-//! Script mods (`*.rhai` in %APPDATA%\WinRust\mods\): the RustShell mod language, Rhai with a friendlier syntax on top and
+//! Script mods (`*.rhai` in %APPDATA%\RustShell\mods\): the RustShell mod language, Rhai with a friendlier syntax on top and
 //! a sandboxed API.
 //!
 //! ```text
@@ -25,7 +25,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
-use winrust_common::{t, tf};
+use rustshell_common::{t, tf};
 
 type Res<T> = Result<T, Box<EvalAltResult>>;
 
@@ -690,7 +690,7 @@ fn engine(host: Arc<dyn Host>, ctx: Ctx, perms: Perms, reg: Option<Arc<Mutex<Reg
     let add = Arc::new(add);
     let a = add.clone();
     e.register_fn("hotkey", move |combo: &str, f: FnPtr| -> Res<()> {
-        winrust_common::mods::combo(combo).ok_or_else(|| -> Box<EvalAltResult> { tf!("hotkey: не понимаю сочетание «{combo}» (пример: \"Win+Shift+D\")", "hotkey: cannot read the combo \"{combo}\" (example: \"Win+Shift+D\")", ja: "hotkey: 組み合わせ「{combo}」を解釈できません (例: \"Win+Shift+D\")", pt: "hotkey: não entendi a combinação \"{combo}\" (exemplo: \"Win+Shift+D\")", zh: "hotkey：无法识别组合键“{combo}”（例如 \"Win+Shift+D\"）").into() })?;
+        rustshell_common::mods::combo(combo).ok_or_else(|| -> Box<EvalAltResult> { tf!("hotkey: не понимаю сочетание «{combo}» (пример: \"Win+Shift+D\")", "hotkey: cannot read the combo \"{combo}\" (example: \"Win+Shift+D\")", ja: "hotkey: 組み合わせ「{combo}」を解釈できません (例: \"Win+Shift+D\")", pt: "hotkey: não entendi a combinação \"{combo}\" (exemplo: \"Win+Shift+D\")", zh: "hotkey：无法识别组合键“{combo}”（例如 \"Win+Shift+D\"）").into() })?;
         a(&|r| r.hotkeys.push((combo.to_string(), f.clone())));
         Ok(())
     });
@@ -815,7 +815,7 @@ pub fn load(src: &str, host: Arc<dyn Host>, ctx: Ctx) -> Result<Script, String> 
 
 /// Loads with a host that does nothing and a scratch folder: the store's check before saving and `rs-launcher --check`.
 pub fn check(src: &str) -> Result<Script, String> {
-    let dir = std::env::temp_dir().join(format!("winrust-mod-check-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rustshell-mod-check-{}", std::process::id()));
     let r = load(src, Arc::new(NullHost), Ctx { name: "check".into(), dir: dir.clone() });
     let _ = std::fs::remove_dir_all(dir);
     r
@@ -966,7 +966,7 @@ mod tests {
     }
 
     fn dir() -> PathBuf {
-        std::env::temp_dir().join(format!("winrust-script-test-{}", std::process::id()))
+        std::env::temp_dir().join(format!("rustshell-script-test-{}", std::process::id()))
     }
     fn run(src: &str) -> (Result<Script, String>, Arc<Rec>) {
         let h = Arc::new(Rec::default());

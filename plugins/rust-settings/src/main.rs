@@ -15,7 +15,7 @@
 // Several displays: pick the display the rows act on, extend/duplicate/one screen only (confirmed like a resolution), make main.
 // shortcut: night light is a colour filter of our own (a gamma ramp kept by a helper process), not Windows' schedule-driven one (an undocumented per-build blob).
 #[macro_use]
-extern crate winrust_common;
+extern crate rustshell_common;
 mod audio;
 mod bt;
 mod display;
@@ -110,7 +110,7 @@ enum Op {
 }
 
 /// The languages the drop-down offers, in the order it shows them.
-const LANGS: [winrust_common::Lang; 5] = [winrust_common::Lang::En, winrust_common::Lang::Ru, winrust_common::Lang::Ja, winrust_common::Lang::Pt, winrust_common::Lang::Zh];
+const LANGS: [rustshell_common::Lang; 5] = [rustshell_common::Lang::En, rustshell_common::Lang::Ru, rustshell_common::Lang::Ja, rustshell_common::Lang::Pt, rustshell_common::Lang::Zh];
 
 fn lang_text() -> String {
     lang!().name().to_string()
@@ -275,18 +275,18 @@ fn scale_text() -> String {
 
 fn bar_size_text() -> String {
     [t!("Маленькая", "Small", ja: "小", pt: "Pequena", zh: "小"), t!("Обычная", "Normal", ja: "標準", pt: "Normal", zh: "标准"), t!("Большая", "Large", ja: "大", pt: "Grande", zh: "大")]
-        [winrust_common::style::bar_size().min(2) as usize]
+        [rustshell_common::style::bar_size().min(2) as usize]
         .to_string()
 }
 
 fn icon_size_text() -> String {
-    format!("{}%", winrust_common::style::icon_size())
+    format!("{}%", rustshell_common::style::icon_size())
 }
 
 fn bar_side_text() -> String {
-    use winrust_common::style::Side;
+    use rustshell_common::style::Side;
     let names = [t!("Снизу", "Bottom", ja: "下", pt: "Inferior", zh: "底部"), t!("Слева", "Left", ja: "左", pt: "Esquerda", zh: "左侧"), t!("Справа", "Right", ja: "右", pt: "Direita", zh: "右侧"), t!("Сверху", "Top", ja: "上", pt: "Superior", zh: "顶部")];
-    names[match winrust_common::style::side() {
+    names[match rustshell_common::style::side() {
         Side::Left => 1,
         Side::Right => 2,
         Side::Top => 3,
@@ -349,15 +349,15 @@ fn choices(op: Op) -> Option<(Vec<String>, Option<usize>)> {
         // the three of the RustShell bar: the same choices its gear menu offers
         Op::BarSize => (
             [t!("Маленькая", "Small", ja: "小", pt: "Pequena", zh: "小"), t!("Обычная", "Normal", ja: "標準", pt: "Normal", zh: "标准"), t!("Большая", "Large", ja: "大", pt: "Grande", zh: "大")].iter().map(|s| s.to_string()).collect(),
-            Some(winrust_common::style::bar_size().min(2) as usize),
+            Some(rustshell_common::style::bar_size().min(2) as usize),
         ),
         Op::IconSize => {
             let v: Vec<u8> = (50..=100).step_by(10).collect();
-            (v.iter().map(|p| format!("{p}%")).collect(), v.iter().position(|&p| p == winrust_common::style::icon_size()))
+            (v.iter().map(|p| format!("{p}%")).collect(), v.iter().position(|&p| p == rustshell_common::style::icon_size()))
         }
         Op::BarSide => {
-            use winrust_common::style::Side::*;
-            let cur = match winrust_common::style::side() {
+            use rustshell_common::style::Side::*;
+            let cur = match rustshell_common::style::side() {
                 Bottom => 0,
                 Left => 1,
                 Right => 2,
@@ -400,7 +400,7 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
         (Op::UiLang, _) => {
             if let Some(&l) = LANGS.get(i) {
                 if l != lang!() {
-                    let written = winrust_common::set_lang(l);
+                    let written = rustshell_common::set_lang(l);
                     // the titles and rows of this window are read again right away; the other programs follow the broadcast
                     APP.with_borrow_mut(|a| a.pages = pages());
                     unsafe { refresh_page(hwnd) };
@@ -414,11 +414,11 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
                         )
                     } else {
                         t!(
-                            "Язык переключён только в этом окне: %ProgramData%\\WinRust\\lang.txt защищён от записи. Запустите установщик от имени администратора, чтобы он применился везде.",
-                            "Only this window switched: %ProgramData%\\WinRust\\lang.txt could not be written. Run the installer as administrator to apply the language everywhere.",
-                            ja: "このウィンドウだけが切り替わりました: %ProgramData%\\WinRust\\lang.txt に書き込めません。すべてに反映するにはインストーラーを管理者として実行してください。",
-                            pt: "Somente esta janela mudou: não foi possível gravar %ProgramData%\\WinRust\\lang.txt. Execute o instalador como administrador para aplicar o idioma em todos.",
-                            zh: "只有这个窗口切换了：无法写入 %ProgramData%\\WinRust\\lang.txt。请以管理员身份运行安装程序，才能让所有程序都生效。"
+                            "Язык переключён только в этом окне: %ProgramData%\\RustShell\\lang.txt защищён от записи. Запустите установщик от имени администратора, чтобы он применился везде.",
+                            "Only this window switched: %ProgramData%\\RustShell\\lang.txt could not be written. Run the installer as administrator to apply the language everywhere.",
+                            ja: "このウィンドウだけが切り替わりました: %ProgramData%\\RustShell\\lang.txt に書き込めません。すべてに反映するにはインストーラーを管理者として実行してください。",
+                            pt: "Somente esta janela mudou: não foi possível gravar %ProgramData%\\RustShell\\lang.txt. Execute o instalador como administrador para aplicar o idioma em todos.",
+                            zh: "只有这个窗口切换了：无法写入 %ProgramData%\\RustShell\\lang.txt。请以管理员身份运行安装程序，才能让所有程序都生效。"
                         )
                     }.to_string());
                 }
@@ -436,11 +436,11 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
         }
         (Op::Night, _) => ext::set_night(ext::NIGHT_STEPS.get(i).copied().unwrap_or(0)),
         (Op::Plan, _) => power::set_plan(i),
-        (Op::BarSize, _) => winrust_common::style::set_bar_size(i as u8),
-        (Op::IconSize, _) => winrust_common::style::set_icon_size((50 + (i.min(5) as u8) * 10) as u8),
+        (Op::BarSize, _) => rustshell_common::style::set_bar_size(i as u8),
+        (Op::IconSize, _) => rustshell_common::style::set_icon_size((50 + (i.min(5) as u8) * 10) as u8),
         (Op::BarSide, _) => {
-            use winrust_common::style::Side;
-            winrust_common::style::set_side([Side::Bottom, Side::Left, Side::Right, Side::Top][i.min(3)]);
+            use rustshell_common::style::Side;
+            rustshell_common::style::set_side([Side::Bottom, Side::Left, Side::Right, Side::Top][i.min(3)]);
         }
         (Op::Screen, _) => power::set_timeout(power::Timeout::Screen, i),
         (Op::Sleep, _) => power::set_timeout(power::Timeout::Sleep, i),
@@ -880,7 +880,7 @@ fn pages() -> Vec<Page> {
                 Row::Header(t!("Панель RustShell", "The RustShell bar", ja: "RustShell バー", pt: "A barra RustShell", zh: "RustShell 任务栏").into()),
                 Row::Switch(
                     t!("Скрывать, пока не нужна", "Hide it until needed", ja: "必要なときまで隠す", pt: "Ocultar quando não for precisa", zh: "不用时自动隐藏").into(),
-                    || Some(winrust_common::style::autohide()),
+                    || Some(rustshell_common::style::autohide()),
                     Op::Autohide,
                 ),
                 Row::Cycle(t!("Размер панели", "Bar size", ja: "バーのサイズ", pt: "Tamanho da barra", zh: "任务栏大小").into(), bar_size_text, Op::BarSize),
@@ -919,13 +919,13 @@ struct Theme {
 }
 
 fn theme() -> Theme {
-    let p = winrust_common::style::pal();
+    let p = rustshell_common::style::pal();
     let up = |t: f32| mix(p.bg, p.text, t);
-    let card = winrust_common::style::card();
-    Theme { bg: p.bg, side: up(0.03), card, sep: up(0.1), hover: mix(card, p.text, 0.045), sel: up(0.1), accent: p.accent, fg: p.text, dim: p.dim, off: up(0.2), square: winrust_common::style::style().square() }
+    let card = rustshell_common::style::card();
+    Theme { bg: p.bg, side: up(0.03), card, sep: up(0.1), hover: mix(card, p.text, 0.045), sel: up(0.1), accent: p.accent, fg: p.text, dim: p.dim, off: up(0.2), square: rustshell_common::style::style().square() }
 }
 
-use winrust_common::style::rgb;
+use rustshell_common::style::rgb;
 
 /// Icon and tile colour of each page, in the order of `pages()` (the coloured squares of macOS' System Settings).
 const ICONS: [(&str, u32); 10] = [
@@ -1073,7 +1073,7 @@ fn max_scroll(rows: usize, ch: i32) -> i32 {
 unsafe fn frame(hwnd: HWND) {
     let t = theme();
     let set = |attr: u32, v: u32| unsafe { windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(hwnd, attr, &v as *const u32 as _, 4) };
-    set(20, !winrust_common::style::style().light() as u32); // dark caption buttons, except on the light style
+    set(20, !rustshell_common::style::style().light() as u32); // dark caption buttons, except on the light style
     set(35, t.side); // caption colour: one surface with the sidebar
     set(36, t.fg); // caption text
     set(34, t.sep); // border
@@ -1083,13 +1083,13 @@ unsafe fn frame(hwnd: HWND) {
 /// (Re)creates the fonts when the style's face (Segoe UI Variable / Consolas) differs from the one in use.
 /// 0 body, 1 page title, 2 icons, 3 small text, 4 section headers, 5 small icons.
 fn refresh_fonts() {
-    let mono = winrust_common::style::style().mono();
+    let mono = rustshell_common::style::style().mono();
     APP.with_borrow_mut(|a| {
         if a.fonts[0] != 0 && a.mono == mono {
             return;
         }
         let font = |h: f32, w: i32, face: &str| unsafe { CreateFontW(-((h * a.dpi as f32 / 96.0).round() as i32), 0, 0, 0, w, 0, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr()) as isize };
-        let (face, icons) = (winrust_common::style::ui_face(), winrust_common::style::icon_face());
+        let (face, icons) = (rustshell_common::style::ui_face(), rustshell_common::style::icon_face());
         let new = [font(14.5, 400, face), font(28.0, 600, face), font(16.0, 400, icons), font(12.0, 400, face), font(12.5, 600, face), font(13.0, 400, icons)];
         for f in a.fonts.into_iter().filter(|&f| f != 0) {
             unsafe { DeleteObject(f as _) };
@@ -1127,7 +1127,7 @@ unsafe fn paint(hwnd: HWND) {
             };
             shape(mem, rc, t.bg, 0);
             // sidebar: one surface with the title bar, a hairline to the content
-            winrust_common::style::backdrop(mem, RECT { left: p(SIDE), ..rc }, a.dpi as f32 / 96.0);
+            rustshell_common::style::backdrop(mem, RECT { left: p(SIDE), ..rc }, a.dpi as f32 / 96.0);
             shape(mem, RECT { left: 0, top: 0, right: p(SIDE), bottom: ch }, t.side, 0);
             shape(mem, RECT { left: p(SIDE), top: 0, right: p(SIDE) + 1, bottom: ch }, t.sep, 0);
             for (i, pg) in a.pages.iter().enumerate() {
@@ -1230,8 +1230,8 @@ unsafe fn paint(hwnd: HWND) {
                         let (dx, cy) = (sr.right - sw - p(8) - dot, (r.top + r.bottom) / 2);
                         let dc = match (ad.up, ad.internet) {
                             (false, _) => t.off,
-                            (_, Some(true)) => winrust_common::style::GOOD,
-                            (_, Some(false)) => winrust_common::style::WARN,
+                            (_, Some(true)) => rustshell_common::style::GOOD,
+                            (_, Some(false)) => rustshell_common::style::WARN,
                             _ => t.accent,
                         };
                         shape(mem, RECT { left: dx, top: cy - dot / 2, right: dx + dot, bottom: cy - dot / 2 + dot }, dc, rd(dot));
@@ -1262,9 +1262,9 @@ unsafe fn paint(hwnd: HWND) {
                     Row::Item(label, value, cmd) => {
                         let armed = a.armed.as_deref() == Some(label.as_str());
                         let lw = text_width(mem, body, label).min((inner.right - inner.left) * 3 / 5);
-                        text(mem, body, label, RECT { right: inner.left + lw, ..inner }, if armed { winrust_common::style::BAD } else { t.fg }, DT_LEFT);
+                        text(mem, body, label, RECT { right: inner.left + lw, ..inner }, if armed { rustshell_common::style::BAD } else { t.fg }, DT_LEFT);
                         let value = if armed { t!("Нажмите ещё раз", "Click again", ja: "もう一度クリック", pt: "Clique de novo", zh: "再次点击").to_string() } else { value.clone() };
-                        let ink = if armed { winrust_common::style::BAD } else if matches!(cmd, Cmd::Vpn(v) if v.on) || value == t!("Подключено", "Connected", ja: "接続済み", pt: "Conectado", zh: "已连接") { t.accent } else { t.dim };
+                        let ink = if armed { rustshell_common::style::BAD } else if matches!(cmd, Cmd::Vpn(v) if v.on) || value == t!("Подключено", "Connected", ja: "接続済み", pt: "Conectado", zh: "已连接") { t.accent } else { t.dim };
                         text(mem, body, &value, RECT { left: inner.left + lw + p(16), right: inner.right - p(22), ..inner }, ink, DT_RIGHT);
                         text(mem, icon_s, "\u{E76C}", inner, t.dim, DT_RIGHT);
                     }
@@ -1337,7 +1337,7 @@ unsafe fn paint(hwnd: HWND) {
                     Prompt::Key(n, false) => tf!("Пароль «{}»", "Password for \"{}\"", ja: "「{}」のパスワード", pt: "Senha de \"{}\"", zh: "“{}”的密码", n.ssid),
                 };
                 let label = a.msg.clone().unwrap_or(ask);
-                text(mem, body, &label, RECT { left: r.left + p(18), right: e.left - p(14), ..r }, if a.msg.is_some() { winrust_common::style::BAD } else { t.fg }, DT_LEFT);
+                text(mem, body, &label, RECT { left: r.left + p(18), right: e.left - p(14), ..r }, if a.msg.is_some() { rustshell_common::style::BAD } else { t.fg }, DT_LEFT);
             } else if let Some(m) = &a.msg {
                 shape(mem, r, t.sep, rad);
                 shape(mem, inset(r, 1), t.card, rad);
@@ -1353,7 +1353,7 @@ unsafe fn paint(hwnd: HWND) {
                 let hh = ((pr.bottom - pr.top) as f32 * (0.35 + 0.65 * k)) as i32;
                 let r = if down { RECT { bottom: pr.top + hh, ..pr } } else { RECT { top: pr.bottom - hh, ..pr } };
                 let rad = rd(12) * 2;
-                let light = winrust_common::style::style().light();
+                let light = rustshell_common::style::style().light();
                 shape(mem, RECT { left: r.left - p(2), top: r.top + p(4), right: r.right + p(2), bottom: r.bottom + p(10) }, mix(t.bg, 0, if light { 0.08 } else { 0.35 }), rad + p(8));
                 shape(mem, r, t.sep, rad);
                 shape(mem, inset(r, 1), t.card, rad);
@@ -1484,7 +1484,7 @@ unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
         }
         Op::Autohide => {
             // the bar hides itself until the pointer reaches its edge; its gear menu flips the same switch
-            winrust_common::style::set_autohide(!winrust_common::style::autohide());
+            rustshell_common::style::set_autohide(!rustshell_common::style::autohide());
             ping();
         }
         Op::HotName => unsafe { open_prompt(_hwnd, Prompt::HotName) },
@@ -1908,8 +1908,8 @@ unsafe fn wifi_menu(hwnd: HWND, x: i32, y: i32) {
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
-        if msg == winrust_common::style::msg() {
-            winrust_common::style::reload(); // the style changed in the topbar menu: repaint in it
+        if msg == rustshell_common::style::msg() {
+            rustshell_common::style::reload(); // the style changed in the topbar menu: repaint in it
             frame(hwnd);
             InvalidateRect(hwnd, null(), 0);
             return 0;

@@ -212,7 +212,7 @@ unsafe fn view_menu(x: i32) {
                 st::set_style(if dark { Style::Macos } else { Style::MacosDark });
                 relook(false);
             }
-            1 => winrust_common::desktop::toggle(),
+            1 => rustshell_common::desktop::toggle(),
             2 => tile_windows(),
             3 => {
                 st::set_autohide(!hide);

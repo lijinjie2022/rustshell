@@ -5,7 +5,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use crate::w;
 use std::{ffi::c_void, path::{Path, PathBuf}, ptr};
-use winrust_common::{t, tf};
+use rustshell_common::{t, tf};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
     System::LibraryLoader::{GetProcAddress, LoadLibraryW},

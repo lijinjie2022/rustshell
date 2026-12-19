@@ -24,10 +24,10 @@ the fork exists at all.
 | Generic app-menu adoption into the topbar | `plugins/topbar/src/appmenu.rs` | Three strategies — `GetMenu` for Win32 apps, MSAA `ROLE_SYSTEM_MENUITEM` / `accDoDefaultAction` for windows with a separate menu-row child window (WinForms), and the accessibility tree (`ROLE_SYSTEM_MENUBAR`) for self-drawn bars. No application name or class name is special-cased. |
 | Front-window resolution / orphan adoption | `plugins/topbar/src/appmenu.rs`, `main.rs`, `dockbar.rs` | `front()` finds the topmost normal window on the current monitor when the foreground window is elsewhere; `adopt_orphans()` re-adopts a maximised window whose frame crosses `rcMonitor.top`, runs within 1.8 s, and fixes "maximised Notepad loses its menu row" and "dock never auto-hides". |
 | Dock grouping and metrics | `plugins/topbar/src/dockbar.rs` | Row split into pinned \| running \| trash with hairline dividers; 26 px icons, 50 px pill; grouped hover magnification. |
-| Custom colours no longer override macOS themes | `plugins/topbar/src/main.rs`, `common/src/style.rs` | The macOS vertical gradient is only repainted from the palette when `custom_colors().is_some()`; `%ProgramData%\WinRust\colors.txt` is opt-in. |
+| Custom colours no longer override macOS themes | `plugins/topbar/src/main.rs`, `common/src/style.rs` | The macOS vertical gradient is only repainted from the palette when `custom_colors().is_some()`; `%ProgramData%\RustShell\colors.txt` is opt-in. |
 | Three-row explorer chrome | `plugins/rust-explorer/src/ui.rs`, `main.rs` | `CHROME_H` 88 → 128; tabs / navigation / actions bands; search field; `New`, `Sort`, `View` drop-down menus wired to new hit keys (8/9/15) and `WM_UI` actions 15/16/18. |
 | Drive cards | `plugins/rust-explorer/src/thispc.rs` | Tile 76 → 96, icon 48 → 52, 16 px usage bar (rounded, red above 90 %), brighter caption text. |
-| Native Taskbar settings page | `plugins/rust-settings/src/main.rs` | `Op::{Autohide, BarSize, IconSize, BarSide}`, `PAGE_KEYS`/`ICONS` extended to 10 entries, new page writing `autohide.txt` / `bar-size.txt` / `icon-size.txt` / `side.txt` and broadcasting `WinRustStyleChanged`. |
+| Native Taskbar settings page | `plugins/rust-settings/src/main.rs` | `Op::{Autohide, BarSize, IconSize, BarSide}`, `PAGE_KEYS`/`ICONS` extended to 10 entries, new page writing `autohide.txt` / `bar-size.txt` / `icon-size.txt` / `side.txt` and broadcasting `RustShellStyleChanged`. |
 | Control Panel items open native pages | `plugins/rust-explorer/src/main.rs` | `0DF44EAA-FF21-4412-828E-260A8728E7F1` spawns `rust-settings.exe taskbar`; `6DFD7C5C-2451-11D3-A299-00C04F8EF6AF` explains where folder/view options now live instead of warning about a UWP page. |
 
 ## 2026-12-19 — user-visible strings renamed, licence notices
@@ -35,11 +35,40 @@ the fork exists at all.
 | Area | Files | Change |
 |---|---|---|
 | Visible product name | `src/ui.rs`, `src/main.rs`, `src/install/{tools,trial}.rs`, `plugins/{topbar,rust-explorer,rust-settings,wiztree,rust-search,debloat}/src/*.rs` | Every string a user can read now says RustShell: installer pages and dialogs, Start-menu shortcut names (`RustShell Settings`, `RustShell Disk`), message-box titles, bar menus, mod store, tray/about texts. 97 lines across 25 files; comments renamed along with them. |
-| Deliberately **not** renamed | paths and identifiers | `%ProgramData%\WinRust`, `%APPDATA%\WinRust`, `HKLM\SOFTWARE\WinRust`, the `WinRust-update` task, `WinRust.exe`, `C:\Program Files\WinRust`, window class names, `WinRustNightLight` Run value, hosts markers (`# >>> WinRust DNS block >>>`, so blocks written by older installs stay removable) and the mod-store URL. Renaming these would orphan existing configuration, installed files and registry state. |
+| Deliberately **not** renamed then | paths and identifiers | Kept for the 0.9 line, all renamed in 0.10 (next section): `%ProgramData%\WinRust`, `%APPDATA%\WinRust`, `HKLM\SOFTWARE\WinRust`, the `WinRust-update` task, `WinRust.exe`, `C:\Program Files\WinRust`, window class names, the `WinRustNightLight` Run value. Two names stay as they are to this day: the hosts markers (`# >>> WinRust DNS block >>>`, so blocks written by older installs stay removable) and the mod-store URL (the catalog lives upstream). |
 | Change notices | all modified `.rs` / `.ps1` files | A one-line header states the file was modified and who owns the changes (Apache-2.0 §4(b)). |
 | Release packaging | `scripts/release.ps1` | `LICENSE-MIT`, `LICENSE-APACHE` and `NOTICE.md` are attached to every release (§4(a)), and the release title is `RustShell <version>`. |
 
 Known cosmetic leftovers, on purpose: an existing `WinRust Settings` / `WinRust Disk` Start-menu shortcut and the `WinRust Photo Viewer` entry under *Registered applications* are not removed by the rename — delete them by hand once, or reinstall the plugin from this build.
+
+## 2026-12-20 — full rename: every name is RustShell now
+
+The 0.9 line renamed only what a user reads. 0.10 renames the machine-level names too, so an installed copy has nothing
+called WinRust left on disk, in the registry or in the task list.
+
+| Was | Now |
+|---|---|
+| `C:\Program Files\WinRust\WinRust.exe` | `C:\Program Files\RustShell\RustShell.exe` |
+| task `WinRust-update` | task `RustShell-update` |
+| `HKLM\...\Uninstall\WinRust` | `HKLM\...\Uninstall\RustShell` (DisplayName `RustShell`) |
+| `%ProgramData%\WinRust\*` | `%ProgramData%\RustShell\*` (lang, style, colours, themes, bar size, icon size, side, auto-hide, profile, auto-purge) |
+| `%APPDATA%\WinRust\*` | `%APPDATA%\RustShell\*` (mods, pins, recent folders, pane width, desktop icon state) |
+| `%LOCALAPPDATA%\WinRust\*` | `%LOCALAPPDATA%\RustShell\*` (run history, widgets, disk page) |
+| `HKLM\SOFTWARE\WinRust`, `HKCU\Software\WinRust` | `...\SOFTWARE\RustShell` (PhotoView capabilities, `rtaskmgr` settings, night light) |
+| ProgID `WinRustPhoto`, window classes `WinRust`, `WinRustLangList`, `WinRustStyleChanged`, mutex `WinRust-ExplorerLent` | the same with `RustShell` |
+| `WINRUST_SID`, `WINRUST_STYLE` | `RUSTSHELL_SID`, `RUSTSHELL_STYLE` (the old names are still read) |
+| `winrust-common` crate, `tools/winrust-sign`, `%USERPROFILE%\.winrust\update-signing.key` | `rustshell-common`, `tools/rustshell-sign`, `.rustshell\update-signing.key` (a key still at the old path is used as it is) |
+| manifest and mods-list magic `winrust-manifest 1`, `winrust-mods 1` | `rustshell-manifest 1`, `rustshell-mods 1` |
+| debloat / purge data `winrust-debloat`, `winrust-purge`, winget task folder `\WinRust\` | `rustshell-debloat`, `rustshell-purge`, `\RustShell\` |
+
+`src/install/migrate.rs` moves an existing install in one step, on the first install/update that runs elevated: it copies
+the three data folders (old ones are removed only once the copy is complete), copies both registry branches and points the
+*Registered applications* row at the new key, deletes the old task, the old *Installed apps* entry, the stale
+`WinRustNightLight` autostart value and any `WinRust*.lnk`, then removes the old folder — the rollback journals in it are
+copied to the new folder first.
+
+A consequence worth knowing: an installed 0.9 build cannot auto-update into this one, because the manifest magic and the
+asset name (`WinRust.exe` → `RustShell.exe`) both changed. Install 0.10 by hand once; later 0.10+ releases update normally.
 
 ## 2026-12-19 — third-party assets removed
 

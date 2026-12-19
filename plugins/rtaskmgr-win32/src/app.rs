@@ -1064,7 +1064,7 @@ impl App {
                 let path = pids.iter().find_map(|&p| d.procs.iter().find(|x| x.pid == p).and_then(|x| x.exe.clone()));
                 drop(d);
                 match path {
-                    Some(p) => winrust_common::reveal(&p.replace("\\..\\", "\\")),
+                    Some(p) => rustshell_common::reveal(&p.replace("\\..\\", "\\")),
                     None => self.toast(t!("Путь к файлу недоступен (системный или защищённый процесс)", "File path unavailable (system or protected process)", ja: "ファイルのパスを取得できません (システムまたは保護されたプロセス)", pt: "Caminho do arquivo indisponível (processo do sistema ou protegido)", zh: "无法获取文件路径（系统进程或受保护进程）")),
                 }
             }
@@ -1121,7 +1121,7 @@ impl App {
             Act::StartEnable => true,
             Act::StartDisable => false,
             Act::OpenDir => {
-                if let Some(p) = &row.icon_path { winrust_common::reveal(p); }
+                if let Some(p) = &row.icon_path { rustshell_common::reveal(p); }
                 return;
             }
             _ => return,

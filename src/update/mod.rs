@@ -1,5 +1,5 @@
 // RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
-//! Automatic updates without a UAC prompt: a scheduled task runs `WinRust.exe autoupdate` as SYSTEM at boot and once a day.
+//! Automatic updates without a UAC prompt: a scheduled task runs `RustShell.exe autoupdate` as SYSTEM at boot and once a day.
 //! It reads the latest release's signed manifest (manifest.rs), downloads only the exes whose hash differs from the
 //! installed copy, checks each against the manifest and swaps it in. Nothing new is installed and no setting is changed:
 //! only files that are already in Program Files get replaced.
@@ -12,26 +12,26 @@ mod swap;
 use manifest::{sha256_hex, verify, ver};
 use swap::swap_all;
 
-/// The owner's ed25519 public key (`winrust-sign keygen`). The private half never enters the repository.
+/// The owner's ed25519 public key (`rustshell-sign keygen`). The private half never enters the repository.
 const KEY: &str = include_str!("../../update-key.pub");
 pub(crate) const BASE: &str = "https://github.com/lijinjie2022/rustshell/releases";
-const TASK: &str = "WinRust-update";
+const TASK: &str = "RustShell-update";
 /// The "Installed apps" entry: RustShell can be removed from Windows Settings even when the downloaded exe is gone (#178).
-const ARP: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\WinRust";
+const ARP: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\RustShell";
 
 fn home() -> PathBuf {
-    program_files().join("WinRust")
+    program_files().join("RustShell")
 }
 
 fn self_exe() -> PathBuf {
-    home().join("WinRust.exe")
+    home().join("RustShell.exe")
 }
 
 /// Where a released file lives once installed (debloat.exe in two places). Names are the ones in payload.txt.
 fn targets(name: &str) -> Vec<PathBuf> {
     let pf = program_files();
     match name {
-        "WinRust.exe" => vec![self_exe()],
+        "RustShell.exe" => vec![self_exe()],
         "rs.exe" | "rs-launcher.exe" => vec![prog_dir().join(name)],
         "Task manager.exe" => vec![tm_dir().join("rtaskmgr-win32.exe")],
         "rs-du.exe" => vec![tm_dir().join(name)],
@@ -52,7 +52,7 @@ fn fetch(url: &str, dst: &Path) -> Result<(), String> {
 
 /// Leftovers of earlier swaps whose program has exited since.
 fn sweep() {
-    let names = PAYLOAD.iter().map(|(n, _)| *n).chain(["WinRust.exe"]);
+    let names = PAYLOAD.iter().map(|(n, _)| *n).chain(["RustShell.exe"]);
     let dirs: Vec<PathBuf> = names.flat_map(targets).filter_map(|t| t.parent().map(Path::to_path_buf)).collect();
     for d in dirs {
         for e in fs::read_dir(&d).into_iter().flatten().flatten() {
@@ -80,14 +80,14 @@ pub(crate) fn autoupdate() -> Result<String, String> {
             Err(e) => log(&tf!("autoupdate: ОШИБКА {e}", "autoupdate: ERROR {e}", ja: "自動更新: エラー {e}", pt: "autoupdate: ERRO {e}", zh: "autoupdate: 错误 {e}")),
         }
     }
-    // a new WinRust.exe was swapped in: it brings its plugins now (from_self), not at the next daily run
-    if r.as_ref().is_ok_and(|m| m.contains("WinRust.exe")) {
+    // a new RustShell.exe was swapped in: it brings its plugins now (from_self), not at the next daily run
+    if r.as_ref().is_ok_and(|m| m.contains("RustShell.exe")) {
         let _ = std::process::Command::new(self_exe()).arg("autoupdate").spawn();
     }
     r.and(own)
 }
 
-/// A release may ship WinRust.exe alone (the plugins ride inside it). Once the auto-updater has put such a release in
+/// A release may ship RustShell.exe alone (the plugins ride inside it). Once the auto-updater has put such a release in
 /// (version.txt is this copy's own version), this copy replaces installed plugins that differ from the ones it carries,
 /// once per version (plugins.txt). A plugin updated by hand afterwards (`update`, a dev build) is left alone.
 fn from_self(work: &Path) -> Result<String, String> {
@@ -134,7 +134,7 @@ pub(crate) fn current() -> &'static str {
 
 /// Asks GitHub for the latest signed manifest (only to compare versions, nothing is installed); remembers a newer one in `NEWER`.
 pub(crate) fn look_for_update() -> Option<String> {
-    let work = env::temp_dir().join(format!("winrust-vercheck-{}", std::process::id()));
+    let work = env::temp_dir().join(format!("rustshell-vercheck-{}", std::process::id()));
     fs::create_dir_all(&work).ok()?;
     let r = (|| {
         let (mt, ms) = (work.join("manifest.txt"), work.join("manifest.sig"));

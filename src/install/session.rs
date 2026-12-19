@@ -1,7 +1,7 @@
 //! Who the per-user settings belong to. UAC can be answered with another administrator's password: the installer then runs as
 //! that account, and its HKCU, `$PROFILE` and scheduled-task user are the wrong ones. The right account is the one whose
 //! explorer.exe (or, with Explorer replaced, topbar / rust-explorer) runs in this session; its SID goes to every child in
-//! WINRUST_SID, and `out()` aims `HKCU\...` at `HKU\<sid>` while it is set.
+//! RUSTSHELL_SID, and `out()` aims `HKCU\...` at `HKU\<sid>` while it is set.
 use crate::*;
 use std::sync::OnceLock;
 use windows_sys::Win32::{
@@ -18,7 +18,7 @@ use windows_sys::Win32::{
 
 pub(crate) struct Session {
     pub sid: String,
-    /// The elevated token belongs to someone else: only then is WINRUST_SID set, so the usual case keeps using plain HKCU.
+    /// The elevated token belongs to someone else: only then is RUSTSHELL_SID set, so the usual case keeps using plain HKCU.
     pub other: bool,
 }
 

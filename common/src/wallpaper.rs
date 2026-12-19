@@ -88,7 +88,7 @@ mod tests {
         if !std::path::Path::new(src).is_file() {
             return;
         }
-        let dst = std::env::temp_dir().join("winrust-wallpaper-test.bmp");
+        let dst = std::env::temp_dir().join("rustshell-wallpaper-test.bmp");
         let _ = std::fs::remove_file(&dst);
         super::to_bmp(src, &dst);
         assert_eq!(&std::fs::read(&dst).unwrap()[..2], b"BM");

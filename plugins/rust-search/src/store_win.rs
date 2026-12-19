@@ -6,7 +6,7 @@
 //! confirm → save, `mod_got`), and the hotkeys stay registered on the launcher's own window.
 use super::*;
 use windows_sys::Win32::Graphics::GdiPlus::{CombineModeReplace, GdipSetClipRectI};
-use winrust_common::{mods::{self, Entry}, t, tf};
+use rustshell_common::{mods::{self, Entry}, t, tf};
 
 // logical pixels, multiplied by the screen scale when drawn
 const SW: i32 = 940;
@@ -185,7 +185,7 @@ pub unsafe fn open(main: HWND) {
     let old = ss(|s| s.hwnd) as HWND;
     if !old.is_null() && IsWindow(old) != 0 {
         ShowWindow(old, SW_RESTORE);
-        winrust_common::fg::force(old);
+        rustshell_common::fg::force(old);
         return load(old);
     }
     static CLASS: std::sync::Once = std::sync::Once::new();
@@ -220,7 +220,7 @@ pub unsafe fn open(main: HWND) {
     ss(|s| *s = Store { hwnd: hw as isize, main: main as isize, scale, ..Default::default() });
     restyle(hw);
     ShowWindow(hw, SW_SHOW);
-    winrust_common::fg::force(hw);
+    rustshell_common::fg::force(hw);
     load(hw);
 }
 
@@ -248,7 +248,7 @@ unsafe fn load(h: HWND) {
 unsafe fn restyle(h: HWND) {
     let scale = ss(|s| s.scale);
     let font = |px: i32, weight: i32, face: &str| CreateFontW(-((px as f32 * scale).round() as i32), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET as _, 0, 0, CLEARTYPE_QUALITY as _, 0, wide(face).as_ptr()) as isize;
-    let (face, icons) = (ui_face(), winrust_common::style::icon_face());
+    let (face, icons) = (ui_face(), rustshell_common::style::icon_face());
     let fonts = vec![font(30, 700, face), font(17, 600, face), font(13, 400, face), font(12, 400, face), font(24, 400, icons), font(13, 400, icons), font(13, 600, face)];
     for f in ss(|s| std::mem::replace(&mut s.fonts, fonts)) {
         DeleteObject(f as _);
@@ -260,8 +260,8 @@ unsafe fn restyle(h: HWND) {
 }
 
 unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if m == winrust_common::style::msg() {
-        winrust_common::style::reload(); // style or language switched: whichever window gets it first must not paint stale
+    if m == rustshell_common::style::msg() {
+        rustshell_common::style::reload(); // style or language switched: whichever window gets it first must not paint stale
         restyle(h);
         InvalidateRect(h, null(), 0);
         return 0;

@@ -1,11 +1,11 @@
 // RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
 #![windows_subsystem = "windows"]
-// wiztree [X:]  Disk usage treemap on the NTFS MFT (the same reader as rs-du, from winrust-common).
+// wiztree [X:]  Disk usage treemap on the NTFS MFT (the same reader as rs-du, from rustshell-common).
 // Click a folder: go in. Right click / Backspace: up. Click a file: show it in Explorer. Tab: next drive. F5: rescan. Esc: quit.
 // Needs admin (raw volume); starts itself elevated (UAC) when it is not.
 // shortcuts: one level of the tree at a time, the 300 biggest items; a folder's own index size is not counted (see common/src/mft.rs).
-use winrust_common::{t, tf};
-use winrust_common::mft::*;
+use rustshell_common::{t, tf};
+use rustshell_common::mft::*;
 use std::{cell::RefCell, collections::HashMap, ptr::{null, null_mut}};
 use windows_sys::Win32::{
     Foundation::*,
@@ -144,7 +144,7 @@ fn rescan(hwnd: HWND, drive: char) {
 
 /// A dark caption on the dark styles (#301).
 unsafe fn title_bar(hwnd: HWND) {
-    let dark = !winrust_common::style::style().light() as i32;
+    let dark = !rustshell_common::style::style().light() as i32;
     unsafe { DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, &dark as *const _ as _, 4) };
 }
 
@@ -167,7 +167,7 @@ unsafe fn paint(hwnd: HWND) {
                 FillRect(mem, r, b);
                 DeleteObject(b as _);
             };
-            let pal = winrust_common::style::pal();
+            let pal = rustshell_common::style::pal();
             fill(&rc, pal.bg);
             SelectObject(mem, a.font as _);
             SetBkMode(mem, TRANSPARENT as _);
@@ -336,8 +336,8 @@ unsafe fn glyph(dc: HDC, kind: u8, cx: i32, cy: i32, s: i32, c: u32) {
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
-        if msg == winrust_common::style::msg() {
-            winrust_common::style::reload(); // the style changed in the bar's menu
+        if msg == rustshell_common::style::msg() {
+            rustshell_common::style::reload(); // the style changed in the bar's menu
             title_bar(hwnd);
             InvalidateRect(hwnd, null(), 0);
             return 0;
@@ -345,7 +345,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         match msg {
             WM_CREATE => {
                 let dpi = GetDpiForSystem() as i32;
-                let f = CreateFontW(-(15 * dpi / 96), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(winrust_common::style::sans_face()).as_ptr());
+                let f = CreateFontW(-(15 * dpi / 96), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(rustshell_common::style::sans_face()).as_ptr());
                 APP.with_borrow_mut(|a| (a.dpi, a.font) = (dpi, f as isize));
                 0
             }
@@ -404,7 +404,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 });
                 if let Some(p) = act {
                     // show the file in Explorer (delete it from there)
-                    winrust_common::reveal(&p);
+                    rustshell_common::reveal(&p);
                 }
                 InvalidateRect(hwnd, null(), 0);
                 0
@@ -470,7 +470,7 @@ fn explorer_is_shell() -> bool {
 
 /// Explorer starts programs without arguments: the copy it starts finds them here (written a moment before).
 fn note_path() -> Option<std::path::PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|l| std::path::PathBuf::from(l).join(r"WinRust\disk-start.txt"))
+    std::env::var_os("LOCALAPPDATA").map(|l| std::path::PathBuf::from(l).join(r"RustShell\disk-start.txt"))
 }
 
 fn take_note() -> Option<Vec<String>> {
