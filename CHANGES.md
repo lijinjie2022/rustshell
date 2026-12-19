@@ -70,6 +70,14 @@ copied to the new folder first.
 A consequence worth knowing: an installed 0.9 build cannot auto-update into this one, because the manifest magic and the
 asset name (`WinRust.exe` → `RustShell.exe`) both changed. Install 0.10 by hand once; later 0.10+ releases update normally.
 
+## 2026-12-20 — the release ships the whole build, not just the launcher
+
+| File | Change |
+|---|---|
+| `scripts/release.ps1` | Besides `RustShell.exe` the release now carries `RustShell-v<version>-win64.zip`: the same exe, the `payload\` folder it would otherwise unpack from itself, both licence files, `NOTICE.md`, `README*.md` and `CHANGES.md`. Unzipped, the folder installs on its own — `%ProgramData%\…` aside, nothing outside it is needed, and a `payload\` next to the exe is what the launcher uses before its embedded copy. |
+| `scripts/build-all.ps1` | Builds with `--remap-path-prefix=<repo>=.`, so panic messages carry `.\common\src\style.rs` instead of the build machine's path — that path also spelled out the pre-rename folder name. |
+| `payload\` | `rs.exe` and `rs-launcher.exe` from the separate `plugins/rust-search` project are part of the folder as well, so the unpacked build is complete. |
+
 ## 2026-12-19 — third-party assets removed
 
 | File | Why |

@@ -46,6 +46,8 @@ The launcher (`plugin-launcher`) embeds every plugin, so a release is a single e
 
 Download `RustShell.exe` from [Releases](https://github.com/lijinjie2022/rustshell/releases) and run it **as administrator** (it replaces shell components). It is a single self-contained exe: it offers a 15-minute try-without-installing mode, and **Custom** lets you tick components individually.
 
+Every release also carries `RustShell-v<version>-win64.zip` — the same exe with the `payload\` folder it would otherwise unpack from itself, plus the licence files and docs. Unzip it anywhere and run `RustShell.exe` from there; a `payload\` next to the exe takes precedence over the embedded copy, which is what makes the unpacked folder a complete install on its own.
+
 ## Updates
 
 Releases are signed. `update-key.pub` is this fork's public key; the private half lives in `%USERPROFILE%\.rustshell\update-signing.key`. Only builds carrying the matching public key accept a release, which means:

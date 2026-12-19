@@ -1,7 +1,7 @@
 # RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
-# Publishes a GitHub release with a fresh RustShell.exe.
+# Publishes a GitHub release with a fresh RustShell.exe and the same build unpacked as a zip.
 #   release.ps1 v0.2.0 [-Notes "text"]
-# Rebuilds everything (build-all.ps1), pushes pending changes, tags, uploads the exe.
+# Rebuilds everything (build-all.ps1), pushes pending changes, tags, uploads the exe and the zip.
 # For the auto-updater (src/update) it also uploads manifest.txt and manifest.sig, signed with the
 # private key in %USERPROFILE%\.rustshell\update-signing.key (tools/rustshell-sign). A key left at the old .winrust path is used too. Without one the release stops.
 param([Parameter(Mandatory)][string]$Version, [string]$Notes)
@@ -26,12 +26,21 @@ foreach ($doc in 'LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE.md') { Copy-Item "$roo
 $sha = { param($p) (Get-FileHash $p -Algorithm SHA256).Hash.ToLower() }
 # manifest names are the payload.txt names; the asset gets dots for spaces (GitHub would rename it that way anyway)
 $lines = @('rustshell-manifest 1', "version $Version", "$(& $sha $exe) RustShell.exe")
-# only RustShell.exe is attached (the plugins ride inside it); the manifest lists it alone, which the auto-updater accepts
+# the updater wants RustShell.exe alone (the plugins ride inside it); the zip is for people who want the parts
 $manifest = Join-Path $dir 'manifest.txt'
 [IO.File]::WriteAllText($manifest, ($lines -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
 & "$root\target\release\rustshell-sign.exe" sign $manifest (Join-Path $dir 'manifest.sig')
 if ($LASTEXITCODE) { throw 'signing failed: is the key in %USERPROFILE%\.rustshell\update-signing.key?' }
-$assets = @(Get-ChildItem $dir | ForEach-Object FullName)
+# the unpacked build: the same exe, the payload it would otherwise unpack itself (a copy with a payload\ folder next to
+# it uses that one instead of the embedded blocks), the licence files and the docs
+$dist = Join-Path $dir 'RustShell'
+New-Item -ItemType Directory $dist | Out-Null
+Copy-Item "$root\target\release\plugin-launcher.exe" (Join-Path $dist 'RustShell.exe') -Force
+Copy-Item "$root\payload" (Join-Path $dist 'payload') -Recurse -Force
+foreach ($doc in 'LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE.md', 'README.md', 'README.zh.md', 'CHANGES.md') { Copy-Item "$root\$doc" $dist -Force }
+$zip = Join-Path $dir "RustShell-$Version-win64.zip"
+Compress-Archive -Path "$dist\*" -DestinationPath $zip -CompressionLevel Optimal -Force
+$assets = @(Get-ChildItem $dir -File | ForEach-Object FullName)
 & "$PSScriptRoot\publish.ps1" -Message "Release $Version"
 git tag $Version
 git push origin $Version

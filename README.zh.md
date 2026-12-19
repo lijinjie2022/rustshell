@@ -44,7 +44,9 @@ cargo build --release -p topbar -p rust-explorer -p rust-settings
 
 ## 安装
 
-目前还没有公开发布。将来发布后，安装包仍是单个 exe，**必须以管理员身份运行**（它会替换外壳组件）；支持“试用 15 分钟不安装”，也可以在 **自定义** 里逐项勾选组件。
+从 [Releases](https://github.com/lijinjie2022/rustshell/releases) 下载 `RustShell.exe`，**以管理员身份运行**（它会替换外壳组件）。它是单个自带全部组件的 exe：支持“试用 15 分钟不安装”，也可以在 **自定义** 里逐项勾选组件。
+
+每个发布同时带一个 `RustShell-v<版本>-win64.zip`：同一个 exe，加上它本来会自己解包出来的 `payload\` 目录、许可文件和文档。解压到任意位置直接运行 `RustShell.exe` 即可——exe 旁边有 `payload\` 时会优先用它，所以解压出来的目录本身就是一份完整安装。
 
 ## 更新
 
