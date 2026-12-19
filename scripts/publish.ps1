@@ -1,3 +1,4 @@
+# RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
 # Commits and pushes the working tree to origin/main with safety checks.
 #   publish.ps1                 commit everything that changed, push (message made from the changed files)
 #   publish.ps1 -Message "..."  same with your own message

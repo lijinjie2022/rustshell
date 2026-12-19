@@ -1,3 +1,4 @@
+// RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
 // rust-explorer [path]  — file manager window (Explorer replacement).
 // Virtual list (LVS_OWNERDATA, only visible rows are asked for text/icon), system icons, tabs,
 // IFileOperation (recycle bin / undo / elevation prompts), real shell context menu with submenus, OLE drag and drop.
@@ -734,7 +735,7 @@ const MENU_PROPS: u32 = 0x900B;
 fn in_zip() -> bool { zipx::split_zip(&cur_dir()).is_some() }
 
 fn warn(h: HWND, text: &str) {
-    unsafe { MessageBoxW(h, w(text).as_ptr(), w("WinRust Explorer").as_ptr(), MB_ICONWARNING) };
+    unsafe { MessageBoxW(h, w(text).as_ptr(), w("RustShell Explorer").as_ptr(), MB_ICONWARNING) };
 }
 
 /// (archive, archive paths) when every one of `paths` is something inside one and the same .zip.
@@ -824,7 +825,7 @@ unsafe fn activate(h: HWND, p: PathBuf, is_dir: bool) {
         // is a UWP app that cannot come up while this program is the shell — its process starts and never gets a window.
         // Running the command would therefore be a click with no answer, so the click says what happened instead.
         // 任务栏和导航 and 文件资源管理器选项 are only front doors in this build of Windows: both registered commands end in the
-        // 设置 app, which is a UWP app that cannot come up while this program is the shell. WinRust answers both with pages
+        // 设置 app, which is a UWP app that cannot come up while this program is the shell. RustShell answers both with pages
         // and menus of its own instead of a click that goes nowhere.
         if upper.contains("0DF44EAA-FF21-4412-828E-260A8728E7F1") {
             if let Some(exe) = tool("rust-settings") {
@@ -837,7 +838,7 @@ unsafe fn activate(h: HWND, p: PathBuf, is_dir: bool) {
                 "Explorer's own options live in the menus here: folders first sits in Sort, hidden items is Ctrl+H, and the view is the View menu.",
                 ja: "エクスプローラーのオプションは各メニューにあります。フォルダーを先頭に表示は「並べ替え」、隠しファイルは Ctrl+H、表示は「表示」メニューです。",
                 pt: "As opções do Explorador estão nos menus: pastas primeiro em Classificar, itens ocultos em Ctrl+H, a vista em Exibir.",
-                zh: "「文件资源管理器选项」里的开关在 WinRust 里各有位置：文件夹优先在「排序」菜单里，隐藏的项目按 Ctrl+H，视图方式在「查看」菜单里。").to_string());
+                zh: "「文件资源管理器选项」里的开关在 RustShell 里各有位置：文件夹优先在「排序」菜单里，隐藏的项目按 Ctrl+H，视图方式在「查看」菜单里。").to_string());
             return;
         }
         if !folder {
@@ -1072,7 +1073,7 @@ fn is_picture(p: &Path) -> bool {
     p.is_file() && p.extension().is_some_and(|e| matches!(e.to_string_lossy().to_lowercase().as_str(), "jpg" | "jpeg" | "png" | "bmp" | "gif" | "webp" | "tif" | "tiff" | "ico" | "jfif" | "avif"))
 }
 
-/// Windows' own "Set as desktop background" only writes Explorer's wallpaper, so a WinRust desktop never sees it. This does
+/// Windows' own "Set as desktop background" only writes Explorer's wallpaper, so a RustShell desktop never sees it. This does
 /// what the desktop reads: the WallPaper value for the next sign-in and the BMP it paints, then a repaint right away.
 fn set_wallpaper(p: &Path) {
     let path: Vec<u16> = p.to_string_lossy().encode_utf16().chain([0]).collect();
@@ -1384,7 +1385,7 @@ unsafe fn bg_menu_at(h: HWND, special: Option<&str>) {
     menu::sep(m);
     menu::item(m, 4, "\u{E72C}", t!("Обновить", "Refresh", ja: "最新の情報に更新", pt: "Atualizar", zh: "刷新"), false);
     let disk = tool("wiztree");
-    if disk.is_some() { menu::item(m, 6, "\u{EDA2}", t!("Занятое место (WinRust Disk)", "Disk usage (WinRust Disk)", ja: "ディスク使用量 (WinRust Disk)", pt: "Uso do disco (WinRust Disk)", zh: "磁盘占用（WinRust Disk）"), false); }
+    if disk.is_some() { menu::item(m, 6, "\u{EDA2}", t!("Занятое место (RustShell Disk)", "Disk usage (RustShell Disk)", ja: "ディスク使用量 (RustShell Disk)", pt: "Uso do disco (RustShell Disk)", zh: "磁盘占用（RustShell Disk）"), false); }
     menu::item(m, 5, "\u{E946}", t!("Свойства", "Properties", ja: "プロパティ", pt: "Propriedades", zh: "属性"), false);
     let id = menu::track(h, m);
     let dir = cur_dir();
@@ -2893,7 +2894,7 @@ pub fn ns_items(addr: &str) -> (String, Vec<(String, String, i32, bool, Vec<u8>)
     }
 
     /// An open Control Panel window of Explorer, in any UI language: a second click brings that one forward instead of
-    /// starting Explorer once more (each start is another explorer.exe in a WinRust session).
+    /// starting Explorer once more (each start is another explorer.exe in a RustShell session).
     pub(crate) fn cp_window() -> Option<HWND> {
         unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> BOOL {
             unsafe {
@@ -5033,7 +5034,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         // same guard as the box window: a nested dispatch (the shell pumping while we hold ST) is dropped
         if ST.with(|c| c.try_borrow().is_err()) { return DefWindowProcW(h, m, wp, lp); }
         if m == winrust_common::style::msg() {
-            // the topbar switched the WinRust style: take it now (the desktop's list keeps its see-through colours)
+            // the topbar switched the RustShell style: take it now (the desktop's list keeps its see-through colours)
             winrust_common::style::reload();
             if desk() { InvalidateRect(h, ptr::null(), 1); } else { ui::restyle(h); }
             return 0;
@@ -5523,7 +5524,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 let err = *Box::from_raw(wp as *mut Option<String>);
                 reload(h);
                 ui::status_dirty(h);
-                if let Some(e) = err { MessageBoxW(h, w(&e).as_ptr(), w("WinRust Explorer").as_ptr(), MB_ICONWARNING); }
+                if let Some(e) = err { MessageBoxW(h, w(&e).as_ptr(), w("RustShell Explorer").as_ptr(), MB_ICONWARNING); }
                 0
             }
             WM_NAV => {

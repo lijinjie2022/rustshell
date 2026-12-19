@@ -1,3 +1,4 @@
+// RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
 //! The window: drawing (GDI+ shapes, GDI text), layout, dialogs and the message loop handler.
 use crate::*;
 
@@ -150,7 +151,7 @@ const ON_ACCENT: u32 = rgb(12, 12, 12); // text and ticks on the accent colour
 thread_local! {
     static PAGE: Cell<u8> = const { Cell::new(0) }; // 0 options, 1 components, 2 working, 3 done
     static CUSTOM: Cell<bool> = const { Cell::new(false) }; // the first page's choice
-    static REMOVING_ALL: Cell<bool> = const { Cell::new(false) }; // the job is "remove WinRust"
+    static REMOVING_ALL: Cell<bool> = const { Cell::new(false) }; // the job is "remove RustShell"
 }
 /// What the last job did, (plugin, install?, error) in order: the done page lists it.
 pub(crate) static RESULTS: Mutex<Vec<(usize, bool, Option<String>)>> = Mutex::new(Vec::new());
@@ -207,12 +208,12 @@ fn back_box() -> Box4 {
     [p[0] - 10.0 - BTN_W, p[1], p[0] - 10.0, p[3]]
 }
 
-/// "Remove WinRust": plain red text at the bottom left of the first page.
+/// "Remove RustShell": plain red text at the bottom left of the first page.
 pub(crate) fn rollback_box(_w: f32) -> Box4 {
     [X0 - 4.0, BTN_Y, X0 + 170.0, BTN_Y + BTN_H]
 }
 
-/// "Try for 15 minutes": where "Remove WinRust" is once something is installed, a bit wider.
+/// "Try for 15 minutes": where "Remove RustShell" is once something is installed, a bit wider.
 fn try_box() -> Box4 {
     [X0 - 4.0, BTN_Y, X0 + 330.0, BTN_Y + BTN_H]
 }
@@ -404,8 +405,8 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     let mark = [PAD - 6.0, 19.0, PAD + 20.0, 45.0];
     ui.round(mark, 3.0, ACCENT, ACCENT);
     ui.text("W", mark, 16.0, 800, ON_ACCENT, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    ui.text("WinRust", [PAD + 32.0, 0.0, X1, HEAD_H], 20.0, 700, TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-    let tw = ui.width("WinRust", 20.0, 700);
+    ui.text("RustShell", [PAD + 32.0, 0.0, X1, HEAD_H], 20.0, 700, TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+    let tw = ui.width("RustShell", 20.0, 700);
     ui.text(t!("Установка", "Setup", ja: "セットアップ", pt: "Instalação", zh: "安装程序"), [PAD + 40.0 + tw, 0.0, X1 - 140.0, HEAD_H], 16.0, 300, DIM, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
     let lb = lang_box(w);
     let open = LANG_OPEN.get().is_some();
@@ -454,7 +455,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     match page {
         0 => {
             let sub = if n_inst == 0 {
-                t!("Выберите, как установить WinRust.", "Choose how to install WinRust.", ja: "WinRust のインストール方法を選んでください。", pt: "Escolha como instalar a WinRust.", zh: "请选择 WinRust 的安装方式。").to_string()
+                t!("Выберите, как установить RustShell.", "Choose how to install RustShell.", ja: "RustShell のインストール方法を選んでください。", pt: "Escolha como instalar a RustShell.", zh: "请选择 RustShell 的安装方式。").to_string()
             } else {
                 tf!("Установлено компонентов: {}. Выберите, что сделать.", "{} components installed. Choose what to do.", ja: "インストール済みのコンポーネント: {} 個。操作を選んでください。", pt: "{} componentes instalados. Escolha o que fazer.", zh: "已安装 {} 个组件。请选择要执行的操作。", n_inst)
             };
@@ -498,7 +499,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
             }
             if n_inst > 0 {
                 let rb = rollback_box(w);
-                ui.text(t!("Удалить WinRust", "Remove WinRust", ja: "WinRust を削除", pt: "Remover a WinRust", zh: "移除 WinRust"), rb, 13.0, 400, if hot(ID_ROLLBACK) { lerp(BAD, TEXT, 0.3) } else { BAD }, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                ui.text(t!("Удалить RustShell", "Remove RustShell", ja: "RustShell を削除", pt: "Remover a RustShell", zh: "移除 RustShell"), rb, 13.0, 400, if hot(ID_ROLLBACK) { lerp(BAD, TEXT, 0.3) } else { BAD }, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
             }
             let label = if custom {
                 t!("Далее", "Next", ja: "次へ", pt: "Avançar", zh: "下一步")
@@ -573,7 +574,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
             let all = REMOVING_ALL.get();
             title(
                 &ui,
-                if all { t!("Удаление WinRust", "Removing WinRust", ja: "WinRust を削除しています", pt: "Removendo a WinRust", zh: "正在移除 WinRust") } else { t!("Установка WinRust", "Installing WinRust", ja: "WinRust をインストールしています", pt: "Instalando a WinRust", zh: "正在安装 WinRust") },
+                if all { t!("Удаление RustShell", "Removing RustShell", ja: "RustShell を削除しています", pt: "Removendo a RustShell", zh: "正在移除 RustShell") } else { t!("Установка RustShell", "Installing RustShell", ja: "RustShell をインストールしています", pt: "Instalando a RustShell", zh: "正在安装 RustShell") },
                 t!("Не закрывайте окно до конца. Экран может мигнуть, пока меняются части Windows.", "Keep the window open until it finishes. The screen may flicker while Windows parts are swapped.", ja: "完了するまでウィンドウを閉じないでください。Windows の部品を入れ替える間、画面がちらつくことがあります。", pt: "Mantenha a janela aberta até terminar. A tela pode piscar enquanto partes do Windows são trocadas.", zh: "完成之前请不要关闭窗口。替换 Windows 部件时屏幕可能会闪烁。"),
             );
             let steps = STEPS.lock().unwrap().clone();
@@ -623,8 +624,8 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
             ui.round(c, 22.0, col, col);
             ui.text_in(if ok { "\u{E73E}" } else { "\u{E711}" }, c, 18.0, 700, ON_ACCENT, DT_CENTER | DT_VCENTER | DT_SINGLELINE, icons);
             let head = match (ok, all) {
-                (true, true) => t!("WinRust удалён", "WinRust has been removed", ja: "WinRust を削除しました", pt: "A WinRust foi removida", zh: "WinRust 已移除"),
-                (true, false) => t!("Установка WinRust завершена", "WinRust setup has finished", ja: "WinRust のセットアップが完了しました", pt: "A instalação da WinRust terminou", zh: "WinRust 安装已完成"),
+                (true, true) => t!("RustShell удалён", "RustShell has been removed", ja: "RustShell を削除しました", pt: "A RustShell foi removida", zh: "RustShell 已移除"),
+                (true, false) => t!("Установка RustShell завершена", "RustShell setup has finished", ja: "RustShell のセットアップが完了しました", pt: "A instalação da RustShell terminou", zh: "RustShell 安装已完成"),
                 (false, _) => t!("Готово, но не всё получилось", "Finished, but not everything worked", ja: "完了しましたが、一部失敗しました", pt: "Concluído, mas nem tudo funcionou", zh: "已完成，但有部分失败"),
             };
             ui.text(head, [c[2] + 16.0, 92.0, X1, 118.0], 21.0, 600, TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
@@ -959,7 +960,7 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
             repaint();
         }
         (0, ID_ROLLBACK) => ask(hwnd, Dialog {
-            title: t!("Удалить WinRust?", "Remove WinRust?", ja: "WinRust を削除しますか?", pt: "Remover a WinRust?", zh: "移除 WinRust？").into(),
+            title: t!("Удалить RustShell?", "Remove RustShell?", ja: "RustShell を削除しますか?", pt: "Remover a RustShell?", zh: "移除 RustShell？").into(),
             text: t!("Все компоненты будут удалены. Вернутся поиск Windows, стандартный диспетчер задач, панель задач и обычный Проводник.", "All components will be removed. Windows Search, the stock Task Manager, the taskbar and regular Explorer come back.", ja: "すべてのコンポーネントが削除されます。Windows 検索、標準のタスク マネージャー、タスクバー、通常のエクスプローラーが元に戻ります。", pt: "Todos os componentes serão removidos. A Pesquisa do Windows, o Gerenciador de Tarefas padrão, a barra de tarefas e o Explorer comum voltam.", zh: "所有组件都将被移除。Windows 搜索、系统自带的任务管理器、任务栏和常规资源管理器都会恢复。").into(),
             ok: t!("Удалить всё", "Remove all", ja: "すべて削除", pt: "Remover tudo", zh: "全部移除").into(),
             danger: true,
@@ -991,7 +992,7 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
             repaint();
         }
         (1, ID_MAIN) if diff() == (vec![], vec![]) => ask(hwnd, Dialog {
-            title: t!("Обновить WinRust?", "Update WinRust?", ja: "WinRust を更新しますか?", pt: "Atualizar a WinRust?", zh: "更新 WinRust？").into(),
+            title: t!("Обновить RustShell?", "Update RustShell?", ja: "RustShell を更新しますか?", pt: "Atualizar a RustShell?", zh: "更新 RustShell？").into(),
             text: t!("Установленные компоненты будут переустановлены из этой версии установщика. Настройки сохранятся.", "The installed components will be reinstalled from this version of the installer. Settings are kept.", ja: "インストール済みのコンポーネントを、このバージョンのインストーラーから再インストールします。設定は保持されます。", pt: "Os componentes instalados serão reinstalados a partir desta versão do instalador. As configurações são mantidas.", zh: "已安装的组件将用此版本的安装程序重新安装。设置会被保留。").into(),
             ok: t!("Обновить", "Update", ja: "更新", pt: "Atualizar", zh: "更新").into(),
             danger: false,
@@ -1214,11 +1215,11 @@ pub(crate) fn lang_changed(hwnd: HWND, written: bool) {
     let (text, ok) = if written {
         (
             t!(
-                "Язык изменён во всех программах WinRust.",
-                "Language changed in every WinRust program.",
-                ja: "すべての WinRust プログラムの言語を変更しました。",
-                pt: "Idioma alterado em todos os programas da WinRust.",
-                zh: "所有 WinRust 程序的语言都已切换。"
+                "Язык изменён во всех программах RustShell.",
+                "Language changed in every RustShell program.",
+                ja: "すべての RustShell プログラムの言語を変更しました。",
+                pt: "Idioma alterado em todos os programas da RustShell.",
+                zh: "所有 RustShell 程序的语言都已切换。"
             ),
             true,
         )

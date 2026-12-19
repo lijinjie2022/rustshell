@@ -1,4 +1,5 @@
-//! Script mods (`*.rhai` in %APPDATA%\WinRust\mods\): the WinRust mod language, Rhai with a friendlier syntax on top and
+// RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
+//! Script mods (`*.rhai` in %APPDATA%\WinRust\mods\): the RustShell mod language, Rhai with a friendlier syntax on top and
 //! a sandboxed API.
 //!
 //! ```text
@@ -544,7 +545,7 @@ fn engine(host: Arc<dyn Host>, ctx: Ctx, perms: Perms, reg: Option<Arc<Mutex<Reg
         ok
     });
     let h = host.clone();
-    e.register_fn("say", move |text: &str| h.say("WinRust", text));
+    e.register_fn("say", move |text: &str| h.say("RustShell", text));
     let h = host.clone();
     e.register_fn("say", move |title: &str, text: &str| h.say(title, text));
     let h = host.clone();
@@ -1006,7 +1007,7 @@ mod tests {
         assert!(Script::rows(s.call(&s.search[0], ("b".to_string(),)).unwrap()).is_empty());
         let log = h.log();
         assert!(log.contains(&"copy 2026-11-29 12:34:56".to_string()));
-        assert!(log.contains(&"say WinRust: hi 2 clip".to_string()), "{log:?}");
+        assert!(log.contains(&"say RustShell: hi 2 clip".to_string()), "{log:?}");
         assert!(log.contains(&"win 9 snap left [0, 0, 0, 0]".to_string()));
     }
 

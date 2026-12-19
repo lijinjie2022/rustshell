@@ -1,3 +1,4 @@
+// RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
 // topbar: replaces the Windows taskbar with a panel on the chosen screen edge,
 // drawn in the Windows 11 taskbar palette: Start, pinned apps and open windows in the center; tray apps, language, wifi,
 // volume, battery and date/time on the right. `--restore` brings the normal taskbar back (used by uninstall).
@@ -1461,7 +1462,7 @@ fn file_explorer_exe() -> String {
     expand_env(r"%windir%\explorer.exe").to_lowercase()
 }
 
-/// The windows of WinRust's file manager belong to the File Explorer pin when there is one: that pin is what the user clicks
+/// The windows of RustShell's file manager belong to the File Explorer pin when there is one: that pin is what the user clicks
 /// to open "Explorer" here, and only windows of explorer.exe matched it, so its button never showed them (a minimized
 /// window looked gone and the click started a second one). Without such a pin they keep their own exe's button.
 fn as_pinned_exe(exe: &str, explorer: &str, explorer_pinned: bool) -> String {
@@ -3119,7 +3120,7 @@ unsafe fn open(path: &[u16]) {
     if aumid.is_some_and(|id| activate_app(&id)) {
         return;
     }
-    // A program is a path to Explorer, and Explorer is not the shell on a WinRust machine: `explorer.exe wt.exe` only
+    // A program is a path to Explorer, and Explorer is not the shell on a RustShell machine: `explorer.exe wt.exe` only
     // opens a folder window, so the Win+X "Terminal" item showed the file manager and a task manager never started.
     if winrust_common::launch::is_program(&p) {
         winrust_common::launch::program(&p);

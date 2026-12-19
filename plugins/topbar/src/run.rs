@@ -1,3 +1,4 @@
+// RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
 //! topbar: run (split out of main.rs; shares its items through `super::*`).
 use super::*;
 
@@ -15,7 +16,7 @@ pub(crate) fn run_dialog() {
     });
 }
 
-/// Win+R and the Start menu's "Run": rs-launcher's own Run mode when it runs (history, folder completion, the WinRust
+/// Win+R and the Start menu's "Run": rs-launcher's own Run mode when it runs (history, folder completion, the RustShell
 /// look), else the Windows box.
 pub(crate) unsafe fn run_box() {
     let mut h: HWND = null_mut();

@@ -1,3 +1,4 @@
+// RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
 //! The shut-down box behind Alt+F4 on the desktop (#189). Explorer shows one there, so our desktop shows its own:
 //! Windows' task dialog (keyboard, screen reader, high contrast and DPI come with it) with one command link per action.
 #![allow(unsafe_op_in_unsafe_fn)]
@@ -137,7 +138,7 @@ pub fn ask() {
         let done = picked.and_then(|a| a.map_or(Ok(()), |a| a.run().map_err(|e| e.to_string())));
         if let Err(e) = done {
             let text = w(&format!("{}\n{e}", t!("Не получилось.", "That did not work.", ja: "操作できませんでした。", pt: "Não foi possível concluir.", zh: "操作失败。")));
-            unsafe { MessageBoxW(ptr::null_mut(), text.as_ptr(), w("WinRust").as_ptr(), MB_ICONWARNING) };
+            unsafe { MessageBoxW(ptr::null_mut(), text.as_ptr(), w("RustShell").as_ptr(), MB_ICONWARNING) };
         }
     });
 }

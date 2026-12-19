@@ -1,3 +1,4 @@
+// RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
 //! wiztree, photoview, rust-settings, debloat, purge: small stand-alone tools, one exe each in its own Program Files folder.
 use crate::*;
 
@@ -46,11 +47,11 @@ pub(crate) fn tool_remove(exe: &str, dir: &Path, lnk: Option<&str>) {
 }
 
 pub(crate) fn st_install() -> Result<(), String> {
-    tool_install("rust-settings.exe", &st_dir(), Some("WinRust Settings"))
+    tool_install("rust-settings.exe", &st_dir(), Some("RustShell Settings"))
 }
 
 pub(crate) fn st_uninstall() -> Result<(), String> {
-    tool_remove("rust-settings.exe", &st_dir(), Some("WinRust Settings")); // also ends the night-light helper (same exe)
+    tool_remove("rust-settings.exe", &st_dir(), Some("RustShell Settings")); // also ends the night-light helper (same exe)
     // what the night-light switch left for the user: its autostart value and its setting
     let _ = run("reg", &["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "WinRustNightLight", "/f"]);
     let _ = run("reg", &["delete", r"HKCU\Software\WinRust\NightLight", "/f"]);
@@ -58,17 +59,17 @@ pub(crate) fn st_uninstall() -> Result<(), String> {
 }
 
 pub(crate) fn wz_install() -> Result<(), String> {
-    tool_install("wiztree.exe", &wz_dir(), Some("WinRust Disk"))
+    tool_install("wiztree.exe", &wz_dir(), Some("RustShell Disk"))
 }
 
 pub(crate) fn wz_uninstall() -> Result<(), String> {
-    tool_remove("wiztree.exe", &wz_dir(), Some("WinRust Disk"));
+    tool_remove("wiztree.exe", &wz_dir(), Some("RustShell Disk"));
     Ok(())
 }
 
 pub(crate) const PV_EXTS: [&str; 11] = ["jpg", "jpeg", "jfif", "png", "bmp", "gif", "tif", "tiff", "webp", "heic", "avif"]; // keep in step with photoview's EXTS
 pub(crate) const PV_PROG: &str = "WinRustPhoto";
-pub(crate) const PV_APP: &str = "WinRust Photo Viewer";
+pub(crate) const PV_APP: &str = "RustShell Photo Viewer";
 
 /// "Open with" entry and a Default apps entry; the default itself stays the user's choice (Windows does not allow setting it from code).
 pub(crate) fn pv_install() -> Result<(), String> {

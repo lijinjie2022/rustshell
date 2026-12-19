@@ -29,3 +29,14 @@ the fork exists at all.
 | Drive cards | `plugins/rust-explorer/src/thispc.rs` | Tile 76 → 96, icon 48 → 52, 16 px usage bar (rounded, red above 90 %), brighter caption text. |
 | Native Taskbar settings page | `plugins/rust-settings/src/main.rs` | `Op::{Autohide, BarSize, IconSize, BarSide}`, `PAGE_KEYS`/`ICONS` extended to 10 entries, new page writing `autohide.txt` / `bar-size.txt` / `icon-size.txt` / `side.txt` and broadcasting `WinRustStyleChanged`. |
 | Control Panel items open native pages | `plugins/rust-explorer/src/main.rs` | `0DF44EAA-FF21-4412-828E-260A8728E7F1` spawns `rust-settings.exe taskbar`; `6DFD7C5C-2451-11D3-A299-00C04F8EF6AF` explains where folder/view options now live instead of warning about a UWP page. |
+
+## 2026-12-19 — user-visible strings renamed, licence notices
+
+| Area | Files | Change |
+|---|---|---|
+| Visible product name | `src/ui.rs`, `src/main.rs`, `src/install/{tools,trial}.rs`, `plugins/{topbar,rust-explorer,rust-settings,wiztree,rust-search,debloat}/src/*.rs` | Every string a user can read now says RustShell: installer pages and dialogs, Start-menu shortcut names (`RustShell Settings`, `RustShell Disk`), message-box titles, bar menus, mod store, tray/about texts. 97 lines across 25 files; comments renamed along with them. |
+| Deliberately **not** renamed | paths and identifiers | `%ProgramData%\WinRust`, `%APPDATA%\WinRust`, `HKLM\SOFTWARE\WinRust`, the `WinRust-update` task, `WinRust.exe`, `C:\Program Files\WinRust`, window class names, `WinRustNightLight` Run value, hosts markers (`# >>> WinRust DNS block >>>`, so blocks written by older installs stay removable) and the mod-store URL. Renaming these would orphan existing configuration, installed files and registry state. |
+| Change notices | all modified `.rs` / `.ps1` files | A one-line header states the file was modified and who owns the changes (Apache-2.0 §4(b)). |
+| Release packaging | `scripts/release.ps1` | `LICENSE-MIT`, `LICENSE-APACHE` and `NOTICE.md` are attached to every release (§4(a)), and the release title is `RustShell <version>`. |
+
+Known cosmetic leftovers, on purpose: an existing `WinRust Settings` / `WinRust Disk` Start-menu shortcut and the `WinRust Photo Viewer` entry under *Registered applications* are not removed by the rename — delete them by hand once, or reinstall the plugin from this build.

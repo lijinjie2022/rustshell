@@ -1,3 +1,4 @@
+// RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
 //! topbar: the macOS menu bar (style macos / macos-dark). Right of Start the bar turns into the classic
 //! File / Edit / View / Go / Window / Help row; each title opens the shared menu flyout, left-aligned under it as on a Mac, and
 //! every row does something real through the bar itself (open a window, send Ctrl+C to the focused app, tile the windows, ...).
@@ -290,13 +291,13 @@ unsafe fn window_menu(x: i32) {
 unsafe fn help_menu(x: i32) {
     let items = vec![
         fly::MItem::new(t!("Об этом компьютере", "About This PC", ja: "この PC について", pt: "Sobre este computador", zh: "关于本机")),
-        fly::MItem::new(format!("WinRust {}", env!("CARGO_PKG_VERSION"))),
+        fly::MItem::new(format!("RustShell {}", env!("CARGO_PKG_VERSION"))),
         fly::MItem::new(t!("Настройки панели…", "Bar Settings…", ja: "バーの設定…", pt: "Configurações da barra…", zh: "任务栏设置…")).sep(),
     ];
     fly::menu_at(x, None, items, move |i| unsafe {
         match i {
             0 => super::open(&wide("ms-settings:about")),
-            1 => fly::note(&format!("WinRust topbar {}", env!("CARGO_PKG_VERSION"))),
+            1 => fly::note(&format!("RustShell topbar {}", env!("CARGO_PKG_VERSION"))),
             _ => style_menu(),
         }
     });

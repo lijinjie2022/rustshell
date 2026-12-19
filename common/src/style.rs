@@ -1,4 +1,5 @@
-//! The UI style shared by the WinRust programs: %ProgramData%\WinRust\style.txt holds its name (the topbar gear menu writes it).
+// RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
+//! The UI style shared by the RustShell programs: %ProgramData%\WinRust\style.txt holds its name (the topbar gear menu writes it).
 //! Programs re-read it at most once a second and repaint at once on the broadcast `set_style` sends (`msg()`).
 use std::{
     path::PathBuf,
@@ -103,7 +104,7 @@ pub fn style() -> Style {
     ALL[CUR.load(Relaxed) as usize % ALL.len()]
 }
 
-/// Switches this process, writes the choice and tells the other WinRust windows to repaint in it.
+/// Switches this process, writes the choice and tells the other RustShell windows to repaint in it.
 pub fn set_style(s: Style) {
     store(s);
     if let Some(f) = file() {
@@ -401,7 +402,7 @@ pub fn custom_colors() -> Option<[u32; 7]> {
     c.iter().any(|v| *v != u32::MAX).then_some(*c)
 }
 
-/// Sets colour `i` (COLORREF; None = back to the style's own) and tells the other WinRust windows to repaint.
+/// Sets colour `i` (COLORREF; None = back to the style's own) and tells the other RustShell windows to repaint.
 pub fn set_custom_color(i: usize, c: Option<u32>) {
     let mut cur = read_colors();
     cur[i] = c.unwrap_or(u32::MAX);
@@ -477,7 +478,7 @@ impl Theme {
     pub fn current(name: &str) -> Theme {
         Theme { name: name.into(), style: style(), colors: read_colors(), opacity: bar_opacity() }
     }
-    /// Switches every WinRust window to this look.
+    /// Switches every RustShell window to this look.
     pub fn apply(&self) {
         set_bar_opacity(self.opacity);
         save_colors(self.colors);

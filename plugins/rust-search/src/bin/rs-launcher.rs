@@ -1,3 +1,4 @@
+// RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
 // Alt+Space opens a search card; results come from the `rs --serve` services (one pipe per drive).
 // Type to search, Up/Down (or mouse) to pick, Enter to open, Ctrl+Enter to show in Explorer, Esc to close.
 // `rs-launcher --autostart` registers it to start at logon.
@@ -56,7 +57,7 @@ use windows_sys::Win32::{
 };
 
 type Rgb = (u8, u8, u8);
-// Colours of the WinRust style the topbar gear picks (normal, terminal, dock, tiling): the same palette as the bar.
+// Colours of the RustShell style the topbar gear picks (normal, terminal, dock, tiling): the same palette as the bar.
 use winrust_common::style::{pal, style, ui_face};
 fn cr(c: u32) -> Rgb {
     (c as u8, (c >> 8) as u8, (c >> 16) as u8)
@@ -437,7 +438,7 @@ unsafe fn mod_got(h: HWND, file: &str, checked: bool, text: Option<String>) {
         return note(&tf!("Мод {file} изменён после проверки модератором и не будет установлен.", "The mod {file} changed after the moderator checked it and will not be installed.", ja: "MOD {file} はモデレーターの確認後に変更されているため、インストールしません。", pt: "O mod {file} mudou depois da verificação do moderador e não será instalado.", zh: "模组 {file} 在审核后被修改过，不会安装。"), MB_ICONERROR);
     }
     let mark = if checked {
-        t!("✓ Проверено модератором WinRust", "✓ Checked by a WinRust moderator", ja: "✓ WinRust モデレーターが確認済み", pt: "✓ Verificado por um moderador da WinRust", zh: "✓ 已由 WinRust 审核员审核")
+        t!("✓ Проверено модератором RustShell", "✓ Checked by a RustShell moderator", ja: "✓ RustShell モデレーターが確認済み", pt: "✓ Verificado por um moderador da RustShell", zh: "✓ 已由 RustShell 审核员审核")
     } else {
         t!("⚠ Не проверено модератором: ставьте, только если доверяете автору", "⚠ Not checked by a moderator: install only if you trust the author", ja: "⚠ モデレーター未確認: 作者を信頼できる場合のみインストールしてください", pt: "⚠ Não verificado por um moderador: instale só se confiar no autor", zh: "⚠ 未经审核：仅在信任作者时安装")
     };
@@ -452,7 +453,7 @@ unsafe fn mod_got(h: HWND, file: &str, checked: bool, text: Option<String>) {
         } else {
             tf!("Просит разрешения:\n• {}", "Asks for:\n• {}", ja: "必要な権限:\n• {}", pt: "Pede permissão para:\n• {}", zh: "需要的权限：\n• {}", perms.join("\n• "))
         };
-        tf!("{}\nАвтор: {}\n{}\n\n{can}\n\nСкрипт-мод работает в песочнице WinRust: не запускает программы и не трогает ваши файлы.", "{}\nAuthor: {}\n{}\n\n{can}\n\nScript mods run in the WinRust sandbox: they cannot start programs or touch your files.", ja: "{}\n作者: {}\n{}\n\n{can}\n\nスクリプト MOD は WinRust のサンドボックスで動作し、プログラムの起動やファイルへのアクセスはできません。", pt: "{}\nAutor: {}\n{}\n\n{can}\n\nMods de script rodam na sandbox da WinRust: não iniciam programas nem mexem nos seus arquivos.", zh: "{}\n作者：{}\n{}\n\n{can}\n\n脚本模组在 WinRust 沙盒中运行：不能启动程序，也碰不到你的文件。", head("name"), head("author"), head("description"))
+        tf!("{}\nАвтор: {}\n{}\n\n{can}\n\nСкрипт-мод работает в песочнице RustShell: не запускает программы и не трогает ваши файлы.", "{}\nAuthor: {}\n{}\n\n{can}\n\nScript mods run in the RustShell sandbox: they cannot start programs or touch your files.", ja: "{}\n作者: {}\n{}\n\n{can}\n\nスクリプト MOD は RustShell のサンドボックスで動作し、プログラムの起動やファイルへのアクセスはできません。", pt: "{}\nAutor: {}\n{}\n\n{can}\n\nMods de script rodam na sandbox da RustShell: não iniciam programas nem mexem nos seus arquivos.", zh: "{}\n作者：{}\n{}\n\n{can}\n\n脚本模组在 RustShell 沙盒中运行：不能启动程序，也碰不到你的文件。", head("name"), head("author"), head("description"))
     } else {
         let what: Vec<String> = mods::parse(&text).iter().map(|m| match m {
             Mod::Hotkey { cmd, .. } => format!("{}  {cmd}", t!("клавиши:", "hotkey:", ja: "ホットキー:", pt: "atalho:", zh: "快捷键：")),
@@ -733,7 +734,7 @@ unsafe fn text_changed(h: HWND) {
     InvalidateRect(h, null(), 0);
 }
 
-/// Fonts and frame of the current WinRust style: at start, and again when the topbar broadcasts a style change.
+/// Fonts and frame of the current RustShell style: at start, and again when the topbar broadcasts a style change.
 unsafe fn apply_style(main: HWND) {
     let scale = st(|s| s.scale);
     let font = |px: i32, weight: i32, face: &str| {

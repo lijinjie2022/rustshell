@@ -1,3 +1,4 @@
+// RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
 // Own flyouts instead of the stock Windows ones: Start (search + all apps + power), Wi-Fi, volume, battery
 // (+ brightness), calendar. One popup window; what it shows depends on `Kind`.
 use super::*;
@@ -1444,7 +1445,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             if open_store() {
                 close();
             } else {
-                note(t!("Магазин модов работает вместе с поиском rust-search: установите его в WinRust", "The mod store comes with rust-search: install it from WinRust", ja: "MOD ストアは rust-search と一緒に動作します: WinRust でインストールしてください", pt: "A loja de mods vem com o rust-search: instale-o pela WinRust", zh: "模组商店需要 rust-search：请在 WinRust 中安装"));
+                note(t!("Магазин модов работает вместе с поиском rust-search: установите его в RustShell", "The mod store comes with rust-search: install it from RustShell", ja: "MOD ストアは rust-search と一緒に動作します: RustShell でインストールしてください", pt: "A loja de mods vem com o rust-search: instale-o pela RustShell", zh: "模组商店需要 rust-search：请在 RustShell 中安装"));
             }
         }
         Act::CalPrev | Act::CalNext => {

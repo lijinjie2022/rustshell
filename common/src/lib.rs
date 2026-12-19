@@ -1,4 +1,5 @@
-//! Code shared by the WinRust programs: the language switch (`t!`, `tf!`, `lang!`, `en!`), the NTFS MFT reader, Win+D.
+// RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
+//! Code shared by the RustShell programs: the language switch (`t!`, `tf!`, `lang!`, `en!`), the NTFS MFT reader, Win+D.
 //! Use it with `#[macro_use] extern crate winrust_common;` at the crate root.
 //!
 //! The language of %ProgramData%\WinRust\lang.txt ("en", "ru", "ja", "pt" or "zh", written by the language list in the
@@ -108,7 +109,7 @@ fn file() -> Option<PathBuf> {
 /// The current language at run time. In code that has unit tests use `lang!()` instead: it is always Russian under `cargo test`.
 pub fn lang() -> Lang {
     if now_ms().saturating_sub(LANG_AT.load(Relaxed)) > 1000 {
-        reload_lang(); // another WinRust program may have switched it
+        reload_lang(); // another RustShell program may have switched it
     }
     match LANG.load(Relaxed) {
         0 => Lang::En,
@@ -162,7 +163,7 @@ pub fn reload_lang() {
     LANG.store(u8::MAX, Relaxed);
 }
 
-/// Switches this process, writes the choice and tells every WinRust window to repaint in it.
+/// Switches this process, writes the choice and tells every RustShell window to repaint in it.
 /// False: the file could not be written (an unelevated installer, a user without rights on %ProgramData%), so the
 /// other programs keep their language; the caller can say so instead of promising a restart that changes nothing.
 pub fn set_lang(l: Lang) -> bool {

@@ -1,3 +1,4 @@
+// RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
 //! topbar: settings (split out of main.rs; shares its items through `super::*`).
 use super::*;
 
@@ -19,7 +20,7 @@ pub(crate) unsafe fn style_menu() {
         fly::MItem::new(t!("Окна и мониторы", "Windows and monitors", ja: "ウィンドウとモニター", pt: "Janelas e monitores", zh: "窗口与显示器")).hint("›"),
         fly::MItem::new(t!("Сбросить всё по умолчанию…", "Reset everything to defaults…", ja: "すべて初期設定に戻す…", pt: "Restaurar tudo ao padrão…", zh: "将所有设置恢复默认…")).danger().sep(),
     ];
-    gear_page("\u{E713}", t!("Настройки панели", "Bar settings", ja: "バーの設定", pt: "Configurações da barra", zh: "任务栏设置"), t!("Вид панели и программ WinRust", "Look of the bar and the WinRust programs", ja: "バーと WinRust プログラムの外観", pt: "Aparência da barra e dos programas da WinRust", zh: "任务栏与 WinRust 程序的外观"), items, |i| match i {
+    gear_page("\u{E713}", t!("Настройки панели", "Bar settings", ja: "バーの設定", pt: "Configurações da barra", zh: "任务栏设置"), t!("Вид панели и программ RustShell", "Look of the bar and the RustShell programs", ja: "バーと RustShell プログラムの外観", pt: "Aparência da barra e dos programas da RustShell", zh: "任务栏与 RustShell 程序的外观"), items, |i| match i {
         1 => theme_page(),
         2 => colors_page(),
         3 => templates_page(),
@@ -81,7 +82,7 @@ pub(crate) unsafe fn relook(moved: bool) {
     InvalidateRect(bar, null(), 0);
 }
 
-/// The language of every WinRust program (written to lang.txt; the others pick it up when they start).
+/// The language of every RustShell program (written to lang.txt; the others pick it up when they start).
 pub(crate) unsafe fn language_page() {
     use i18n::Lang::*;
     let mut items = vec![back()];
@@ -89,7 +90,7 @@ pub(crate) unsafe fn language_page() {
         let it = fly::MItem::new(l.name()).on(l == i18n::lang());
         items.push(if k == 0 { it.sep() } else { it });
     }
-    gear_page("\u{E774}", t!("Язык", "Language", ja: "言語", pt: "Idioma", zh: "语言"), t!("Язык всех программ WinRust", "The language of every WinRust program", ja: "すべての WinRust プログラムの言語", pt: "O idioma de todos os programas da WinRust", zh: "所有 WinRust 程序的语言"), items, move |i| {
+    gear_page("\u{E774}", t!("Язык", "Language", ja: "言語", pt: "Idioma", zh: "语言"), t!("Язык всех программ RustShell", "The language of every RustShell program", ja: "すべての RustShell プログラムの言語", pt: "O idioma de todos os programas da RustShell", zh: "所有 RustShell 程序的语言"), items, move |i| {
         let Some(&l) = i.checked_sub(1).and_then(|k| [En, Ru, Ja, Pt, Zh].get(k)) else { return style_menu() };
         i18n::set_lang(l);
         InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
@@ -230,7 +231,7 @@ pub(crate) unsafe fn apply_opacity(hwnd: HWND) {
     SetLayeredWindowAttributes(hwnd, 0, (255 * i18n::style::bar_opacity() as u32 / 100) as u8, LWA_ALPHA);
 }
 
-/// The user's own look: every colour of the bar and the WinRust windows, and the bar's transparency. Each colour opens
+/// The user's own look: every colour of the bar and the RustShell windows, and the bar's transparency. Each colour opens
 /// the Windows colour dialog; the last row goes back to the chosen theme's colours.
 pub(crate) unsafe fn colors_page() {
     use windows_sys::Win32::UI::Controls::Dialogs::{CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};

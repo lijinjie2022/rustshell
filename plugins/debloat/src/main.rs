@@ -1,3 +1,4 @@
+// RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
 // debloat                      show what would change (nothing is modified)
 // debloat --apply              apply (admin); the old value of every change is written to the undo file BEFORE the change
 // debloat --undo               put every value and service back exactly as it was
@@ -132,7 +133,7 @@ fn vbs_regs() -> Vec<(&'static str, &'static str, u32, &'static str)> {
 
 const DEF_PROCS: &[&str] = &["cargo.exe", "rustc.exe"];
 
-const HOSTS_BEGIN: &str = "# >>> WinRust DNS block >>>";
+const HOSTS_BEGIN: &str = "# >>> WinRust DNS block >>>"; // marker kept from upstream: blocks already written by older installs stay removable
 const HOSTS_END: &str = "# <<< WinRust DNS block <<<";
 
 /// Ad and tracker hosts. No Microsoft domains: Defender reports hosts entries for them as SettingsModifier:Win32/HostsFileHijack.

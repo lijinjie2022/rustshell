@@ -1,3 +1,4 @@
+// RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
 #![windows_subsystem = "windows"]
 // rust-settings [page]   A small Settings window that does not need Explorer or the Store Settings app.
 // Pages: Display (resolution, refresh rate, scale, orientation, HDR, night light, arrangement of several displays by dragging), Sound (output/input
@@ -101,8 +102,8 @@ enum Op {
     Hot,    // mobile hotspot on/off
     HotName, // asks for the hotspot's network name
     HotPass, // asks for the hotspot's password
-    UiLang, // the language of every WinRust program
-    Autohide, // the WinRust bar: hidden until the pointer reaches its edge
+    UiLang, // the language of every RustShell program
+    Autohide, // the RustShell bar: hidden until the pointer reaches its edge
     BarSize,  // small, normal, large
     IconSize, // the icons of the bar, as a percentage
     BarSide,  // which edge of the screen the bar sits on
@@ -345,7 +346,7 @@ fn choices(op: Op) -> Option<(Vec<String>, Option<usize>)> {
         Op::Plan => power::plans(),
         Op::Screen => power::timeouts(power::Timeout::Screen),
         Op::Sleep => power::timeouts(power::Timeout::Sleep),
-        // the three of the WinRust bar: the same choices its gear menu offers
+        // the three of the RustShell bar: the same choices its gear menu offers
         Op::BarSize => (
             [t!("Маленькая", "Small", ja: "小", pt: "Pequena", zh: "小"), t!("Обычная", "Normal", ja: "標準", pt: "Normal", zh: "标准"), t!("Большая", "Large", ja: "大", pt: "Grande", zh: "大")].iter().map(|s| s.to_string()).collect(),
             Some(winrust_common::style::bar_size().min(2) as usize),
@@ -405,11 +406,11 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
                     unsafe { refresh_page(hwnd) };
                     note(if written {
                         t!(
-                            "Язык изменён во всех программах WinRust.",
-                            "Language changed in every WinRust program.",
-                            ja: "すべての WinRust プログラムの言語を変更しました。",
-                            pt: "Idioma alterado em todos os programas da WinRust.",
-                            zh: "所有 WinRust 程序的语言都已切换。"
+                            "Язык изменён во всех программах RustShell.",
+                            "Language changed in every RustShell program.",
+                            ja: "すべての RustShell プログラムの言語を変更しました。",
+                            pt: "Idioma alterado em todos os programas da RustShell.",
+                            zh: "所有 RustShell 程序的语言都已切换。"
                         )
                     } else {
                         t!(
@@ -876,7 +877,7 @@ fn pages() -> Vec<Page> {
         Page {
             title: t!("Панель задач", "Taskbar", ja: "タスク バー", pt: "Barra de tarefas", zh: "任务栏").into(),
             rows: vec![
-                Row::Header(t!("Панель WinRust", "The WinRust bar", ja: "WinRust バー", pt: "A barra WinRust", zh: "WinRust 任务栏").into()),
+                Row::Header(t!("Панель RustShell", "The RustShell bar", ja: "RustShell バー", pt: "A barra RustShell", zh: "RustShell 任务栏").into()),
                 Row::Switch(
                     t!("Скрывать, пока не нужна", "Hide it until needed", ja: "必要なときまで隠す", pt: "Ocultar quando não for precisa", zh: "不用时自动隐藏").into(),
                     || Some(winrust_common::style::autohide()),
@@ -887,7 +888,7 @@ fn pages() -> Vec<Page> {
                 Row::Cycle(t!("Где панель", "Where the bar is", ja: "バーの位置", pt: "Onde fica a barra", zh: "任务栏位置").into(), bar_side_text, Op::BarSide),
                 Row::Header(t!("Ещё", "Also", ja: "その他", pt: "Também", zh: "另外").into()),
                 Row::Info(
-                    t!("Значок WinRust и меню", "The WinRust mark and its menu", ja: "WinRust マークとメニュー", pt: "A marca WinRust e o seu menu", zh: "WinRust 标志与菜单").into(),
+                    t!("Значок RustShell и меню", "The RustShell mark and its menu", ja: "RustShell マークとメニュー", pt: "A marca RustShell e o seu menu", zh: "RustShell 标志与菜单").into(),
                     t!("тема, шрифт, цвета, шаблоны", "theme, font, colours, templates", ja: "テーマ、フォント、色、テンプレート", pt: "tema, tipo de letra, cores, modelos", zh: "主题、字体、颜色、模板").into(),
                 ),
             ],
@@ -901,7 +902,7 @@ fn mix(a: u32, b: u32, t: f32) -> u32 {
     ch(0) | ch(8) << 8 | ch(16) << 16
 }
 
-/// The colours of the shared WinRust style (the topbar gear menu picks it), derived once per paint: quiet surfaces a few
+/// The colours of the shared RustShell style (the topbar gear menu picks it), derived once per paint: quiet surfaces a few
 /// percent lighter than the background, hairline separators, one accent.
 struct Theme {
     bg: u32,
@@ -2283,7 +2284,7 @@ fn main() {
         let (pg, lay) = (pages(), display::layout()); // read before the borrow: COM calls inside can run the window procedure
         APP.with_borrow_mut(|a| (a.pages, a.page, a.dpi, a.layout) = (pg, start, dpi, lay));
         refresh_fonts();
-        let (inst, class) = (GetModuleHandleW(null()), wide("WinRustSettings"));
+        let (inst, class) = (GetModuleHandleW(null()), wide("RustShellSettings"));
         let wc = WNDCLASSW { style: 0, lpfnWndProc: Some(proc), cbClsExtra: 0, cbWndExtra: 0, hInstance: inst, hIcon: LoadIconW(inst, 1 as _), hCursor: LoadCursorW(null_mut(), IDC_ARROW), hbrBackground: null_mut(), lpszMenuName: null(), lpszClassName: class.as_ptr() };
         RegisterClassW(&wc);
         let hwnd = CreateWindowExW(0, class.as_ptr(), wide(t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置")).as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 940 * dpi / 96, 620 * dpi / 96, null_mut(), null_mut(), inst, null());

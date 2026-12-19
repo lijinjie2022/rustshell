@@ -1,4 +1,5 @@
-//! Signs WinRust release manifests for the auto-updater (src/update).
+// RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
+//! Signs RustShell release manifests for the auto-updater (src/update).
 //!   winrust-sign keygen <public key out>   new key pair; the private key goes to %USERPROFILE%\.winrust\update-signing.key
 //!   winrust-sign sign <file> <signature out>
 //! The private key never goes into the repository. Lose it and installed copies can no longer be updated automatically

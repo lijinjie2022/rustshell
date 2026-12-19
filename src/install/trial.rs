@@ -1,10 +1,11 @@
+// RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
 //! Trial: the bar runs for a while from a temporary folder and is then closed and the taskbar put back. Nothing is
 //! installed: no tasks, no Run keys, no services, no files left in Program Files.
 use crate::*;
 
 
 fn title() -> &'static str {
-    t!("WinRust: пробный режим", "WinRust trial", ja: "WinRust: 試用", pt: "WinRust: teste", zh: "WinRust 试用")
+    t!("RustShell: пробный режим", "RustShell trial", ja: "RustShell: 試用", pt: "RustShell: teste", zh: "RustShell 试用")
 }
 
 pub(crate) fn trial(minutes: u64) -> Result<String, String> {
@@ -29,11 +30,11 @@ pub(crate) fn trial(minutes: u64) -> Result<String, String> {
             }
         });
         let text = tf!(
-            "WinRust запущен на пробу на {minutes} мин: панель, «Пуск», быстрые настройки.\n\nНажмите ОК, чтобы закончить раньше. Потом панель закроется, а панель задач Windows вернётся.",
-            "WinRust is running as a trial for {minutes} min: the bar, Start, quick settings.\n\nPress OK to end it sooner. Then the bar closes and the Windows taskbar comes back.",
-            ja: "WinRust を {minutes} 分間試用中です: バー、スタート、クイック設定。\n\n早く終えるには OK を押してください。その後バーが閉じ、Windows のタスクバーが戻ります。",
-            pt: "A WinRust está em teste por {minutes} min: a barra, o Iniciar, as configurações rápidas.\n\nPressione OK para terminar antes. Depois a barra fecha e a barra de tarefas do Windows volta.",
-            zh: "WinRust 正在试用 {minutes} 分钟：任务栏、开始菜单、快速设置。\n\n按“确定”可提前结束。之后 WinRust 任务栏会关闭，Windows 任务栏会恢复。"
+            "RustShell запущен на пробу на {minutes} мин: панель, «Пуск», быстрые настройки.\n\nНажмите ОК, чтобы закончить раньше. Потом панель закроется, а панель задач Windows вернётся.",
+            "RustShell is running as a trial for {minutes} min: the bar, Start, quick settings.\n\nPress OK to end it sooner. Then the bar closes and the Windows taskbar comes back.",
+            ja: "RustShell を {minutes} 分間試用中です: バー、スタート、クイック設定。\n\n早く終えるには OK を押してください。その後バーが閉じ、Windows のタスクバーが戻ります。",
+            pt: "A RustShell está em teste por {minutes} min: a barra, o Iniciar, as configurações rápidas.\n\nPressione OK para terminar antes. Depois a barra fecha e a barra de tarefas do Windows volta.",
+            zh: "RustShell 正在试用 {minutes} 分钟：任务栏、开始菜单、快速设置。\n\n按“确定”可提前结束。之后 RustShell 任务栏会关闭，Windows 任务栏会恢复。"
         );
         unsafe { MessageBoxW(null_mut(), wide(&text).as_ptr(), wide(title()).as_ptr(), MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND) };
         let _ = run("taskkill", &["/f", "/im", "topbar.exe"]);

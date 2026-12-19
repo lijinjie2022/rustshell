@@ -1,3 +1,4 @@
+// RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
 //! Automatic updates without a UAC prompt: a scheduled task runs `WinRust.exe autoupdate` as SYSTEM at boot and once a day.
 //! It reads the latest release's signed manifest (manifest.rs), downloads only the exes whose hash differs from the
 //! installed copy, checks each against the manifest and swaps it in. Nothing new is installed and no setting is changed:
@@ -15,7 +16,7 @@ use swap::swap_all;
 const KEY: &str = include_str!("../../update-key.pub");
 pub(crate) const BASE: &str = "https://github.com/lijinjie2022/rustshell/releases";
 const TASK: &str = "WinRust-update";
-/// The "Installed apps" entry: WinRust can be removed from Windows Settings even when the downloaded exe is gone (#178).
+/// The "Installed apps" entry: RustShell can be removed from Windows Settings even when the downloaded exe is gone (#178).
 const ARP: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\WinRust";
 
 fn home() -> PathBuf {

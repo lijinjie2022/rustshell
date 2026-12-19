@@ -1,3 +1,4 @@
+// RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
 //! A copy or a move into a folder that already holds a name: Explorer asks instead of deciding on its own — replace it, or
 //! keep both (the new one arrives as "name (2)"). The same box here: Windows' task dialog, one line per choice, shown once
 //! per operation and carried out for every clashing item of it.
@@ -160,7 +161,8 @@ pub fn settle(parent: HWND, from: Vec<PathBuf>, to: &Path) -> Option<Vec<PathBuf
                         ja: "「{}」を削除できませんでした。使用中の可能性があります。この項目は両方とも残します。",
                         pt: "\"{}\" não pôde ser apagado, talvez esteja em uso; este será mantido como os dois.",
                         zh: "“{}”删不掉，可能正被其他程序使用；这一项改为保留两者。", name));
-                    unsafe { MessageBoxW(parent, text.as_ptr(), w("WinRust").as_ptr(), MB_ICONWARNING) };                }
+                    unsafe { MessageBoxW(parent, text.as_ptr(), w("RustShell").as_ptr(), MB_ICONWARNING) };
+                }
             }
             Some(from)
         }

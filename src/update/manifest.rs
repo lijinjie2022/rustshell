@@ -1,3 +1,4 @@
+// RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
 //! The signed update manifest. A release carries `manifest.txt` and `manifest.sig` (hex ed25519 signature of the exact bytes
 //! of manifest.txt, made with the owner's private key by `winrust-sign`). The installer holds only the public key, so a
 //! swapped release asset fails the signature and nothing is installed. Also a test target (no crate:: imports here).
@@ -50,7 +51,7 @@ fn safe_name(n: &str) -> bool {
 fn parse(text: &str) -> Result<Manifest, String> {
     let mut lines = text.lines().map(str::trim_end).filter(|l| !l.is_empty());
     if lines.next() != Some("winrust-manifest 1") {
-        return Err("not a WinRust manifest".into());
+        return Err("not a RustShell manifest".into());
     }
     let version = lines.next().and_then(|l| l.strip_prefix("version ")).filter(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || ".-".contains(c))).ok_or("manifest has no version")?;
     let mut files = vec![];

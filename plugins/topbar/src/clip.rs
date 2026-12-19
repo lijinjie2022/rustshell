@@ -1,3 +1,4 @@
+// RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
 //! Win+Shift+S: the region clipper. The desktop is copied once, shown dimmed on a full-screen window, and the rectangle the
 //! user drags stays bright. On release that region goes to the clipboard and to Pictures\Screenshots (like PrtSc does);
 //! Esc or the right button cancels. It has its own thread and message loop, so a busy bar cannot stall it.
@@ -77,7 +78,7 @@ unsafe fn run() {
     ReleaseDC(null_mut(), scr);
     ST.set(Some(St { orig, dim, w, h, from: None, to: (0, 0) }));
 
-    let (cls, hi) = (super::wide("WinRustClip"), GetModuleHandleW(null()));
+    let (cls, hi) = (super::wide("RustShellClip"), GetModuleHandleW(null()));
     let mut wc: WNDCLASSW = std::mem::zeroed();
     wc.lpfnWndProc = Some(proc);
     wc.hInstance = hi;
