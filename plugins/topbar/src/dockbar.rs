@@ -474,6 +474,20 @@ fn bin_icon(full: bool) -> HICON {
     ic as HICON
 }
 
+thread_local! {
+    static BIN_SIZED: RefCell<std::collections::HashMap<(bool, i32), HICON>> = RefCell::new(std::collections::HashMap::new()); // the trash at the dock's own size
+}
+
+/// The trash icon drawn at exactly `px`: the shell hands out a 32 px stock icon, and stretching that at the hover size is
+/// what softened it.
+fn bin_icon_at(full: bool, px: i32) -> HICON {
+    let src = bin_icon(full);
+    if src.is_null() {
+        return src;
+    }
+    BIN_SIZED.with_borrow_mut(|m| *m.entry((full, px)).or_insert_with(|| unsafe { scale_icon(src, px) }))
+}
+
 fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
     RECT { left, top, right, bottom }
 }
@@ -793,12 +807,25 @@ unsafe fn paint(hwnd: HWND) {
             let on = hot == i;
             chip(r, on);
             let act = b.wins.contains(&fg);
-            let ic = match b.pin {
-                Some(p) => PINS.with_borrow(|pins| pins.get(p).map_or(null_mut(), |p| p.icon)),
-                None => b.icon,
-            };
-            let ic = if ic.is_null() { b.wins.first().map_or(ic, |&w| icon_of(w)) } else { ic };
+            // The dock's icons are bigger than the bar's (and 14 % bigger again while hovered): load them at exactly the
+            // size they are drawn, or GDI stretches a smaller handle and the edges go soft.
             let isz = (icon_px() as f32 * if on { 1.14 } else { 1.0 }) as i32;
+            let ic = match b.pin {
+                Some(p) => {
+                    let i = PINS.with_borrow(|pins| pins.get(p).map_or(null_mut(), |p| pin_icon_at(&p.lnk, &p.target, isz)));
+                    if i.is_null() { PINS.with_borrow(|pins| pins.get(p).map_or(null_mut(), |p| p.icon)) } else { i }
+                }
+                None => {
+                    let exe = b.wins.first().map_or(String::new(), |&w| exe_of(w));
+                    let i = icon_at_path(&exe, isz);
+                    if !i.is_null() {
+                        i
+                    } else {
+                        let own = b.wins.first().map_or(b.icon, |&w| icon_of(w));
+                        if own.is_null() { b.icon } else { own }
+                    }
+                }
+            };
             if !ic.is_null() {
                 DrawIconEx(dc, (r.left + r.right) / 2 - isz / 2, (r.top + r.bottom) / 2 - isz / 2, ic, isz, isz, 0, null_mut(), DI_NORMAL);
             }
@@ -827,8 +854,8 @@ unsafe fn paint(hwnd: HWND) {
     let on = hot == TRASH;
     chip(tr, on);
     let full = bin_full();
-    let ic = bin_icon(full);
     let isz = (icon_px() as f32 * if on { 1.14 } else { 1.0 }) as i32;
+    let ic = bin_icon_at(full, isz);
     if !ic.is_null() {
         DrawIconEx(dc, (tr.left + tr.right) / 2 - isz / 2, (tr.top + tr.bottom) / 2 - isz / 2, ic, isz, isz, 0, null_mut(), DI_NORMAL);
     }
@@ -839,14 +866,17 @@ unsafe fn paint(hwnd: HWND) {
         GetCursorPos(&mut p);
         let mut wr: RECT = zeroed();
         GetWindowRect(hwnd, &mut wr);
+        let s = (icon_px() as f32 * 1.12) as i32;
         let ic = BTNS.with_borrow(|b| {
             b.get(drag.0 as usize).map(|b| match b.pin {
-                Some(i) => PINS.with_borrow(|pins| pins.get(i).map_or(b.icon, |p| p.icon)),
+                Some(i) => PINS.with_borrow(|pins| pins.get(i).map_or(b.icon, |p| {
+                    let at = pin_icon_at(&p.lnk, &p.target, s);
+                    if at.is_null() { p.icon } else { at }
+                })),
                 None => b.icon,
             })
         });
         if let Some(ic) = ic.filter(|ic| !ic.is_null()) {
-            let s = (icon_px() as f32 * 1.12) as i32;
             DrawIconEx(dc, p.x - wr.left - s / 2, top + cell / 2 - s / 2, ic, s, s, 0, null_mut(), DI_NORMAL);
         }
     }

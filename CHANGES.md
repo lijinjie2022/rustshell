@@ -67,3 +67,13 @@ modifier state so `M` can mean two different things, and `rs-shell` registers th
 
 Also fixed there: the `"topbar\0"` class name held a literal NUL byte instead of the `\0` escape, which made the file
 read as binary to tooling (it compiled either way).
+
+## 2026-12-19 — dock icons drawn at their own size
+
+The dock loads its own icons instead of borrowing the bar's: 26 px (30 px while hovered) came from a 24 px handle that
+`DrawIconEx` stretched, which is where the softness came from.
+
+| File | Change |
+|---|---|
+| `plugins/topbar/src/main.rs` | `item_icon` asks the shell for a picture up to 256 px (`SIIGBF_BIGGERSIZEOK`) and shrinks it here; new `scale_icon` does that with GDI+ high-quality bicubic; `icon_at_path` / `pin_icon_at` cache one icon per path and pixel size, dropped when the pins reload. |
+| `plugins/topbar/src/dockbar.rs` | App cells, the drag ghost and the trash draw icons requested at the exact size they paint; the trash's 32 px stock icon is resampled the same way and cached. |

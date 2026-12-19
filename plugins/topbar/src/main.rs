@@ -1154,21 +1154,100 @@ fn icon_px() -> i32 {
 
 /// Icon of a file, shortcut (its target's icon, no arrow) or shell item ("shell:AppsFolder\<app id>") rendered by the
 /// shell at exactly `px` pixels, the way Explorer gets its icons. Null if the shell has none.
+///
+/// The shell is asked for a picture several times larger (`SIIGBF_BIGGERSIZEOK`: the original 256 px frame when the exe
+/// has one) and the shrink to `px` is done here with GDI+ bicubic. Letting the shell hand back a bitmap already sized to
+/// `px` is what made small icons soft: its own downscale is nearest-ish and throws the fine detail away.
 unsafe fn item_icon(path: &str, px: i32) -> HICON {
     use windows::Win32::{
         Foundation::SIZE,
-        UI::Shell::{IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY},
+        UI::Shell::{IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY},
     };
     let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide(path).as_ptr()), None) else { return null_mut() };
     let Ok(f) = item.cast::<IShellItemImageFactory>() else { return null_mut() };
-    let Ok(bmp) = f.GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY) else { return null_mut() };
+    let want = (px * 4).clamp(64, 256); // enough source pixels that the bicubic shrink has something to work with
+    let Ok(bmp) = f.GetImage(SIZE { cx: want, cy: want }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK) else { return null_mut() };
     let color = bmp.0 as HBITMAP;
     let mask = CreateBitmap(px, px, 1, 1, null()); // ignored: the 32-bit colour bitmap carries the alpha
     let mut ii = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
     let ic = CreateIconIndirect(&mut ii);
     DeleteObject(mask);
     DeleteObject(color);
-    ic
+    if ic.is_null() || want == px {
+        return ic;
+    }
+    let small = scale_icon(ic, px);
+    DestroyIcon(ic);
+    small
+}
+
+/// `src` resampled to exactly px x px: GDI+ bicubic, 32-bit alpha kept. `DrawIconEx` stretches whatever size an icon
+/// happens to carry, and a 24 px icon drawn at 30 px is where the dock's blur came from.
+pub(crate) unsafe fn scale_icon(src: HICON, px: i32) -> HICON {
+    use windows_sys::Win32::Graphics::GdiPlus::{
+        CompositingQualityHighQuality, GdipCreateBitmapFromHICON, GdipCreateBitmapFromScan0, GdipCreateHICONFromBitmap, GdipDeleteGraphics, GdipDisposeImage,
+        GdipDrawImageRectI, GdipGetImageGraphicsContext, GdipSetCompositingQuality, GdipSetInterpolationMode, GdipSetPixelOffsetMode,
+        GdipSetSmoothingMode, GpBitmap, GpGraphics, GpImage, InterpolationModeHighQualityBicubic, PixelOffsetModeHighQuality, SmoothingModeAntiAlias,
+    };
+    const PIXEL_FORMAT_32BPP_ARGB: i32 = 0x0026_200A; // GDI+'s own PixelFormat32bppARGB, which windows-sys does not name
+    if src.is_null() || px < 1 {
+        return null_mut();
+    }
+    let mut from: *mut GpBitmap = null_mut();
+    if GdipCreateBitmapFromHICON(src, &mut from) != 0 || from.is_null() {
+        return null_mut();
+    }
+    let mut to: *mut GpBitmap = null_mut();
+    let mut out: HICON = null_mut();
+    if GdipCreateBitmapFromScan0(px, px, 0, PIXEL_FORMAT_32BPP_ARGB, null(), &mut to) == 0 && !to.is_null() {
+        let mut g: *mut GpGraphics = null_mut();
+        if GdipGetImageGraphicsContext(to as *mut GpImage, &mut g) == 0 && !g.is_null() {
+            GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
+            GdipSetPixelOffsetMode(g, PixelOffsetModeHighQuality);
+            GdipSetCompositingQuality(g, CompositingQualityHighQuality);
+            GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+            if GdipDrawImageRectI(g, from as *mut GpImage, 0, 0, px, px) == 0 {
+                GdipCreateHICONFromBitmap(to, &mut out);
+            }
+            GdipDeleteGraphics(g);
+        }
+        GdipDisposeImage(to as *mut GpImage);
+    }
+    GdipDisposeImage(from as *mut GpImage);
+    out
+}
+
+thread_local! {
+    static SIZED_ICONS: RefCell<HashMap<(String, i32), HICON>> = RefCell::new(HashMap::new()); // app icons per path and pixel size
+}
+
+/// App icon at an arbitrary pixel size, cached by path and size: the dock draws its icons larger than the bar's, and this
+/// is what keeps them from being stretched copies of the bar's smaller ones.
+pub(crate) unsafe fn icon_at_path(path: &str, px: i32) -> HICON {
+    if path.is_empty() {
+        return null_mut();
+    }
+    SIZED_ICONS.with_borrow_mut(|m| *m.entry((path.to_string(), px)).or_insert_with(|| item_icon(path, px)))
+}
+
+/// Pinned app's icon at the dock's size, taken from the shortcut (its target's own icon, no shortcut arrow).
+pub(crate) unsafe fn pin_icon_at(lnk: &[u16], target: &str, px: i32) -> HICON {
+    let ic = icon_at_path(&resolve_cmd(&wstr_of(lnk)), px);
+    if !ic.is_null() || target.is_empty() {
+        return ic;
+    }
+    icon_at_path(target, px)
+}
+
+fn forget_sized_icons() {
+    SIZED_ICONS.with_borrow_mut(|m| {
+        for ic in m.values() {
+            if !ic.is_null() {
+                unsafe { DestroyIcon(*ic) };
+            }
+        }
+        m.clear();
+    });
 }
 
 thread_local! {
@@ -1177,6 +1256,7 @@ thread_local! {
 
 /// Recreate cached app icons after the size changes so they remain crisp.
 unsafe fn reload_icons() {
+    forget_sized_icons();
     // The buttons and the per-window cache still hold the old handles: dropped here before the icons they point at are
     // destroyed, or a stale handle paints nothing at all (a bar of blank buttons after a size change).
     META.with_borrow_mut(|m| m.clear());
