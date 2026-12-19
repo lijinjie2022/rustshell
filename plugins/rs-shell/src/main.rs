@@ -12,7 +12,7 @@
 // Run/Startup entries are started through `cmd /c start` (no RunOnce, no startup-delay rules, no disabled-list in
 // StartupApproved), topbar's "open" still shells out to explorer.exe for /select; upgrade when those matter.
 use std::{os::windows::process::CommandExt, path::PathBuf, process::Command, ptr, thread, time::{Duration, Instant}};
-use windows_sys::{core::BOOL, Win32::{Foundation::{HWND, LPARAM, RECT}, UI::{Input::KeyboardAndMouse::{MOD_NOREPEAT, MOD_WIN, RegisterHotKey}, WindowsAndMessaging::*}}};
+use windows_sys::{core::BOOL, Win32::{Foundation::{HWND, LPARAM, RECT}, UI::{Input::KeyboardAndMouse::{MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, VK_HOME}, WindowsAndMessaging::*}}};
 use winrust_common::reg;
 
 const WINLOGON: &str = r"HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
@@ -217,16 +217,23 @@ fn run_shell() {
     hotkey_loop();
 }
 
-/// Win+D (show desktop) and Win+E (file manager) for sessions where Explorer is not the shell. Never returns.
+/// Win+D (show desktop), Win+M / Win+Shift+M (minimize all / restore), Win+Home (minimize the others) and Win+E (file
+/// manager) for sessions where Explorer is not the shell. Never returns.
 fn hotkey_loop() {
     unsafe {
         RegisterHotKey(ptr::null_mut(), 1, MOD_WIN | MOD_NOREPEAT, 'D' as u32);
         RegisterHotKey(ptr::null_mut(), 2, MOD_WIN | MOD_NOREPEAT, 'E' as u32);
+        RegisterHotKey(ptr::null_mut(), 3, MOD_WIN | MOD_NOREPEAT, 'M' as u32);
+        RegisterHotKey(ptr::null_mut(), 4, MOD_WIN | MOD_SHIFT | MOD_NOREPEAT, 'M' as u32);
+        RegisterHotKey(ptr::null_mut(), 5, MOD_WIN | MOD_NOREPEAT, VK_HOME as u32);
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, ptr::null_mut(), 0, 0) > 0 {
             match (m.message == WM_HOTKEY).then_some(m.wParam) {
                 Some(1) => winrust_common::desktop::toggle(),
                 Some(2) => { let fm = dir().join("rust-explorer.exe"); let _ = quiet(if fm.exists() { fm } else { "explorer.exe".into() }).spawn(); }
+                Some(3) => winrust_common::desktop::minimize_all(),
+                Some(4) => winrust_common::desktop::restore_all(),
+                Some(5) => winrust_common::desktop::minimize_others(),
                 _ => {}
             }
         }

@@ -49,3 +49,21 @@ Known cosmetic leftovers, on purpose: an existing `WinRust Settings` / `WinRust 
 | `docs/screenshots/{explorer,run,task-manager,taskbar}.webp` | Upstream screenshots: they still show the WinRust name and the old Russian locale, and no file references them after the README rewrite. Removed rather than shipped stale. |
 
 No wallpaper is bundled anywhere: `common/src/wallpaper.rs` only reads the user's own `HKCU\Control Panel\Desktop\WallPaper` (falling back to Explorer's `TranscodedWallpaper`) and paints a BMP copy, so the desktop picture is whatever the user has set.
+
+## 2026-12-19 — show-desktop keys match Windows
+
+| Key | Before | Now |
+|---|---|---|
+| `Win+D` | toggled show desktop | unchanged |
+| `Win+M` | nothing (the key went to Explorer, which does not answer once the topbar replaced its taskbar) | minimizes every visible window and remembers the set |
+| `Win+Shift+M` | nothing | restores exactly the windows `Win+M` / `Win+D` hid |
+| `Win+Home` | nothing | minimizes every window except the one in front |
+
+`common/src/desktop.rs` gained `minimize_all`, `restore_all` and `minimize_others` next to `toggle`; all three share one
+window collector, so tool windows (topbar, the desktop, tray hosts), owned dialogs, cloaked UWP windows and already
+minimized windows are never touched — the same set Explorer would minimize. `ReShell/src/hotkeys.rs` tracks Shift in its
+modifier state so `M` can mean two different things, and `rs-shell` registers the same three chords through
+`RegisterHotKey` for sessions where the low-level hook is not running.
+
+Also fixed there: the `"topbar\0"` class name held a literal NUL byte instead of the `\0` escape, which made the file
+read as binary to tooling (it compiled either way).
