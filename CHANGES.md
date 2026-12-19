@@ -1,0 +1,31 @@
+# Changes relative to WinRust
+
+Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2026 Lemxy).
+This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
+upstream reviewable.
+
+## 2026-12-19 — fork setup
+
+| File | Change |
+|---|---|
+| `src/update/mod.rs` | `BASE` now points at `https://github.com/lijinjie2022/rustshell/releases` instead of the upstream releases. |
+| `update-key.pub` | Replaced with this fork's own ed25519 public key. The private half lives outside the repository in `%USERPROFILE%\.winrust\update-signing.key`. Upstream releases can no longer be applied to this build; conversely, only builds installed from this fork accept these releases. |
+| `scripts/publish.ps1` | The origin guard accepts `lijinjie2022/rustshell` instead of `Lemxy/WinRust`. |
+| `scripts/release.ps1` | `gh release create --repo` targets `lijinjie2022/rustshell`. |
+| `README*.md`, `NOTICE.md`, `CHANGES.md`, `assets/logo.svg` | Rebranded to RustShell; upstream README translations removed because they describe features and install flows of the upstream build. |
+
+## Shell changes carried in this fork
+
+These were made before version control existed in this working copy; they are the reason
+the fork exists at all.
+
+| Area | Files | Behaviour |
+|---|---|---|
+| Generic app-menu adoption into the topbar | `plugins/topbar/src/appmenu.rs` | Three strategies — `GetMenu` for Win32 apps, MSAA `ROLE_SYSTEM_MENUITEM` / `accDoDefaultAction` for windows with a separate menu-row child window (WinForms), and the accessibility tree (`ROLE_SYSTEM_MENUBAR`) for self-drawn bars. No application name or class name is special-cased. |
+| Front-window resolution / orphan adoption | `plugins/topbar/src/appmenu.rs`, `main.rs`, `dockbar.rs` | `front()` finds the topmost normal window on the current monitor when the foreground window is elsewhere; `adopt_orphans()` re-adopts a maximised window whose frame crosses `rcMonitor.top`, runs within 1.8 s, and fixes "maximised Notepad loses its menu row" and "dock never auto-hides". |
+| Dock grouping and metrics | `plugins/topbar/src/dockbar.rs` | Row split into pinned \| running \| trash with hairline dividers; 26 px icons, 50 px pill; grouped hover magnification. |
+| Custom colours no longer override macOS themes | `plugins/topbar/src/main.rs`, `common/src/style.rs` | The macOS vertical gradient is only repainted from the palette when `custom_colors().is_some()`; `%ProgramData%\WinRust\colors.txt` is opt-in. |
+| Three-row explorer chrome | `plugins/rust-explorer/src/ui.rs`, `main.rs` | `CHROME_H` 88 → 128; tabs / navigation / actions bands; search field; `New`, `Sort`, `View` drop-down menus wired to new hit keys (8/9/15) and `WM_UI` actions 15/16/18. |
+| Drive cards | `plugins/rust-explorer/src/thispc.rs` | Tile 76 → 96, icon 48 → 52, 16 px usage bar (rounded, red above 90 %), brighter caption text. |
+| Native Taskbar settings page | `plugins/rust-settings/src/main.rs` | `Op::{Autohide, BarSize, IconSize, BarSide}`, `PAGE_KEYS`/`ICONS` extended to 10 entries, new page writing `autohide.txt` / `bar-size.txt` / `icon-size.txt` / `side.txt` and broadcasting `WinRustStyleChanged`. |
+| Control Panel items open native pages | `plugins/rust-explorer/src/main.rs` | `0DF44EAA-FF21-4412-828E-260A8728E7F1` spawns `rust-settings.exe taskbar`; `6DFD7C5C-2451-11D3-A299-00C04F8EF6AF` explains where folder/view options now live instead of warning about a UWP page. |

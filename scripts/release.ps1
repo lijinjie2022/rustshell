@@ -36,8 +36,8 @@ if ($Notes) {
     # through a file: Windows PowerShell mangles double quotes inside a multi-line argument to a native exe
     $nf = Join-Path $env:TEMP "winrust-notes-$Version.md"
     [IO.File]::WriteAllText($nf, $Notes, (New-Object Text.UTF8Encoding $false))
-    gh release create $Version @assets --repo lijinjie2022/winrust-mac --title "WinRust $Version" --notes-file $nf
+    gh release create $Version @assets --repo lijinjie2022/rustshell --title "WinRust $Version" --notes-file $nf
     Remove-Item $nf
 }
-else { gh release create $Version @assets --repo lijinjie2022/winrust-mac --title "WinRust $Version" --generate-notes }
+else { gh release create $Version @assets --repo lijinjie2022/rustshell --title "WinRust $Version" --generate-notes }
 if ($LASTEXITCODE) { throw "gh release create failed (the tag $Version is already pushed: rerun only this step)" }
