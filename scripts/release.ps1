@@ -44,12 +44,25 @@ $assets = @(Get-ChildItem $dir -File | ForEach-Object FullName)
 & "$PSScriptRoot\publish.ps1" -Message "Release $Version"
 git tag $Version
 git push origin $Version
+# the release is opened empty and every asset is uploaded on its own with retries: one dropped connection used to leave a
+# draft with half the files and a "name already exists" error on the retry
+$repo = 'lijinjie2022/rustshell'
 if ($Notes) {
     # through a file: Windows PowerShell mangles double quotes inside a multi-line argument to a native exe
     $nf = Join-Path $env:TEMP "rustshell-notes-$Version.md"
     [IO.File]::WriteAllText($nf, $Notes, (New-Object Text.UTF8Encoding $false))
-    gh release create $Version @assets --repo lijinjie2022/rustshell --title "RustShell $Version" --notes-file $nf
+    gh release create $Version --repo $repo --title "RustShell $Version" --notes-file $nf --draft
     Remove-Item $nf
 }
-else { gh release create $Version @assets --repo lijinjie2022/rustshell --title "RustShell $Version" --generate-notes }
+else { gh release create $Version --repo $repo --title "RustShell $Version" --generate-notes --draft }
 if ($LASTEXITCODE) { throw "gh release create failed (the tag $Version is already pushed: rerun only this step)" }
+foreach ($a in $assets) {
+    for ($try = 1; $try -le 4; $try++) {
+        gh release upload $Version $a --repo $repo --clobber
+        if (-not $LASTEXITCODE) { break }
+        if ($try -eq 4) { throw "gh release upload failed for $a (the draft $Version is online: upload it by hand, then gh release edit $Version --draft=false)" }
+        Start-Sleep -Seconds 3
+    }
+}
+gh release edit $Version --repo $repo --draft=false
+if ($LASTEXITCODE) { throw "gh release edit failed: the draft $Version has its assets, publish it by hand" }
