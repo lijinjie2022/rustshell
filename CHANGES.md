@@ -40,3 +40,12 @@ the fork exists at all.
 | Release packaging | `scripts/release.ps1` | `LICENSE-MIT`, `LICENSE-APACHE` and `NOTICE.md` are attached to every release (§4(a)), and the release title is `RustShell <version>`. |
 
 Known cosmetic leftovers, on purpose: an existing `WinRust Settings` / `WinRust Disk` Start-menu shortcut and the `WinRust Photo Viewer` entry under *Registered applications* are not removed by the rename — delete them by hand once, or reinstall the plugin from this build.
+
+## 2026-12-19 — third-party assets removed
+
+| File | Why |
+|---|---|
+| `assets/th.jpg` | A film still with no project relation: referenced by no file in the tree, carried in from the initial fork import. Removed for copyright reasons. |
+| `docs/screenshots/{explorer,run,task-manager,taskbar}.webp` | Upstream screenshots: they still show the WinRust name and the old Russian locale, and no file references them after the README rewrite. Removed rather than shipped stale. |
+
+No wallpaper is bundled anywhere: `common/src/wallpaper.rs` only reads the user's own `HKCU\Control Panel\Desktop\WallPaper` (falling back to Explorer's `TranscodedWallpaper`) and paints a BMP copy, so the desktop picture is whatever the user has set.
