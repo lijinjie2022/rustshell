@@ -77,4 +77,15 @@ desktop's icons.
 | File | Change |
 |---|---|
 | `plugins/topbar/src/dockbar.rs` | Icons are 32 px, the size `apply_icon_size` gives the desktop, so a cell shows the same frame the desktop shows. The pill grows with them: cell 44 px, pill 56 px at 100 % DPI. |
-| `plugins/topbar/src/main.rs` | `item_icon` asks the shell for exactly the size that will be painted, without `SIIGBF_BIGGERSIZEOK`, so Windows hands back its own frame for that size instead of a resampled one. `icon_at_path` / `pin_icon_at` load at the resting size and grow that frame with GDI+ bicubic only for the hovered cell; both cache per path and size. `scale_icon` remains for the hovered trash. |
+| `plugins/topbar/src/main.rs` | `item_icon` asks the shell for exactly the size that will be painted, without `SIIGBF_BIGGERSIZEOK`, so Windows hands back its own frame for that size instead of a resampled one. `icon_at_path` / `pin_icon_at` load at the resting size and cache per path and size. |
+
+## 2026-12-19 — dock hover magnification
+
+Hovering a dock icon now lifts a larger copy of it out of the pill while the pill keeps its height. The copy lives in its
+own layered window (`topbar_dock_mag`), because a window cannot paint outside its own rectangle; it grows over five steps
+from the resting icon's baseline, so it rises 20 px above the pill.
+
+| File | Change |
+|---|---|
+| `plugins/topbar/src/dockbar.rs` | Hover no longer enlarges the icon inside its cell (a 36 px icon in a 32 px slot). `update_mag` / `stop_mag` drive the overlay: twice the resting size, thrown upward past the pill, and hidden on leave, drag, peek and auto-hide. |
+| `plugins/topbar/src/main.rs` | `layered_icon` draws the icon with `DrawIconEx` into a cleared 32-bit DIB section and hands that to `UpdateLayeredWindow` — GDI writes the icon premultiplied, so the pixels around it stay transparent (drawn through GDI+ instead, the icon's surroundings came out as an opaque block). `big_icon` / `pin_big_icon` keep the largest frame each app ships, 256 px where it has one, for the magnified copy. `scale_icon` and the hover growth it served are gone. |

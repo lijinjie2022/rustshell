@@ -476,23 +476,6 @@ fn bin_icon(full: bool) -> HICON {
     ic as HICON
 }
 
-thread_local! {
-    static BIN_SIZED: RefCell<std::collections::HashMap<(bool, i32), HICON>> = RefCell::new(std::collections::HashMap::new()); // the trash at the dock's own size
-}
-
-/// The trash icon drawn at exactly `px`: the shell hands out a 32 px stock icon, and stretching that at the hover size is
-/// what softened it.
-fn bin_icon_at(full: bool, px: i32) -> HICON {
-    let src = bin_icon(full);
-    if src.is_null() {
-        return src;
-    }
-    if px == 32 {
-        return src; // the shell''s own bin frame, drawn untouched
-    }
-    BIN_SIZED.with_borrow_mut(|m| *m.entry((full, px)).or_insert_with(|| unsafe { scale_icon(src, px) }))
-}
-
 fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
     RECT { left, top, right, bottom }
 }
@@ -522,6 +505,110 @@ unsafe fn make() -> HWND {
 
 thread_local! {
     static SLIDE_ON: Cell<bool> = const { Cell::new(false) }; // the fast slide timer (9) runs
+}
+
+thread_local! {
+    static MAG: Cell<HWND> = const { Cell::new(null_mut()) }; // the magnified copy of the hovered icon, drawn above the pill
+    /// Which cell that copy shows (NONE when the pointer is on none) and how far its grow has run.
+    static MAG_CELL: Cell<i32> = const { Cell::new(NONE) };
+    static MAG_STEP: Cell<i32> = const { Cell::new(MAG_STEPS) };
+}
+/// Frames of the grow, and their timer: five 12 ms steps read as a lift rather than as a jump.
+const MAG_STEPS: i32 = 5;
+const MAG_TIMER: usize = 10;
+
+/// The window the magnified icon is drawn on. A layered popup of its own, because the pill is a plain shaped window: an icon
+/// drawn past its top edge would drag a rectangle of the pill out with it, and the pill is to keep the height it has.
+unsafe fn make_mag() -> HWND {
+    let hi = GetModuleHandleW(null());
+    let class = wide("topbar_dock_mag");
+    RegisterClassW(&WNDCLASSW { style: 0, lpfnWndProc: Some(DefWindowProcW), hInstance: hi, lpszClassName: class.as_ptr(), ..zeroed() });
+    let m = CreateWindowExW(
+        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        class.as_ptr(),
+        null(),
+        WS_POPUP,
+        0,
+        0,
+        1,
+        1,
+        null_mut(),
+        null_mut(),
+        hi,
+        null(),
+    );
+    MAG.set(m);
+    m
+}
+
+/// Takes the magnified copy off the screen.
+fn stop_mag() {
+    MAG_CELL.set(NONE);
+    MAG_STEP.set(MAG_STEPS);
+    let m = MAG.get();
+    if m.is_null() {
+        return;
+    }
+    unsafe {
+        KillTimer(DOCK.get(), MAG_TIMER);
+        if IsWindowVisible(m) != 0 {
+            ShowWindow(m, SW_HIDE);
+        }
+    }
+}
+
+/// The hovered icon at twice the resting size, on the layered window above the pill. Its bottom stays on the row's baseline,
+/// so it grows upward and stands above the pill while the pill itself stays as tall as it was. The copy is drawn from the
+/// largest frame the app has (256 px where it has one), never from the 32 px one the row uses: an upscaled 32 would be mush
+/// at 64, and this is the one place where the picture is larger than the frame painted at rest.
+unsafe fn update_mag() {
+    let dock = DOCK.get();
+    let hot = HOT.get();
+    if dock.is_null() || hot == NONE || hot == TRASH || PEEK.get() || DRAG.get().0 != NONE {
+        stop_mag();
+        return;
+    }
+    if MAG_CELL.replace(hot) != hot {
+        MAG_STEP.set(0); // a newly hovered cell starts from the size the row draws
+    }
+    let base = icon_px();
+    let big = base * 2;
+    let step = (MAG_STEP.get() + 1).min(MAG_STEPS);
+    MAG_STEP.set(step);
+    let isz = base + (big - base) * step / MAG_STEPS;
+    let bm = BTNS.with_borrow(|b| {
+        b.get(hot as usize).map_or(null_mut(), |b| match b.pin {
+            Some(p) => PINS.with_borrow(|pins| pins.get(p).map_or(null_mut(), |p| pin_big_icon(&p.lnk, &p.target))),
+            None => {
+                let exe = b.wins.first().map_or(String::new(), |&w| exe_of(w));
+                big_icon(&exe)
+            }
+        })
+    });
+    let m = {
+        let m = MAG.get();
+        if m.is_null() {
+            make_mag()
+        } else {
+            m
+        }
+    };
+    let (cell, _, _, h) = metrics();
+    let mut wr: RECT = zeroed();
+    GetWindowRect(dock, &mut wr);
+    let cx = wr.left + cell_at(hot - 1, apps()) + cell / 2;
+    let baseline = wr.top + (h - cell) / 2 + cell / 2 + base / 2; // the resting icons' bottom edge
+    let (x, y) = (cx - isz / 2, baseline - isz);
+    if m.is_null() || bm.is_null() || !layered_icon(m, bm, isz, x, y) {
+        stop_mag();
+        return;
+    }
+    SetWindowPos(m, HWND_TOPMOST, x, y, isz, isz, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    if step < MAG_STEPS {
+        SetTimer(dock, MAG_TIMER, 12, None);
+    } else {
+        KillTimer(dock, MAG_TIMER);
+    }
 }
 
 /// How much of the pill stays on screen while it is down for a fullscreen app: enough to see and to aim at.
@@ -560,6 +647,7 @@ unsafe fn crowded(x: i32, w: i32, y: i32) -> bool {
 pub(crate) unsafe fn sync() {
     let hw = DOCK.get();
     if !wanted() || apps() <= 0 {
+        stop_mag();
         if !hw.is_null() && IsWindowVisible(hw) != 0 {
             ShowWindow(hw, SW_HIDE);
         }
@@ -635,6 +723,7 @@ pub(crate) unsafe fn sync() {
     }
     if peek && HOT.replace(NONE) != NONE {
         fresh = true; // nothing is hovered while the pill is away
+        stop_mag();
     }
     // a pointer that left without a leave message (a jump, or the pill shown under a still cursor) would leave one icon lit:
     // the tick clears the light as soon as the real cursor is elsewhere
@@ -647,6 +736,7 @@ pub(crate) unsafe fn sync() {
         let inside = pt.x >= c.left && pt.x < c.right && pt.y >= c.top && pt.y < c.bottom;
         if !inside && HOT.replace(NONE) != NONE {
             InvalidateRect(hw, null(), 0);
+            stop_mag();
         }
     }
     let k = key();
@@ -812,17 +902,17 @@ unsafe fn paint(hwnd: HWND) {
             let on = hot == i;
             chip(r, on);
             let act = b.wins.contains(&fg);
-            // The dock's icons are bigger than the bar's (and 14 % bigger again while hovered): load them at exactly the
-            // size they are drawn, or GDI stretches a smaller handle and the edges go soft.
-            let isz = (icon_px() as f32 * if on { 1.14 } else { 1.0 }) as i32;
+            // one size, always the resting one: what a hovered cell shows is a second copy of the icon, drawn bigger on a
+            // window of its own above the pill (see update_mag), so nothing in the row is ever resampled
+            let isz = icon_px();
             let ic = match b.pin {
                 Some(p) => {
-                    let i = PINS.with_borrow(|pins| pins.get(p).map_or(null_mut(), |p| pin_icon_at(&p.lnk, &p.target, icon_px(), isz)));
+                    let i = PINS.with_borrow(|pins| pins.get(p).map_or(null_mut(), |p| pin_icon_at(&p.lnk, &p.target, isz)));
                     if i.is_null() { PINS.with_borrow(|pins| pins.get(p).map_or(null_mut(), |p| p.icon)) } else { i }
                 }
                 None => {
                     let exe = b.wins.first().map_or(String::new(), |&w| exe_of(w));
-                    let i = icon_at_path(&exe, icon_px(), isz);
+                    let i = icon_at_path(&exe, isz);
                     if !i.is_null() {
                         i
                     } else {
@@ -859,8 +949,8 @@ unsafe fn paint(hwnd: HWND) {
     let on = hot == TRASH;
     chip(tr, on);
     let full = bin_full();
-    let isz = (icon_px() as f32 * if on { 1.14 } else { 1.0 }) as i32;
-    let ic = bin_icon_at(full, isz);
+    let isz = icon_px();
+    let ic = bin_icon(full);
     if !ic.is_null() {
         DrawIconEx(dc, (tr.left + tr.right) / 2 - isz / 2, (tr.top + tr.bottom) / 2 - isz / 2, ic, isz, isz, 0, null_mut(), DI_NORMAL);
     }
@@ -874,10 +964,7 @@ unsafe fn paint(hwnd: HWND) {
         let s = (icon_px() as f32 * 1.12) as i32;
         let ic = BTNS.with_borrow(|b| {
             b.get(drag.0 as usize).map(|b| match b.pin {
-                Some(i) => PINS.with_borrow(|pins| pins.get(i).map_or(b.icon, |p| {
-                    let at = pin_icon_at(&p.lnk, &p.target, icon_px(), s);
-                    if at.is_null() { p.icon } else { at }
-                })),
+                Some(i) => PINS.with_borrow(|pins| pins.get(i).map_or(b.icon, |p| pin_icon_at(&p.lnk, &p.target, s))),
                 None => b.icon,
             })
         });
@@ -903,18 +990,22 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_ERASEBKGND => return 1,
         // the slide's own frame timer: it runs only while the pill is moving
         WM_TIMER if wp == 9 => sync(),
+        // the magnified icon's grow: a step every 12 ms until it has reached its full size
+        WM_TIMER if wp == MAG_TIMER => update_mag(),
         WM_MOUSEMOVE => {
             let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
             TrackMouseEvent(&mut tme);
             let now = hit(hwnd, x);
             if HOT.replace(now) != now {
                 InvalidateRect(hwnd, null(), 0);
+                update_mag();
             }
             // moved with the button down: a click becomes a drag of that icon along the row
             let (p, x0, y0) = PRESS.get();
             let (d, _) = DRAG.get();
             if p != NONE && d == NONE && (x - x0).abs() + (y - y0).abs() > sc(6) && movable(p) {
                 DRAG.set((p, x));
+                stop_mag(); // the icon leaves the row: nothing stands above the pill for the length of the drag
                 InvalidateRect(hwnd, null(), 0);
             } else if d != NONE {
                 DRAG.set((d, x));
@@ -923,6 +1014,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_MOUSELEAVE => {
             HOT.set(NONE);
+            stop_mag();
             InvalidateRect(hwnd, null(), 0);
         }
         // the press only arms the cell: the click (or the drag) is decided on release. The sliver of a pill that stepped

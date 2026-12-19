@@ -1159,15 +1159,24 @@ fn icon_px() -> i32 {
 /// for each size it supports (16, 32, 48, 256), and taking the 256 px artwork and shrinking it here throws the pixel grid
 /// of the small frame away — which is what made the dock's icons look softer than the desktop's.
 unsafe fn item_icon(path: &str, px: i32) -> HICON {
-    use windows::Win32::{
-        Foundation::SIZE,
-        UI::Shell::{IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY},
+    item_icon_at(path, px, false)
+}
+
+/// An icon built from the shell's bitmap. The mask takes the bitmap's own size, not the size asked for: `grow` lets the shell
+/// answer a 256 px request with a 48 px frame, and a mask of 256 over a 48 px colour bitmap reads as an opaque black square
+/// around the icon.
+unsafe fn item_icon_at(path: &str, px: i32, grow: bool) -> HICON {
+    let color = item_bitmap(path, px, grow);
+    if color.is_null() {
+        return null_mut();
+    }
+    let mut bm: BITMAP = zeroed();
+    let (w, h) = if GetObjectW(color as HGDIOBJ, size_of::<BITMAP>() as i32, &mut bm as *mut _ as *mut std::ffi::c_void) != 0 && bm.bmWidth > 0 {
+        (bm.bmWidth, bm.bmHeight)
+    } else {
+        (px, px)
     };
-    let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide(path).as_ptr()), None) else { return null_mut() };
-    let Ok(f) = item.cast::<IShellItemImageFactory>() else { return null_mut() };
-    let Ok(bmp) = f.GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY) else { return null_mut() };
-    let color = bmp.0 as HBITMAP;
-    let mask = CreateBitmap(px, px, 1, 1, null()); // ignored: the 32-bit colour bitmap carries the alpha
+    let mask = CreateBitmap(w, h, 1, 1, null()); // ignored: the 32-bit colour bitmap carries the alpha
     let mut ii = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
     let ic = CreateIconIndirect(&mut ii);
     DeleteObject(mask);
@@ -1175,77 +1184,109 @@ unsafe fn item_icon(path: &str, px: i32) -> HICON {
     ic
 }
 
-/// `src` resampled to exactly px x px: GDI+ bicubic, 32-bit alpha kept. `DrawIconEx` stretches whatever size an icon
-/// happens to carry, and a 24 px icon drawn at 30 px is where the dock's blur came from.
-pub(crate) unsafe fn scale_icon(src: HICON, px: i32) -> HICON {
-    use windows_sys::Win32::Graphics::GdiPlus::{
-        CompositingQualityHighQuality, GdipCreateBitmapFromHICON, GdipCreateBitmapFromScan0, GdipCreateHICONFromBitmap, GdipDeleteGraphics, GdipDisposeImage,
-        GdipDrawImageRectI, GdipGetImageGraphicsContext, GdipSetCompositingQuality, GdipSetInterpolationMode, GdipSetPixelOffsetMode,
-        GdipSetSmoothingMode, GpBitmap, GpGraphics, GpImage, InterpolationModeHighQualityBicubic, PixelOffsetModeHighQuality, SmoothingModeAntiAlias,
+/// The frame the shell hands back for `path`, as a bitmap. `grow` allows a bigger frame than asked for
+/// (`SIIGBF_BIGGERSIZEOK`): the magnified dock icon wants the app's own 256 px artwork, and never a scaled-up 32.
+unsafe fn item_bitmap(path: &str, px: i32, grow: bool) -> HBITMAP {
+    use windows::Win32::{
+        Foundation::SIZE,
+        UI::Shell::{IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY},
     };
-    const PIXEL_FORMAT_32BPP_ARGB: i32 = 0x0026_200A; // GDI+'s own PixelFormat32bppARGB, which windows-sys does not name
-    if src.is_null() || px < 1 {
-        return null_mut();
+    let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide(path).as_ptr()), None) else { return null_mut() };
+    let Ok(f) = item.cast::<IShellItemImageFactory>() else { return null_mut() };
+    let flags = SIIGBF_ICONONLY | if grow { SIIGBF_BIGGERSIZEOK } else { SIIGBF(0) };
+    let Ok(bmp) = f.GetImage(SIZE { cx: px, cy: px }, flags) else { return null_mut() };
+    bmp.0 as HBITMAP // the caller owns it: a 32-bit bitmap that carries its own alpha
+}
+
+/// `ic` drawn at exactly px x px into a layered window at (x, y) on screen, with its own alpha kept: what lets a magnified
+/// dock icon stand above the pill without a square of background around it. False if anything failed, and the window is then
+/// left as it was.
+pub(crate) unsafe fn layered_icon(hwnd: HWND, ic: HICON, px: i32, x: i32, y: i32) -> bool {
+    if ic.is_null() || px < 1 {
+        return false;
     }
-    let mut from: *mut GpBitmap = null_mut();
-    if GdipCreateBitmapFromHICON(src, &mut from) != 0 || from.is_null() {
-        return null_mut();
+    // the bitmap the window is fed from: a DIB section, so GDI can draw into memory the window manager will read
+    let mut bi: BITMAPINFO = zeroed();
+    bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+    bi.bmiHeader.biWidth = px;
+    bi.bmiHeader.biHeight = -px; // top-down, the order GDI+ expects its scan lines in
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    let mut bits: *mut std::ffi::c_void = null_mut();
+    let hbm = CreateDIBSection(null_mut(), &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+    if hbm.is_null() || bits.is_null() {
+        return false;
     }
-    let mut to: *mut GpBitmap = null_mut();
-    let mut out: HICON = null_mut();
-    if GdipCreateBitmapFromScan0(px, px, 0, PIXEL_FORMAT_32BPP_ARGB, null(), &mut to) == 0 && !to.is_null() {
-        let mut g: *mut GpGraphics = null_mut();
-        if GdipGetImageGraphicsContext(to as *mut GpImage, &mut g) == 0 && !g.is_null() {
-            GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
-            GdipSetPixelOffsetMode(g, PixelOffsetModeHighQuality);
-            GdipSetCompositingQuality(g, CompositingQualityHighQuality);
-            GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-            if GdipDrawImageRectI(g, from as *mut GpImage, 0, 0, px, px) == 0 {
-                GdipCreateHICONFromBitmap(to, &mut out);
-            }
-            GdipDeleteGraphics(g);
-        }
-        GdipDisposeImage(to as *mut GpImage);
+    // GDI writes the icon premultiplied into a cleared 32-bit DIB, which is exactly what UpdateLayeredWindow reads; GDI+
+    // painted the icon's surroundings as an opaque block here, so the icon is stretched by DrawIconEx instead.
+    let screen = GetDC(null_mut());
+    let mem = CreateCompatibleDC(screen);
+    let old = SelectObject(mem, hbm as HGDIOBJ);
+    SetStretchBltMode(mem, HALFTONE); // the frame the app ships is not always this size: smooth the step to it
+    SetBrushOrgEx(mem, 0, 0, null_mut());
+    let drawn = DrawIconEx(mem, 0, 0, ic, px, px, 0, null_mut(), DI_NORMAL) != 0;
+    let mut ok = false;
+    if drawn {
+        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+        ok = UpdateLayeredWindow(hwnd, screen, &POINT { x, y }, &SIZE { cx: px, cy: px }, mem, &POINT { x: 0, y: 0 }, 0, &blend, ULW_ALPHA) != 0;
     }
-    GdipDisposeImage(from as *mut GpImage);
-    out
+    SelectObject(mem, old);
+    DeleteDC(mem);
+    ReleaseDC(null_mut(), screen);
+    DeleteObject(hbm as HGDIOBJ);
+    ok
 }
 
 thread_local! {
     static SIZED_ICONS: RefCell<HashMap<(String, i32), HICON>> = RefCell::new(HashMap::new()); // app icons per path and pixel size
+    static BIG_ICONS: RefCell<HashMap<String, HICON>> = RefCell::new(HashMap::new()); // the largest frame each app has, for the magnified icon
 }
 
-/// App icon at `px` pixels, taken from the frame loaded at `native` (the dock's resting size) and cached by path and size:
-/// the resting cell draws the icon file's own frame untouched, and a hovered cell grows that same frame by a hair instead
-/// of asking the shell for a second, resampled one.
-pub(crate) unsafe fn icon_at_path(path: &str, native: i32, px: i32) -> HICON {
+/// App icon at exactly `px` pixels, cached by path and size: the frame the icon file carries for that size.
+pub(crate) unsafe fn icon_at_path(path: &str, px: i32) -> HICON {
     if path.is_empty() {
         return null_mut();
     }
-    SIZED_ICONS.with_borrow_mut(|m| {
-        *m.entry((path.to_string(), px)).or_insert_with(|| {
-            let ic = item_icon(path, native);
-            if ic.is_null() || px == native {
-                return ic;
-            }
-            let scaled = scale_icon(ic, px);
-            DestroyIcon(ic);
-            scaled
-        })
-    })
+    SIZED_ICONS.with_borrow_mut(|m| *m.entry((path.to_string(), px)).or_insert_with(|| item_icon(path, px)))
+}
+/// The largest frame the shell holds for `path` (256 px where the app ships one), kept as the bitmap it comes in: the
+/// magnified dock icon is scaled from this, since the 32 px frame the row rests on would only blow up into mush.
+pub(crate) unsafe fn big_icon(path: &str) -> HICON {
+    if path.is_empty() {
+        return null_mut();
+    }
+    BIG_ICONS.with_borrow_mut(|m| *m.entry(path.to_string()).or_insert_with(|| item_icon_at(path, 256, true)))
 }
 
 /// Pinned app's icon at the dock's size, taken from the shortcut (its target's own icon, no shortcut arrow).
-pub(crate) unsafe fn pin_icon_at(lnk: &[u16], target: &str, native: i32, px: i32) -> HICON {
-    let ic = icon_at_path(&resolve_cmd(&wstr_of(lnk)), native, px);
+pub(crate) unsafe fn pin_icon_at(lnk: &[u16], target: &str, px: i32) -> HICON {
+    let ic = icon_at_path(&resolve_cmd(&wstr_of(lnk)), px);
     if !ic.is_null() || target.is_empty() {
         return ic;
     }
-    icon_at_path(target, native, px)
+    icon_at_path(target, px)
+}
+
+/// The same for the magnified copy: the largest frame, not the resting size.
+pub(crate) unsafe fn pin_big_icon(lnk: &[u16], target: &str) -> HICON {
+    let bm = big_icon(&resolve_cmd(&wstr_of(lnk)));
+    if !bm.is_null() || target.is_empty() {
+        return bm;
+    }
+    big_icon(target)
 }
 
 fn forget_sized_icons() {
     SIZED_ICONS.with_borrow_mut(|m| {
+        for ic in m.values() {
+            if !ic.is_null() {
+                unsafe { DestroyIcon(*ic) };
+            }
+        }
+        m.clear();
+    });
+    BIG_ICONS.with_borrow_mut(|m| {
         for ic in m.values() {
             if !ic.is_null() {
                 unsafe { DestroyIcon(*ic) };
