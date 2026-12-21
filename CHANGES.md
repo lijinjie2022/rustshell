@@ -4,6 +4,28 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-21 — 0.11.1: the release is signed, and the public key ships with it
+
+An unsigned RustShell.exe reads "unknown publisher" on every machine that did not build it, and SmartScreen treats a
+fresh unsigned download as untrusted. A CA-issued OV certificate answers that properly, but it needs a registered
+company (3,588–4,888 CNY a year at WoSign, 150–300 USD elsewhere) and, since CA/B ballot CSC-31 (2026-03), it expires
+every 460 days, so nearly everything has to be re-signed and re-timestamped yearly. Azure's cheap alternative
+(~9.99 USD/month) is closed to individuals outside the USA and Canada. For a personal project the honest middle step is
+a self-signed key: the signature proves the file came from this machine and was not altered afterwards, and once the
+public half is imported into Trusted Root + Trusted Publisher the prompt names the publisher instead of "unknown".
+It does not buy SmartScreen reputation — a stranger's machine still warns until they import the .cer.
+
+The private key never enters the repository: the build reads it from `Cert:\CurrentUser\My` (backed up as an encrypted
+.pfx outside the repo), and the certificate itself is only 1.1 KB, so the public half rides with both the source and the
+build.
+
+| File | Change |
+|---|---|
+| `certs/RustShell-selfsigned.cer` | New: the public half (subject `CN=lijinjie2022, O=lijinjie2022, C=CN`, RSA 3072, code-signing EKU, valid to 2036-12-21). Tracked so a clone can verify a release and so the release script can find it. |
+| `target/release/RustShell-selfsigned.cer` | New and tracked on purpose (`git add -f`: `target/` is ignored): the same file sitting next to the built exe, because `release.ps1` takes it from there into the zip and the asset list. `cargo clean` deletes it; `certs/` is the copy that survives. |
+| `scripts/release.ps1` | After `build-all.ps1` it now signs when this account holds the key: every `payload\*.exe`, then a launcher rebuild (it embeds the signed bytes, and signing after the fact would make `from_self` put the unsigned copies back), then `plugin-launcher.exe` itself, each with an RFC 3161 timestamp. The certificate is copied into the distribution folder and uploaded as an asset. Without the key it prints that the release stays unsigned and carries on. |
+| `Cargo.toml` | 0.11.1. |
+
 ## 2026-12-21 — the bar's gear menu moves into Settings (#208, #209, #210)
 
 The small gear at the left end of the bar held the whole style menu (theme, colours, saved looks, bar size and side,

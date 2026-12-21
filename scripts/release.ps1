@@ -14,6 +14,30 @@ $toml = Get-Content "$root\Cargo.toml" -Raw
 $toml = [regex]::Replace($toml, '(?m)^version = "[^"]*"', "version = `"$($Version.TrimStart('v'))`"", 1)
 [IO.File]::WriteAllText("$root\Cargo.toml", $toml)
 & "$PSScriptRoot\build-all.ps1"
+# Self-signed Authenticode pass, when this machine holds the private key: the plugins are signed first, the launcher is
+# then rebuilt so it embeds the signed bytes, and the launcher is signed last. Signing after the fact would break the
+# updater: it compares the embedded bytes with the installed files and would put the unsigned copies back.
+$cerPath = "$root\certs\RustShell-selfsigned.cer"
+$signer = $null
+if (Test-Path $cerPath) {
+    $cerObj = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($cerPath)
+    $signer = Get-ChildItem Cert:\CurrentUser\My | Where-Object Thumbprint -eq $cerObj.Thumbprint
+}
+if ($signer) {
+    $stamp = 'http://timestamp.digicert.com'
+    $sign = {
+        param($f)
+        $r = Set-AuthenticodeSignature -FilePath $f -Certificate $signer -HashAlgorithm SHA256 -TimestampServer $stamp
+        if ($r.Status -ne 'Valid') { throw "signing failed for $f : $($r.StatusMessage)" }
+    }
+    Get-ChildItem "$root\payload" -Filter *.exe -File | ForEach-Object { & $sign $_.FullName }
+    cargo build --release -p plugin-launcher; if ($LASTEXITCODE) { throw 'launcher rebuild after signing failed' }
+    & $sign "$root\target\release\plugin-launcher.exe"
+    Copy-Item $cerPath "$root\target\release\RustShell-selfsigned.cer" -Force
+    Write-Host 'release: plugins and RustShell.exe signed with the self-signed certificate'
+} elseif (Test-Path $cerPath) {
+    Write-Host 'release: no private key for certs\RustShell-selfsigned.cer in this account - the release stays UNSIGNED'
+}
 cargo build --release -p rustshell-sign; if ($LASTEXITCODE) { throw 'rustshell-sign build failed' }
 # signed before anything is pushed or tagged: a missing key must not leave a half-made release
 $dir = Join-Path $env:TEMP "rustshell-release-$Version"
