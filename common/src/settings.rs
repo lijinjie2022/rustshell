@@ -255,6 +255,7 @@ fn own_page(uri: &str) -> Option<&'static str> {
         "ms-settings:appsfeatures" => Some("apps"),
         "ms-settings:windowsupdate" => Some("update"),
         "ms-settings:about" => Some("about"),
+        "ms-settings:taskbar" | "ms-settings:personalization-taskbar" => Some("taskbar"),
         _ => None,
     }
 }

@@ -4,6 +4,37 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-21 — the bar's gear menu moves into Settings (#208, #209, #210)
+
+The small gear at the left end of the bar held the whole style menu (theme, colours, saved looks, bar size and side,
+alignment, Start position, snapping, per-monitor bar, Alt+Tab scope, power buttons, reset). It is gone: every one of
+those switches now lives on the Settings window's **Taskbar** page, which writes the same shared style store, and the
+bar notices the file change within a second on its own. Two switches for work added earlier (Dock and desktop icon
+magnification) went to the **Personalization** page, and the **About** page gained a RustShell section.
+
+| File | Change |
+|---|---|
+| `common/src/style.rs` | The store now also owns the switches that used to live only in the bar's process: `dock_magnify`/`set_dock_magnify` (`%ProgramData%\RustShell\dock-magnify.txt`), `desk_magnify`/`set_desk_magnify` (`desk-magnify.txt`), `stick`/`set_stick`, `power_buttons`/`set_power_buttons`, `bar_per_monitor`/`set_bar_per_monitor`, `alttab_per_monitor`/`set_alttab_per_monitor`, plus `start_left`/`set_start_left`, `align_left`/`set_align_left`, `set_bar_opacity`. Each is read through a one-second cache, so a writer in another process takes effect without a message. |
+| `plugins/topbar/src/settings.rs` | The style menu itself is deleted; the file keeps only `relook(moved)` and `apply_opacity(hwnd)`. |
+| `plugins/topbar/src/main.rs` | The gear is gone from the constants, the layout, the hit test, the hover tip and the click dispatch (`GEAR`/`GEAR_X` → `EDGE = 6`, `Layout.gear_x` removed, `style_menu()` no longer reachable). `watch_style()` compares what the bar draws with once a second — style, bar and icon size, side, opacity, palette, Start position, button alignment — and redoes `reload_icons()`/`relook(true)` when it differs, so a Settings click lands without a restart. With Start pinned in the corner the left end now reads Start, Search, Task View, then the menu titles (`menu_x = x0 + LEAD * (bw + gap)`, `btn_pos` skips past the titles); `hit()` walks the painted slots instead of dividing by the slot pitch, which the two arrangements no longer share. Dead code from the menu removed (`power_shown`, `set_power_shown`, `STICK`, `set_stick`, `power_off_marker`); the power keys and the per-monitor switch are read from the shared store. |
+| `plugins/topbar/src/second.rs` | `enabled()` delegates to `style::bar_per_monitor()`; the "show Explorer's own taskbar on the second monitor again" loop moved into `release()`. |
+| `plugins/topbar/src/menubar.rs` | The Help menu's third item opens our own Taskbar page (`ms-settings:taskbar`). |
+| `plugins/topbar/src/dockbar.rs` | `update_mag()` honours `style::dock_magnify()`: with it off the icons keep their resting size while the name tip still appears. |
+| `plugins/rust-explorer/src/deskmag.rs` | `start()` returns at once while `style::desk_magnify()` is off, so the desktop falls back to the shell's own labels. |
+| `common/src/settings.rs` | `own_page()` maps `ms-settings:taskbar` / `ms-settings:personalization-taskbar` to our `taskbar` page. |
+| `plugins/rust-settings/src/main.rs` | **Personalization**: a 图标放大 section with two switches (`Op::DockMag`, `Op::DeskMag`). **About**: a RustShell section — version (from the uninstall entry, else `%ProgramFiles%\RustShell\version.txt`), developer, clickable GitHub repository and issues links (`Cmd::Link` through `ShellExecuteW`), the upstream project and the licence. **Taskbar**: rebuilt to take over the gear menu — appearance (theme of 16, bar opacity of 5), seven colours through `ChooseColorW` plus "back to the theme's colours", saved looks (mine / save what is on screen / delete, the destructive ones asking for a second click), bar size, icon size, side, app-button alignment, Start position, hide-until-needed, per-monitor bar, Alt+Tab scope, power buttons, snapping, the `Ctrl+Alt+T` tile shortcut, and "reset everything". The old "RustShell mark and its menu" info row is gone. A page taller than the window now shows a scrollbar in the gutter right of the column (`sbar_geom`, drawn over the rows, drag or track-click in `WM_LBUTTONDOWN`/`WM_MOUSEMOVE`/`WM_LBUTTONUP`), because the longer pages gave no sign they could be scrolled. **About moved last**, the way Windows keeps it: `pages()` order, `PAGE_KEYS` and `ICONS` moved with it. |
+| `CHANGES.md` | This entry. |
+
+## 2026-12-21 — the system's Explorer is replaced as soon as we are up (#207)
+
+The overlay used to wait for Explorer's own autostart pass before it killed the shell: on a build that does not write
+`RunStuffHasBeenRun`/`StartupHasBeenRun` that was a fixed 90 s grace, so after every logon the user sat in front of the
+native desktop and taskbar (plus whatever folder windows the session had restored) for a minute and a half.
+
+| File | Change |
+|---|---|
+| `plugins/rs-shell/src/main.rs` | `overlay_watch` looks once a second and ends the shell Explorer as soon as topbar and the desktop have been up for 3 s, then starts the user's Run keys and Startup folder itself (`start_autostart`, skipping programs that are already running) and calls `proc::kill_folder_windows`. It only does that when a shell Explorer is actually there: a copy restarted mid-session leaves autostart alone (the programs the user closed stay closed) and gives up looking after `ADOPT_WAIT` (60 s). Removed `may_end_explorer`, `last_start`, `AUTOSTART_GRACE`, `AUTOSTART_QUIET` and their tests; `startup_run` still serves `--dry-run`. |
+| `common/src/proc.rs` | New `is_folder_cmdline` / `kill_folder_windows()`: ends only the `explorer.exe` copies started with a path argument (folders restored by the shell), never the shell itself and never the `/factory` COM host. Test `a_folder_window_is_neither_the_shell_nor_the_com_host`. |
 ## 2026-12-19 — fork setup
 
 | File | Change |
@@ -127,3 +158,21 @@ from the resting icon's baseline, so it rises 20 px above the pill.
 | `plugins/topbar/src/dockbar.rs` | Hover no longer enlarges the icon inside its cell (a 36 px icon in a 32 px slot). `update_mag` / `stop_mag` drive the overlay: twice the resting size, thrown upward past the pill, and hidden on leave, drag, peek and auto-hide. |
 | `plugins/topbar/src/main.rs` | `layered_icon` draws the icon with `DrawIconEx` into a cleared 32-bit DIB section and hands that to `UpdateLayeredWindow` — GDI writes the icon premultiplied, so the pixels around it stay transparent (drawn through GDI+ instead, the icon's surroundings came out as an opaque block). `big_icon` / `pin_big_icon` keep the largest frame each app ships, 256 px where it has one, for the magnified copy. `scale_icon` and the hover growth it served are gone. |
 | `plugins/topbar/src/main.rs`, `dockbar.rs` | The hovered icon is named, as on a Mac: once the copy has reached its size, the app's name goes up above it in the same small popup the bar uses for its tooltips (`dock_tip`, measured by `tip_size`, shared with `show_tip`). The trash keeps the row's size, so only its name goes up, over the pill. The name is the window title for a running app (with `(+n)` for its other windows) and the shortcut's name for a pinned one, both from `tip_text`. |
+## 2026-12-20 — desktop icons answer the pointer like the dock's
+
+Hovering a desktop icon lifts a twice-size copy of it out of its cell and names it, the way the dock now does. The list
+view paints every icon at the size `apply_icon_size` set, so the enlarged copy cannot come from the list itself: it is a
+see-through layered window (`RxDeskMag`) owned by the desktop window, and the name above it is the bar's small popup
+(`RxDeskTip`).
+
+| File | Change |
+|---|---|
+| `plugins/rust-explorer/src/deskmag.rs` (new) | `attach` subclasses the desktop list. `row_at` asks the list what is under the pointer (`LVM_HITTEST`), `icon_rect` reads that row's icon box (`LVM_GETITEMRECT` with `LVIR_ICON`), and the copy is drawn at twice that height, its bottom edge on the icon's, growing upward over five steps. `artwork` takes the icon from the shell's 256 px list (`SHIL_JUMBO`) at the index the desktop already holds, so the copy is real artwork; the desktop's own image is the fallback. `copy_in` draws that frame into a cleared sheet and measures the box its pixels actually occupy, because some applications ship a 256 px frame with the drawing in one corner (an ASAP2 Editor icon is a 60 px picture in a 256 px frame; scaling the frame whole shrank the copy to a dot). `scale` then averages that box down to the size being painted, so the copy is a sharp small picture rather than a nearest-neighbour resample of a large one. Once the last step lands, the row's name (`shown_name`, so shortcuts lose `.lnk`) goes up in a rounded popup, centred on the copy and kept on screen. |
+| `plugins/rust-explorer/src/deskmag.rs` | The row's own icon is put aside while the copy is up (`hold_icon` remembers the row's `LVIF_IMAGE` and sets −1, `release_icon` puts it back). An icon with a hole in it — a ring, a wheel — otherwise shows the small resting icon through the hole, which reads as two concentric rings. The label is put aside with it (its text is emptied and written back on release), because the copy is transparent around the drawing and the label underneath read as part of it; the name is in the tip meanwhile. |
+| `plugins/rust-explorer/src/deskmag.rs` | An icon in the top row has no room to grow upward — the menu bar is a window above the desktop, so the copy would be half hidden behind it. `usable_top` reads the bar's bottom edge and the copy is moved down to stay under it; when the name no longer fits above the copy either, it goes under it instead. `bounds_of` remembers the whole cell (`LVIR_BOUNDS`) and the copy stays up while the pointer is anywhere in it: with the label emptied, asking the list again would answer "nothing here" halfway down the row and take the copy away under the pointer. The tip answers `WM_NCHITTEST` with `HTTRANSPARENT` for the same reason. |
+| `plugins/rust-explorer/src/main.rs` | `mod deskmag`; `deskmag::attach(list)` right after `desk::hook_list` on the desk branch only, so folder windows keep their own cursor behaviour. `set_icons_hidden` and `desk::relayout` call `deskmag::cancel()` — the copy hangs over cells that are being hidden or moved. |
+
+The window is owned by the desktop root and never topmost: it shows over the wallpaper and under every normal window, so a
+window covering the icon covers the copy too. `DrawIconEx` into a cleared 32-bit DIB section (the DIB stays selected into
+the memory DC — `UpdateLayeredWindow` reads whatever that DC holds, and deselecting it first makes the call fail with
+`ERROR_GEN_FAILURE`) keeps the pixels around the icon transparent.

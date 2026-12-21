@@ -995,10 +995,13 @@ impl MItem {
     pub fn head(label: impl Into<String>) -> Self {
         MItem { head: true, ..MItem::new(label) }
     }
+    // the two marks the removed Style menu used; kept because a menu row may want them again (a BETA badge, a colour dot)
+    #[allow(dead_code)]
     pub fn beta(mut self, on: bool) -> Self {
         self.beta = on;
         self
     }
+    #[allow(dead_code)]
     pub fn swatch(mut self, c: u32) -> Self {
         self.swatch = c;
         self

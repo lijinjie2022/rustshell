@@ -10,21 +10,10 @@ thread_local! {
     static HOT: Cell<(HWND, i32)> = const { Cell::new((null_mut(), NONE)) };
 }
 
-fn off_marker() -> PathBuf {
-    appdata_file("topbar-primary-only.txt")
-}
-
+/// A bar on every monitor. The switch lives in the shared style store (the same %APPDATA%\topbar-primary-only.txt), so
+/// Settings can flip it while the bar runs: `sync` then drops these bars on its next tick.
 pub(crate) fn enabled() -> bool {
-    !off_marker().exists()
-}
-
-pub(crate) fn set_enabled(on: bool) {
-    let _ = if on { std::fs::remove_file(off_marker()) } else { std::fs::write(off_marker(), "1") };
-    if !on {
-        for &t in unsafe { tray() }.iter().skip(1) {
-            unsafe { ShowWindow(t, SW_SHOWNA) }; // our bars go: explorer's own come back on those monitors
-        }
-    }
+    rustshell_common::style::bar_per_monitor()
 }
 
 fn bars() -> Vec<(HWND, [i32; 4])> {
@@ -120,6 +109,9 @@ pub(crate) unsafe fn invalidate() {
 
 /// Removes the bars and gives their strips back.
 pub(crate) unsafe fn release() {
+    for &t in tray().iter().skip(1) {
+        ShowWindow(t, SW_SHOWNA); // our bars go: explorer's own come back on those monitors
+    }
     for (w, _) in BARS.take() {
         DestroyWindow(w);
     }

@@ -44,7 +44,7 @@ use windows_sys::Win32::{
         Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE},
         SystemInformation::*,
     },
-    UI::{HiDpi::GetDpiForSystem, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    UI::{HiDpi::GetDpiForSystem, Input::KeyboardAndMouse::*, Shell::ShellExecuteW, WindowsAndMessaging::*},
 };
 
 const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
@@ -107,6 +107,17 @@ enum Op {
     BarSize,  // small, normal, large
     IconSize, // the icons of the bar, as a percentage
     BarSide,  // which edge of the screen the bar sits on
+    DockMag,  // the hovered Dock icon grows to twice its size
+    DeskMag,  // the same for the icons of the desktop
+    Theme,    // the look of the bar and of every RustShell window
+    Align,    // app buttons centered (Windows 11) or on the left (Windows 10)
+    StartPos, // Start with the app buttons, or alone in the corner
+    Stick,    // windows snap to the screen edges and to each other
+    PerMon,   // a bar on every monitor
+    AltTabMon, // Alt+Tab lists only the windows of this monitor
+    Power,    // the restart and shut-down buttons of the bar
+    Opacity,  // the bar's transparency
+    Look,     // a saved look (theme + colours + transparency), applied on a pick
 }
 
 /// The languages the drop-down offers, in the order it shows them.
@@ -128,6 +139,16 @@ enum Cmd {
     Check,
     Install,
     Wallpaper,
+    /// Opens a web page in the browser.
+    Link(&'static str),
+    /// The Windows colour dialog for one of the seven colours of the shared look.
+    Color(u8),
+    /// The same for all seven and for the transparency.
+    ResetColors,
+    /// Saves the look on screen as a look of the user's own, or deletes the saved ones, or resets everything.
+    SaveLook,
+    DelLook,
+    ResetAll,
 }
 
 const CONFIRM_SECS: u32 = 15;
@@ -148,6 +169,7 @@ struct App {
     pending: u32,      // seconds left to confirm a display change; 0 = nothing to confirm
     drag: Option<audio::Src>, // a volume slider is being dragged
     scroll: i32,       // how far the rows are scrolled up, logical px
+    sbar: Option<i32>, // the scrollbar's thumb is being dragged: the pointer's offset from its top, device px
     hover: Option<usize>, // the clickable row under the pointer
     prompt: Option<Prompt>, // the bottom bar asks for a Wi-Fi password or a hidden network's name
     edit: isize,            // its text field (HWND), 0 when no prompt
@@ -220,7 +242,7 @@ fn gb(bytes: u64) -> String {
 }
 
 /// Words that select each page, in the order of `pages()`.
-const PAGE_KEYS: [&[&str]; 10] = [&["display"], &["sound"], &["power", "battery", "storage"], &["network", "wifi", "ethernet"], &["bluetooth", "airplane"], &["apps"], &["update"], &["personal", "color", "theme"], &["about"], &["taskbar", "dock", "tray"]];
+const PAGE_KEYS: [&[&str]; 10] = [&["display"], &["sound"], &["power", "battery", "storage"], &["network", "wifi", "ethernet"], &["bluetooth", "airplane"], &["apps"], &["update"], &["personal", "color", "theme"], &["taskbar", "dock", "tray"], &["about"]];
 
 /// The page a name or an ms-settings: address points at; the first page when nothing matches.
 fn page_for(arg: &str) -> usize {
@@ -300,6 +322,77 @@ fn hdr_on() -> Option<bool> {
     display::hdr()
 }
 
+/// The names of the looks, in the order of `rustshell_common::style::ALL` (the old gear menu's theme page).
+fn theme_names() -> [&'static str; 16] {
+    [
+        t!("Обычный", "Normal", ja: "通常", pt: "Normal", zh: "正常"),
+        t!("Терминал", "Terminal", ja: "ターミナル", pt: "Terminal", zh: "终端"),
+        t!("Плавающий док", "Floating dock", ja: "フローティング ドック", pt: "Dock flutuante", zh: "悬浮停靠"),
+        t!("Тайлинг", "Tiling", ja: "タイル表示", pt: "Lado a lado", zh: "平铺"),
+        t!("Белая дорога", "White road", ja: "白い道", pt: "Estrada branca", zh: "白色道路"),
+        t!("Рубин", "Ruby", ja: "ルビー", pt: "Rubi", zh: "红宝石"),
+        t!("Полярное сияние", "Aurora", ja: "オーロラ", pt: "Aurora", zh: "极光"),
+        t!("Утренний туман", "Morning mist", ja: "朝もや", pt: "Névoa da manhã", zh: "晨雾"),
+        "Windows 98",
+        "Windows 7",
+        t!("Рабочий стол GNOME", "GNOME desktop", ja: "GNOME デスクトップ", pt: "Área de trabalho GNOME", zh: "GNOME 桌面"),
+        t!("Рабочий стол Ubuntu", "Ubuntu desktop", ja: "Ubuntu デスクトップ", pt: "Área de trabalho Ubuntu", zh: "Ubuntu 桌面"),
+        t!("Рабочий стол KDE Plasma", "KDE Plasma desktop", ja: "KDE Plasma デスクトップ", pt: "Área de trabalho KDE Plasma", zh: "KDE Plasma 桌面"),
+        t!("Рабочий стол KDE Plasma (светлый)", "KDE Plasma desktop (light)", ja: "KDE Plasma デスクトップ (ライト)", pt: "Área de trabalho KDE Plasma (clara)", zh: "KDE Plasma 桌面（浅色）"),
+        t!("Рабочий стол macOS", "macOS desktop", ja: "macOS デスクトップ", pt: "Área de trabalho macOS", zh: "macOS 桌面"),
+        t!("Рабочий стол macOS (тёмный)", "macOS desktop (dark)", ja: "macOS デスクトップ (ダーク)", pt: "Área de trabalho macOS (escura)", zh: "macOS 桌面（深色）"),
+    ]
+}
+
+fn theme_text() -> String {
+    use rustshell_common::style::{style, ALL};
+    let k = ALL.iter().position(|&s| s == style()).unwrap_or(0);
+    theme_names().get(k).copied().unwrap_or("?").to_string()
+}
+
+fn align_text() -> String {
+    if rustshell_common::style::align_left() {
+        t!("Слева, как в Windows 10", "On the left, like Windows 10", ja: "左 (Windows 10 風)", pt: "À esquerda, como no Windows 10", zh: "靠左，如同 Windows 10")
+    } else {
+        t!("По центру, как в Windows 11", "Centered, like Windows 11", ja: "中央 (Windows 11 風)", pt: "No centro, como no Windows 11", zh: "居中，如同 Windows 11")
+    }
+    .to_string()
+}
+
+fn start_pos_text() -> String {
+    if rustshell_common::style::start_left() {
+        t!("Отдельно, в самом углу", "On its own, in the corner", ja: "単独で隅に配置", pt: "Sozinho, no canto", zh: "单独放在角落")
+    } else {
+        t!("Вместе с кнопками программ", "With the app buttons", ja: "アプリのボタンと一緒", pt: "Junto com os botões dos aplicativos", zh: "与应用按钮在一起")
+    }
+    .to_string()
+}
+
+fn opacity_text() -> String {
+    let v = rustshell_common::style::bar_opacity();
+    if v == 100 { t!("100 %, без прозрачности", "100 %, solid", ja: "100 %、不透明", pt: "100 %, sólida", zh: "100 %，不透明").to_string() } else { format!("{v} %") }
+}
+
+/// The look that is on screen now, named as the saved looks page names it.
+fn look_text() -> String {
+    let list = rustshell_common::style::themes();
+    if list.is_empty() {
+        return t!("Пока пусто", "None yet", ja: "まだありません", pt: "Nenhum ainda", zh: "暂无").to_string();
+    }
+    format!("{} · {}", list[0].name, fs_count(list.len()))
+}
+
+fn fs_count(n: usize) -> String {
+    tf!("{} сохранено", "{} saved", ja: "{} 件保存済み", pt: "{} salvos", zh: "已保存 {} 个", n)
+}
+
+/// A colour as `#RRGGBB` (the seven of the shared look, read in the order the old colours page listed them).
+fn color_text(i: usize) -> String {
+    let p = rustshell_common::style::pal();
+    let c = [p.bg, p.line, p.hover, p.active, p.accent, p.text, p.dim][i.min(6)];
+    format!("#{:02X}{:02X}{:02X}", c & 255, c >> 8 & 255, c >> 16 & 255)
+}
+
 fn orient_text() -> String {
     display::orientation().and_then(|o| orient_names().get(o as usize).copied()).unwrap_or("?").into()
 }
@@ -311,6 +404,7 @@ fn orient_names() -> [&'static str; 4] {
 /// Rows whose value is picked from a list (the others act on a click). Screen modes need a second screen.
 fn listed(op: Op) -> bool {
     matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::BarSize | Op::IconSize | Op::BarSide)
+        || matches!(op, Op::Theme | Op::Align | Op::StartPos | Op::Opacity | Op::Look)
         || (matches!(op, Op::Topology) && display::connected() > 1)
 }
 
@@ -366,9 +460,44 @@ fn choices(op: Op) -> Option<(Vec<String>, Option<usize>)> {
             let names = [t!("Снизу", "Bottom", ja: "下", pt: "Inferior", zh: "底部"), t!("Слева", "Left", ja: "左", pt: "Esquerda", zh: "左侧"), t!("Справа", "Right", ja: "右", pt: "Direita", zh: "右侧"), t!("Сверху", "Top", ja: "上", pt: "Superior", zh: "顶部")];
             (names.iter().map(|s| s.to_string()).collect(), Some(cur))
         }
+        Op::Theme => {
+            use rustshell_common::style::{style, ALL};
+            (theme_names().iter().map(|s| s.to_string()).collect(), ALL.iter().position(|&s| s == style()))
+        }
+        Op::StartPos | Op::Opacity | Op::Look | Op::Align => choices_of(op)?,
         _ => return None,
     };
     (!list.0.is_empty()).then_some(list)
+}
+
+/// The two-value lists of the bar's page (kept out of the `match` above so every arm stays short).
+fn choices_of(op: Op) -> Option<(Vec<String>, Option<usize>)> {
+    Some(match op {
+        Op::Align => {
+            let names = [
+                t!("По центру, как в Windows 11", "Centered, like Windows 11", ja: "中央 (Windows 11 風)", pt: "No centro, como no Windows 11", zh: "居中，如同 Windows 11"),
+                t!("Слева, как в Windows 10", "On the left, like Windows 10", ja: "左 (Windows 10 風)", pt: "À esquerda, como no Windows 10", zh: "靠左，如同 Windows 10"),
+            ];
+            (names.iter().map(|s| s.to_string()).collect(), Some(usize::from(rustshell_common::style::align_left())))
+        }
+        Op::StartPos => {
+            let names = [
+                t!("Вместе с кнопками программ", "With the app buttons", ja: "アプリのボタンと一緒", pt: "Junto com os botões dos aplicativos", zh: "与应用按钮在一起"),
+                t!("Отдельно, в самом углу", "On its own, in the corner", ja: "単独で隅に配置", pt: "Sozinho, no canto", zh: "单独放在角落"),
+            ];
+            (names.iter().map(|s| s.to_string()).collect(), Some(usize::from(rustshell_common::style::start_left())))
+        }
+        Op::Opacity => {
+            let v: [u8; 5] = [100, 85, 70, 55, 40];
+            let cur = rustshell_common::style::bar_opacity();
+            (v.iter().map(|p| format!("{p} %")).collect(), v.iter().position(|&p| p == cur))
+        }
+        Op::Look => {
+            let list = rustshell_common::style::themes();
+            (list.iter().map(|th| th.name.clone()).collect(), None)
+        }
+        _ => return None,
+    })
 }
 
 /// Applies entry `i` of `choices(op)`. Display modes are temporary until confirmed (the 15 s countdown in the bottom bar).
@@ -441,6 +570,24 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
         (Op::BarSide, _) => {
             use rustshell_common::style::Side;
             rustshell_common::style::set_side([Side::Bottom, Side::Left, Side::Right, Side::Top][i.min(3)]);
+        }
+        (Op::Theme, _) => {
+            if let Some(&s) = rustshell_common::style::ALL.get(i) {
+                rustshell_common::style::set_style(s);
+                rustshell_common::style::reload(); // this window at once; the bar, the desktop and the dock on their watch tick
+                refresh_fonts(); // a terminal look is monospace
+                unsafe { SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED) };            }
+        }
+        (Op::Align, _) => rustshell_common::style::set_align_left(i == 1),
+        (Op::StartPos, _) => rustshell_common::style::set_start_left(i == 1),
+        (Op::Opacity, _) => rustshell_common::style::set_bar_opacity([100, 85, 70, 55, 40][i.min(4)]),
+        (Op::Look, _) => {
+            if let Some(th) = rustshell_common::style::themes().get(i) {
+                th.apply();
+                rustshell_common::style::reload();
+                refresh_fonts();
+                unsafe { SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED) };
+            }
         }
         (Op::Screen, _) => power::set_timeout(power::Timeout::Screen, i),
         (Op::Sleep, _) => power::set_timeout(power::Timeout::Sleep, i),
@@ -859,21 +1006,21 @@ fn pages() -> Vec<Page> {
                 toggle_row(t!("Тёмная тема для системы", "Dark theme for the system", ja: "システムのダーク テーマ", pt: "Tema escuro para o sistema", zh: "系统深色主题"), PERSONALIZE, "SystemUsesLightTheme", 0, 1),
                 toggle_row(t!("Эффекты прозрачности", "Transparency effects", ja: "透明効果", pt: "Efeitos de transparência", zh: "透明效果"), PERSONALIZE, "EnableTransparency", 1, 1),
                 toggle_row(t!("Акцентный цвет на заголовках окон", "Accent color on title bars", ja: "タイトル バーにアクセント カラーを表示", pt: "Cor de destaque nas barras de título", zh: "标题栏上的强调色"), r"Software\Microsoft\Windows\DWM", "ColorPrevalence", 1, 0),
+                head(t!("Увеличение значков", "Icon magnification", ja: "アイコンの拡大", pt: "Ampliação dos ícones", zh: "图标放大")),
+                Row::Switch(
+                    t!("Значки на панели (Dock) увеличиваются под курсором", "Dock icons grow under the pointer", ja: "ポインター上の Dock のアイコンを拡大", pt: "Os ícones do Dock crescem sob o ponteiro", zh: "Dock 上的图标在鼠标移到时放大").into(),
+                    || Some(rustshell_common::style::dock_magnify()),
+                    Op::DockMag,
+                ),
+                Row::Switch(
+                    t!("Значки рабочего стола увеличиваются под курсором", "Desktop icons grow under the pointer", ja: "ポインター上のデスクトップのアイコンを拡大", pt: "Os ícones da área de trabalho crescem sob o ponteiro", zh: "桌面图标在鼠标移到时放大").into(),
+                    || Some(rustshell_common::style::desk_magnify()),
+                    Op::DeskMag,
+                ),
             ],
         },
-        Page {
-            title: t!("О системе", "About", ja: "バージョン情報", pt: "Sobre", zh: "关于").into(),
-            rows: vec![
-                head(t!("Устройство", "Device", ja: "デバイス", pt: "Dispositivo", zh: "设备")),
-                Row::Info(t!("Имя компьютера", "Computer name", ja: "コンピューター名", pt: "Nome do computador", zh: "计算机名").into(), std::env::var("COMPUTERNAME").unwrap_or_default()),
-                Row::Info(t!("Оперативная память", "Memory", ja: "メモリ", pt: "Memória", zh: "内存").into(), ram),
-                head("Windows"),
-                Row::Info(t!("Выпуск", "Edition", ja: "エディション", pt: "Edição", zh: "发行版").into(), os_name(&reg("ProductName"), build)),
-                Row::Info(t!("Версия", "Version", ja: "バージョン", pt: "Versão", zh: "版本").into(), reg("DisplayVersion")),
-                Row::Info(t!("Сборка", "Build", ja: "ビルド", pt: "Compilação", zh: "内部版本").into(), reg("CurrentBuild")),
-            ],
-        },
-        // what Windows' 任务栏和导航 opens in Settings, as a page of our own: the same switches the bar's gear menu has
+        // what Windows' 任务栏和导航 opens in Settings, as a page of our own: every switch the bar's gear menu used to hold,
+        // since that gear is gone (its files are the ones in the shared style store, read by the bar once a second)
         Page {
             title: t!("Панель задач", "Taskbar", ja: "タスク バー", pt: "Barra de tarefas", zh: "任务栏").into(),
             rows: vec![
@@ -886,11 +1033,68 @@ fn pages() -> Vec<Page> {
                 Row::Cycle(t!("Размер панели", "Bar size", ja: "バーのサイズ", pt: "Tamanho da barra", zh: "任务栏大小").into(), bar_size_text, Op::BarSize),
                 Row::Cycle(t!("Размер значков", "Icon size", ja: "アイコンのサイズ", pt: "Tamanho dos ícones", zh: "图标大小").into(), icon_size_text, Op::IconSize),
                 Row::Cycle(t!("Где панель", "Where the bar is", ja: "バーの位置", pt: "Onde fica a barra", zh: "任务栏位置").into(), bar_side_text, Op::BarSide),
-                Row::Header(t!("Ещё", "Also", ja: "その他", pt: "Também", zh: "另外").into()),
-                Row::Info(
-                    t!("Значок RustShell и меню", "The RustShell mark and its menu", ja: "RustShell マークとメニュー", pt: "A marca RustShell e o seu menu", zh: "RustShell 标志与菜单").into(),
-                    t!("тема, шрифт, цвета, шаблоны", "theme, font, colours, templates", ja: "テーマ、フォント、色、テンプレート", pt: "tema, tipo de letra, cores, modelos", zh: "主题、字体、颜色、模板").into(),
+                Row::Cycle(t!("Кнопки программ", "App buttons", ja: "アプリのボタン", pt: "Botões dos aplicativos", zh: "应用按钮").into(), align_text, Op::Align),
+                Row::Cycle(t!("Кнопка Пуск", "Start button", ja: "スタート ボタン", pt: "Botão Iniciar", zh: "开始按钮").into(), start_pos_text, Op::StartPos),
+                Row::Switch(
+                    t!("Панель на каждом мониторе", "A bar on every monitor", ja: "すべてのモニターにバー", pt: "Uma barra em cada monitor", zh: "每个显示器都有任务栏").into(),
+                    || Some(rustshell_common::style::bar_per_monitor()),
+                    Op::PerMon,
                 ),
+                Row::Switch(
+                    t!("Alt+Tab показывает окна только своего монитора", "Alt+Tab shows only this monitor's windows", ja: "Alt+Tab はそのモニターのウィンドウだけを表示", pt: "Alt+Tab mostra só as janelas do próprio monitor", zh: "Alt+Tab 只显示本显示器上的窗口").into(),
+                    || Some(rustshell_common::style::alttab_per_monitor()),
+                    Op::AltTabMon,
+                ),
+                Row::Switch(
+                    t!("Кнопки перезагрузки и выключения", "Restart and shut down buttons", ja: "再起動とシャットダウンのボタン", pt: "Botões de reiniciar e desligar", zh: "重启和关机按钮").into(),
+                    || Some(rustshell_common::style::power_buttons()),
+                    Op::Power,
+                ),
+                Row::Header(t!("Внешний вид", "Look", ja: "外観", pt: "Aparência", zh: "外观").into()),
+                Row::Cycle(t!("Тема", "Theme", ja: "テーマ", pt: "Tema", zh: "主题").into(), theme_text, Op::Theme),
+                Row::Cycle(t!("Прозрачность панели", "Bar opacity", ja: "バーの不透明度", pt: "Opacidade da barra", zh: "任务栏不透明度").into(), opacity_text, Op::Opacity),
+                Row::Header(t!("Цвета (справа: сейчас)", "Colors (right: what is shown)", ja: "色 (右: 現在)", pt: "Cores (direita: o que aparece)", zh: "颜色（右侧为当前值）").into()),
+                Row::Item(t!("Фон", "Background", ja: "背景", pt: "Fundo", zh: "背景").into(), color_text(0), Cmd::Color(0)),
+                Row::Item(t!("Линии и рамки", "Lines and borders", ja: "線と枠", pt: "Linhas e bordas", zh: "线条与边框").into(), color_text(1), Cmd::Color(1)),
+                Row::Item(t!("Наведение", "Hover", ja: "ホバー", pt: "Passar o mouse", zh: "悬停").into(), color_text(2), Cmd::Color(2)),
+                Row::Item(t!("Нажатие и выбранное", "Pressed and selected", ja: "押下中と選択中", pt: "Pressionado e selecionado", zh: "按下和选中").into(), color_text(3), Cmd::Color(3)),
+                Row::Item(t!("Акцент", "Accent", ja: "アクセント", pt: "Destaque", zh: "强调色").into(), color_text(4), Cmd::Color(4)),
+                Row::Item(t!("Текст", "Text", ja: "テキスト", pt: "Texto", zh: "文本").into(), color_text(5), Cmd::Color(5)),
+                Row::Item(t!("Второстепенный текст", "Secondary text", ja: "補助テキスト", pt: "Texto secundário", zh: "次要文本").into(), color_text(6), Cmd::Color(6)),
+                Row::Item(t!("Вернуть цвета темы", "Back to the theme's colors", ja: "テーマの色に戻す", pt: "Voltar às cores do tema", zh: "恢复主题颜色").into(), String::new(), Cmd::ResetColors),
+                Row::Header(t!("Сохранённые виды", "Saved looks", ja: "保存した外観", pt: "Aparências salvas", zh: "已保存的外观").into()),
+                Row::Cycle(t!("Мои виды", "My looks", ja: "マイ外観", pt: "Minhas aparências", zh: "我的外观").into(), look_text, Op::Look),
+                Row::Item(t!("Запомнить то, что сейчас на экране", "Save what is on screen now", ja: "今の外観を保存", pt: "Salvar o que está na tela agora", zh: "保存当前外观").into(), String::new(), Cmd::SaveLook),
+                Row::Item(t!("Удалить сохранённые виды", "Delete the saved looks", ja: "保存した外観を削除", pt: "Excluir as aparências salvas", zh: "删除已保存的外观").into(), String::new(), Cmd::DelLook),
+                Row::Header(t!("Окна", "Windows", ja: "ウィンドウ", pt: "Janelas", zh: "窗口").into()),
+                Row::Switch(
+                    t!("Прилипают к краям экрана и друг к другу", "Snap to screen edges and to each other", ja: "画面の端やほかのウィンドウに吸着", pt: "Grudam nas bordas da tela e umas nas outras", zh: "吸附到屏幕边缘和其他窗口").into(),
+                    || Some(rustshell_common::style::stick()),
+                    Op::Stick,
+                ),
+                Row::Info(t!("Разложить открытые окна плиткой", "Tile the open windows", ja: "開いているウィンドウを並べて表示", pt: "Organizar as janelas abertas lado a lado", zh: "平铺打开的窗口").into(), "Ctrl+Alt+T".into()),
+                Row::Header(t!("Ещё", "Also", ja: "その他", pt: "Também", zh: "另外").into()),
+                Row::Item(t!("Сбросить всё по умолчанию", "Reset everything to defaults", ja: "すべて初期設定に戻す", pt: "Restaurar tudo ao padrão", zh: "将所有设置恢复默认").into(), t!("тема, цвета, панель", "theme, colours, bar", ja: "テーマ、色、バー", pt: "tema, cores, barra", zh: "主题、颜色、任务栏").into(), Cmd::ResetAll),
+            ],
+        },
+        // last, the way Windows keeps it: what this shell is, where it comes from, and the machine it runs on
+        Page {
+            title: t!("О системе", "About", ja: "バージョン情報", pt: "Sobre", zh: "关于").into(),
+            rows: vec![
+                head("RustShell"),
+                Row::Info(t!("Версия", "Version", ja: "バージョン", pt: "Versão", zh: "版本").into(), shell_version()),
+                Row::Info(t!("Разработчик", "Developer", ja: "開発者", pt: "Desenvolvedor", zh: "开发者").into(), "lijinjie2022".into()),
+                Row::Item(t!("Репозиторий на GitHub", "GitHub repository", ja: "GitHub リポジトリ", pt: "Repositório no GitHub", zh: "GitHub 仓库").into(), "github.com/lijinjie2022/rustshell".into(), Cmd::Link("https://github.com/lijinjie2022/rustshell")),
+                Row::Item(t!("Вопросы и предложения", "Issues and requests", ja: "問題と要望", pt: "Problemas e pedidos", zh: "问题与建议").into(), "…/rustshell/issues".into(), Cmd::Link("https://github.com/lijinjie2022/rustshell/issues")),
+                Row::Info(t!("Основа", "Based on", ja: "ベース", pt: "Baseado em", zh: "基于上游").into(), "Lemxy/WinRust".into()),
+                Row::Info(t!("Лицензия", "License", ja: "ライセンス", pt: "Licença", zh: "许可证").into(), "MIT OR Apache-2.0".into()),
+                head(t!("Устройство", "Device", ja: "デバイス", pt: "Dispositivo", zh: "设备")),
+                Row::Info(t!("Имя компьютера", "Computer name", ja: "コンピューター名", pt: "Nome do computador", zh: "计算机名").into(), std::env::var("COMPUTERNAME").unwrap_or_default()),
+                Row::Info(t!("Оперативная память", "Memory", ja: "メモリ", pt: "Memória", zh: "内存").into(), ram),
+                head("Windows"),
+                Row::Info(t!("Выпуск", "Edition", ja: "エディション", pt: "Edição", zh: "发行版").into(), os_name(&reg("ProductName"), build)),
+                Row::Info(t!("Версия", "Version", ja: "バージョン", pt: "Versão", zh: "版本").into(), reg("DisplayVersion")),
+                Row::Info(t!("Сборка", "Build", ja: "ビルド", pt: "Compilação", zh: "内部版本").into(), reg("CurrentBuild")),
             ],
         },
     ]
@@ -937,8 +1141,8 @@ const ICONS: [(&str, u32); 10] = [
     ("\u{E71D}", rgb(255, 159, 10)),
     ("\u{E895}", rgb(52, 199, 89)),
     ("\u{E771}", rgb(191, 90, 242)),
-    ("\u{E946}", rgb(142, 142, 147)),
     ("\u{E7C4}", rgb(0, 165, 190)),
+    ("\u{E946}", rgb(142, 142, 147)),
 ];
 
 /// Fills `r`; `d` is the corner diameter (0 = square corners). Rounded shapes go through GDI+ for smooth edges;
@@ -1067,6 +1271,28 @@ fn arr_box(a: &App, cw: i32) -> Option<RECT> {
 /// The most the rows of `rows` rows can be scrolled in a client area `ch` px high (logical px).
 fn max_scroll(rows: usize, ch: i32) -> i32 {
     (ROWS_TOP + ROW_H * rows as i32 + 24 - ch).max(0)
+}
+
+/// The rows' scrollbar as (track, thumb) in device px, or None when the page fits and there is nothing to scroll: a thin
+/// pill in the gutter right of the content column, as wide as the column's own margin, so a long page visibly says so.
+fn sbar_geom(a: &App, cw: i32, ch: i32) -> Option<(RECT, RECT)> {
+    let rows = a.pages.get(a.page)?.rows.len();
+    let p = |v: i32| v * a.dpi / 96;
+    let chl = ch * 96 / a.dpi.max(1);
+    let max = max_scroll(rows, chl);
+    if max <= 0 || chl < ROWS_TOP + ROW_H {
+        return None;
+    }
+    let (_, cr) = col(cw, a.dpi);
+    let x = (cr + p(10)).min(cw - p(12));
+    let (top, bot) = (p(ROWS_TOP - 4), ch - p(84)); // from under the title to above the floating bar
+    if bot - top < p(60) {
+        return None;
+    }
+    let view = (chl - ROWS_TOP - 24) as f32;
+    let th = (((bot - top) as f32 * view / (view + max as f32)) as i32).clamp(p(44), bot - top);
+    let y = top + ((bot - top - th) as f32 * a.scroll as f32 / max as f32) as i32;
+    Some((RECT { left: x, top, right: x + p(8), bottom: bot }, RECT { left: x, top: y, right: x + p(8), bottom: y + th }))
 }
 
 /// Paints the title bar and border in the style's colours (Windows 11; older Windows ignores the calls and keeps its own).
@@ -1313,6 +1539,11 @@ unsafe fn paint(hwnd: HWND) {
                 }
             }
             RestoreDC(mem, saved);
+            // the page's scrollbar: a quiet track, a thumb that darkens while it is dragged
+            if let Some((tr, th)) = sbar_geom(a, cw, ch) {
+                shape(mem, tr, mix(t.fg, t.bg, 0.88), tr.right - tr.left);
+                shape(mem, th, mix(t.fg, t.bg, if a.sbar.is_some() { 0.35 } else { 0.55 }), th.right - th.left);
+            }
             // the floating bar at the bottom: a display change to confirm, a prompt, or a Wi-Fi message
             let (r, e) = bar(cw, ch, a.dpi);
             let rad = rd(14) * 2;
@@ -1483,8 +1714,43 @@ unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
             }
         }
         Op::Autohide => {
-            // the bar hides itself until the pointer reaches its edge; its gear menu flips the same switch
+            // the bar hides itself until the pointer reaches its edge
             rustshell_common::style::set_autohide(!rustshell_common::style::autohide());
+            ping();
+        }
+        // the four of the RustShell bar that the gear menu used to hold: one writer, one file, the bar watches it
+        Op::DockMag => {
+            rustshell_common::style::set_dock_magnify(!rustshell_common::style::dock_magnify());
+            ping();
+        }
+        Op::DeskMag => {
+            rustshell_common::style::set_desk_magnify(!rustshell_common::style::desk_magnify());
+            ping();
+        }
+        Op::Stick => {
+            rustshell_common::style::set_stick(!rustshell_common::style::stick());
+            ping();
+        }
+        Op::PerMon => {
+            let on = !rustshell_common::style::bar_per_monitor();
+            rustshell_common::style::set_bar_per_monitor(on);
+            if !on {
+                note(t!(
+                    "Панель остаётся только на основном мониторе.",
+                    "The bar stays on the main monitor only.",
+                    ja: "バーはメインモニターだけに残ります。",
+                    pt: "A barra fica só no monitor principal.",
+                    zh: "任务栏只保留在主显示器上。"
+                ).to_string());
+            }
+            ping();
+        }
+        Op::AltTabMon => {
+            rustshell_common::style::set_alttab_per_monitor(!rustshell_common::style::alttab_per_monitor());
+            ping();
+        }
+        Op::Power => {
+            rustshell_common::style::set_power_buttons(!rustshell_common::style::power_buttons());
             ping();
         }
         Op::HotName => unsafe { open_prompt(_hwnd, Prompt::HotName) },
@@ -1595,6 +1861,49 @@ fn once_more(label: &str) -> bool {
     })
 }
 
+/// The installed RustShell's version: the uninstall entry the installer writes, else the file the updater keeps.
+fn shell_version() -> String {
+    let v = sys::string(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\RustShell", "DisplayVersion").unwrap_or_default();
+    if !v.trim().is_empty() {
+        return v.trim().to_string();
+    }
+    let dir = std::env::var("ProgramFiles").map(|p| std::path::PathBuf::from(p).join("RustShell")).unwrap_or_else(|_| std::path::PathBuf::from(r"C:\Program Files\RustShell"));
+    std::fs::read_to_string(dir.join("version.txt")).map(|s| s.trim().to_string()).ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "—".into())
+}
+
+/// Opens a web page in whatever the system uses for it (the Git link of the About page).
+fn open_url(url: &str) {
+    let (verb, target) = (wide("open"), wide(url));
+    unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), target.as_ptr(), null(), null(), SW_SHOWNORMAL) };
+}
+
+/// The Windows colour dialog for one of the seven colours of the shared look, starting at the colour on screen.
+unsafe fn pick_color(hwnd: HWND, i: usize) -> Option<u32> {
+    use windows_sys::Win32::UI::Controls::Dialogs::{CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
+    let p = rustshell_common::style::pal();
+    let now = [p.bg, p.line, p.hover, p.active, p.accent, p.text, p.dim][i.min(6)];
+    static CUST: Mutex<[u32; 16]> = Mutex::new([0xFFFFFF; 16]);
+    let mut cust = CUST.lock().unwrap();
+    unsafe {
+        let mut cc: CHOOSECOLORW = std::mem::zeroed();
+        cc.lStructSize = std::mem::size_of::<CHOOSECOLORW>() as u32;
+        cc.hwndOwner = hwnd;
+        cc.rgbResult = now;
+        cc.lpCustColors = cust.as_mut_ptr();
+        cc.Flags = CC_RGBINIT | CC_FULLOPEN;
+        (ChooseColorW(&mut cc) != 0).then_some(cc.rgbResult)
+    }
+}
+
+/// Keeps the look on screen under a name of its own (the same naming the gear menu's saved-looks page used).
+fn save_look() {
+    let mut list = rustshell_common::style::themes();
+    let name = |n: usize| tf!("Шаблон {}", "Template {}", ja: "テンプレート {}", pt: "Modelo {}", zh: "模板 {}", n);
+    let n = (1..).find(|&n| !list.iter().any(|t| t.name == name(n))).unwrap_or(1);
+    list.push(rustshell_common::style::Theme::current(&name(n)));
+    rustshell_common::style::save_themes(&list);
+}
+
 /// What a click on an `Item` row does.
 unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
     unsafe {
@@ -1609,6 +1918,20 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
             Cmd::BtUnpair(id) => {
                 if once_more(label) {
                     bt::unpair(id, ping);
+                }
+            }
+            Cmd::DelLook => {
+                if once_more(label) {
+                    rustshell_common::style::save_themes(&[]);
+                    say(t!("Сохранённые виды удалены", "Saved looks deleted", ja: "保存した外観を削除しました", pt: "Aparências salvas excluídas", zh: "已删除保存的外观").into());
+                }
+            }
+            Cmd::ResetAll => {
+                if once_more(label) {
+                    rustshell_common::style::reset_all();
+                    rustshell_common::style::reload();
+                    refresh_fonts();
+                    say(t!("Всё вернулось к настройкам по умолчанию", "Everything is back to its defaults", ja: "すべて初期設定に戻しました", pt: "Tudo voltou ao padrão", zh: "已恢复全部默认设置").into());
                 }
             }
             c => {
@@ -1656,7 +1979,15 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                         wu::install(ping);
                         ping();
                     }
-                    Cmd::Uninstall(_) | Cmd::BtUnpair(_) => {}
+                    Cmd::Link(url) => open_url(url),
+                    Cmd::Color(i) => {
+                        if let Some(c) = pick_color(hwnd, i as usize) {
+                            rustshell_common::style::set_custom_color(i as usize, Some(c));
+                        }
+                    }
+                    Cmd::ResetColors => rustshell_common::style::reset_custom(),
+                    Cmd::SaveLook => save_look(),
+                    Cmd::Uninstall(_) | Cmd::BtUnpair(_) | Cmd::DelLook | Cmd::ResetAll => {}
                 }
             }
         }
@@ -2054,6 +2385,23 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 0
             }
             WM_MOUSEMOVE => {
+                if APP.with_borrow(|a| a.sbar).is_some() {
+                    // the rows follow the thumb: the pointer keeps its offset, the track maps onto what can be scrolled
+                    let (mut rc, dpi) = (std::mem::zeroed::<RECT>(), APP.with_borrow(|a| a.dpi));
+                    GetClientRect(hwnd, &mut rc);
+                    let y = (lp >> 16) as i16 as i32;
+                    APP.with_borrow_mut(|a| {
+                        let grab = a.sbar.unwrap_or(0);
+                        let Some((tr, th)) = sbar_geom(a, rc.right, rc.bottom) else { return };
+                        let rows = a.pages.get(a.page).map_or(0, |pg| pg.rows.len());
+                        let max = max_scroll(rows, rc.bottom * 96 / dpi.max(1));
+                        let span = (tr.bottom - tr.top - (th.bottom - th.top)).max(1);
+                        a.scroll = ((y - grab - tr.top) as f32 * max as f32 / span as f32).round() as i32;
+                        a.scroll = a.scroll.clamp(0, max);
+                    });
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if let Some(src) = APP.with_borrow(|a| a.drag) {
                     let (mut rc, dpi) = (std::mem::zeroed::<RECT>(), APP.with_borrow(|a| a.dpi));
                     GetClientRect(hwnd, &mut rc);
@@ -2112,6 +2460,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             WM_LBUTTONUP => {
                 ReleaseCapture();
+                if APP.with_borrow_mut(|a| a.sbar.take()).is_some() {
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 let dropped = APP.with_borrow_mut(|a| {
                     a.drag = None;
                     a.arr.take().map(|d| (d, a.layout.clone()))
@@ -2145,6 +2497,31 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     if let Some((op, i)) = picked {
                         choose(hwnd, op, i);
                     }
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
+                // the scrollbar: a click on the thumb grabs it, one on the track jumps there and grabs it too
+                let grabbed = APP.with_borrow_mut(|a| {
+                    let (tr, th) = sbar_geom(a, rc.right, rc.bottom)?;
+                    if x < tr.left - (a.dpi * 4 / 96) || x > tr.right + (a.dpi * 4 / 96) || y < tr.top || y > tr.bottom {
+                        return None;
+                    }
+                    let grab = if y >= th.top && y <= th.bottom {
+                        y - th.top
+                    } else {
+                        let rows = a.pages.get(a.page).map_or(0, |pg| pg.rows.len());
+                        let max = max_scroll(rows, rc.bottom * 96 / a.dpi.max(1));
+                        let span = (tr.bottom - tr.top - (th.bottom - th.top)).max(1);
+                        let mid = (th.bottom - th.top) / 2;
+                        a.scroll = ((y - mid - tr.top) as f32 * max as f32 / span as f32).round() as i32;
+                        a.scroll = a.scroll.clamp(0, max);
+                        mid
+                    };
+                    a.sbar = Some(grab);
+                    Some(())
+                });
+                if grabbed.is_some() {
+                    SetCapture(hwnd);
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
@@ -2358,7 +2735,7 @@ mod tests {
         assert_eq!(os_name("Windows 10 Pro", 26100), "Windows 11 Pro");
         assert_eq!(os_name("Windows 10 Pro", 19045), "Windows 10 Pro");
         assert_eq!(gb(16 << 30), "16.0 GB");
-        assert_eq!((page_for("ms-settings:about"), page_for("more"), page_for("ms-settings:display"), page_for("")), (8, 0, 0, 0));
+        assert_eq!((page_for("ms-settings:about"), page_for("more"), page_for("ms-settings:display"), page_for("")), (9, 0, 0, 0));
         assert_eq!((page_for("ms-settings:sound"), page_for("ms-settings:personalization-colors")), (1, 7));
         assert_eq!((page_for("bluetooth"), page_for("apps"), page_for("update"), page_for("network")), (BT_PAGE, APPS_PAGE, WU_PAGE, NET_PAGE));
         assert_eq!((page_for("ms-settings:powersleep"), page_for("ms-settings:storagesense")), (2, 2));

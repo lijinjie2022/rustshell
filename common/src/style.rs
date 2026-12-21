@@ -869,3 +869,108 @@ pub fn set_alttab_per_monitor(on: bool) {
         let _ = std::fs::write(f, if on { "1" } else { "0" });
     }
 }
+
+fn appdata(name: &str) -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join(name))
+}
+
+/// A flag that is on unless its file says 0: the magnifications were there before the switch that turns them off.
+fn on_unless_zero(f: Option<PathBuf>) -> bool {
+    f.and_then(|f| std::fs::read_to_string(f).ok()).is_none_or(|s| s.trim() != "0")
+}
+
+fn write_file(f: Option<PathBuf>, text: &str) -> bool {
+    f.is_some_and(|f| {
+        let _ = std::fs::create_dir_all(f.parent().unwrap());
+        std::fs::write(f, text).is_ok()
+    })
+}
+
+/// The hovered Dock icon grows to twice its size (#dock). On unless %ProgramData%\RustShell\dock-magnify.txt says 0.
+pub fn dock_magnify() -> bool {
+    if now_ms().saturating_sub(DOCK_MAG_AT.load(Relaxed)) > 1000 {
+        DOCK_MAG.store(on_unless_zero(mag_file("dock-magnify.txt")) as u8, Relaxed);
+        DOCK_MAG_AT.store(now_ms(), Relaxed);
+    }
+    DOCK_MAG.load(Relaxed) == 1
+}
+
+pub fn set_dock_magnify(on: bool) {
+    DOCK_MAG.store(on as u8, Relaxed);
+    DOCK_MAG_AT.store(now_ms(), Relaxed);
+    write_file(mag_file("dock-magnify.txt"), if on { "1" } else { "0" });
+}
+
+/// The same for the icons of the desktop. On unless %ProgramData%\RustShell\desk-magnify.txt says 0.
+pub fn desk_magnify() -> bool {
+    if now_ms().saturating_sub(DESK_MAG_AT.load(Relaxed)) > 1000 {
+        DESK_MAG.store(on_unless_zero(mag_file("desk-magnify.txt")) as u8, Relaxed);
+        DESK_MAG_AT.store(now_ms(), Relaxed);
+    }
+    DESK_MAG.load(Relaxed) == 1
+}
+
+pub fn set_desk_magnify(on: bool) {
+    DESK_MAG.store(on as u8, Relaxed);
+    DESK_MAG_AT.store(now_ms(), Relaxed);
+    write_file(mag_file("desk-magnify.txt"), if on { "1" } else { "0" });
+}
+
+fn mag_file(name: &str) -> Option<PathBuf> {
+    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("RustShell").join(name))
+}
+
+static DOCK_MAG: AtomicU8 = AtomicU8::new(1);
+static DOCK_MAG_AT: AtomicU64 = AtomicU64::new(0);
+static DESK_MAG: AtomicU8 = AtomicU8::new(1);
+static DESK_MAG_AT: AtomicU64 = AtomicU64::new(0);
+
+static STICK: AtomicU8 = AtomicU8::new(0);
+static STICK_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Windows snap to the screen edges and to each other (off unless %APPDATA%\topbar-stick.txt says 1). Re-read once a second.
+pub fn stick() -> bool {
+    if now_ms().saturating_sub(STICK_AT.load(Relaxed)) > 1000 {
+        STICK.store(appdata("topbar-stick.txt").and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|s| s.trim() == "1") as u8, Relaxed);
+        STICK_AT.store(now_ms(), Relaxed);
+    }
+    STICK.load(Relaxed) == 1
+}
+
+pub fn set_stick(on: bool) {
+    STICK.store(on as u8, Relaxed);
+    STICK_AT.store(now_ms(), Relaxed);
+    write_file(appdata("topbar-stick.txt"), if on { "1" } else { "0" });
+}
+
+/// The restart and shut-down buttons of the bar's pill (on unless %APPDATA%\topbar-no-power.txt exists).
+pub fn power_buttons() -> bool {
+    !appdata("topbar-no-power.txt").is_some_and(|f| f.exists())
+}
+
+pub fn set_power_buttons(on: bool) {
+    let f = appdata("topbar-no-power.txt");
+    if on {
+        if let Some(f) = f {
+            let _ = std::fs::remove_file(f);
+        }
+    } else {
+        write_file(f, "1");
+    }
+}
+
+/// A bar on every monitor (on unless %APPDATA%\topbar-primary-only.txt exists).
+pub fn bar_per_monitor() -> bool {
+    !appdata("topbar-primary-only.txt").is_some_and(|f| f.exists())
+}
+
+pub fn set_bar_per_monitor(on: bool) {
+    let f = appdata("topbar-primary-only.txt");
+    if on {
+        if let Some(f) = f {
+            let _ = std::fs::remove_file(f);
+        }
+    } else {
+        write_file(f, "1");
+    }
+}

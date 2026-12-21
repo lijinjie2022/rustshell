@@ -28,6 +28,7 @@ mod jobs; // our own copier, ZIP packer, ZIP/7z unpacker (background, progress i
 mod shellwin; // registers the window as a shell window: "Show in folder" from other apps selects the file
 mod menu; // the folder's own menu, painted in our colours
 mod preview; // the picture next to the pointer over pictures and videos
+mod deskmag; // the desktop icon under the pointer grows and names itself, as in the dock
 mod power; // the desktop's Alt+F4: shut down, restart, sleep, sign out
 mod ui; // the look: palette, painted tabs / toolbar / address pill / status line, dark theme
 mod recycle; // rust-explorer --bin: the Recycle Bin window (restore, delete, empty) without Explorer
@@ -1164,6 +1165,7 @@ fn set_icons_hidden(hide: bool) {
     let m = icons_marker();
     if hide { if let Some(d) = m.parent() { let _ = fs::create_dir_all(d); } let _ = fs::write(&m, "1"); } else { let _ = fs::remove_file(&m); }
     let list = ST.with_borrow(|st| st.list);
+    deskmag::cancel(); // its copy and name hang over the cells that are going away
     unsafe { ShowWindow(list, if hide { SW_HIDE } else { SW_SHOW }) };
 }
 
@@ -3445,6 +3447,7 @@ mod desk {
     }
 
     pub fn relayout(list: HWND) {
+        crate::deskmag::cancel(); // the cells are about to move under the copy
         let names = names();
 
         // not filled yet: saving now would wipe the saved positions
@@ -5103,6 +5106,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                         // the boxes' titles answer to the mouse before the list does (drag them, right-click them)
                         desk::fences_init();
                         desk::hook_list(list);
+                        deskmag::attach(list); // the hover copy grows out of the cell, above the list
                         desk::fences_show(h);
                     }
                 apply_view(h, false); // the saved view; the rows are listed once, by load() below

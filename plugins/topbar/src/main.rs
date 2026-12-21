@@ -146,8 +146,7 @@ const VOL_I: i32 = -8;
 const BAT_I: i32 = -9;
 const TAPP: i32 = -1000;
 const SHOWDESK: i32 = -13; // the thin strip right of the clock: show desktop (#87)
-const GEAR: i32 = -12; // the gear at the left end: the Style menu
-const GEAR_X: (i32, i32) = (6, 36); // its left edge and width, before scaling (sc() is applied where used)
+const EDGE: i32 = 6; // the bar's margin at its left end, before scaling: where Start (or the group) begins now that the gear is gone
 const POW_R: i32 = -15; // Restart button next to the clock (#173)
 const POW_S: i32 = -16; // Shut down button
 // The right group: the language label, then one pill with the wifi, the volume and (on a laptop) the battery with its
@@ -526,7 +525,6 @@ unsafe fn tip_text(h: i32) -> String {
         POW_S => t!("Завершение работы", "Shut down", ja: "シャットダウン", pt: "Desligar", zh: "关机").into(),
         0 => "Start".into(),
         TAPP => "Hidden icons".into(),
-        GEAR => t!("Стиль", "Style", ja: "スタイル", pt: "Estilo", zh: "样式").into(),
         appmenu::CLOSE => t!("Закрыть", "Close", ja: "閉じる", pt: "Fechar", zh: "关闭").into(),
         appmenu::MINI => t!("Свернуть", "Minimize", ja: "しまう", pt: "Minimizar", zh: "最小化").into(),
         appmenu::ZOOM => t!("Развернуть", "Zoom", ja: "拡大/縮小", pt: "Ampliar", zh: "缩放").into(),
@@ -1788,21 +1786,10 @@ fn refresh_status() {
 
 // ---------- Restart and Shut down on the bar (#173): one pill between the system group and the clock ----------
 
-fn power_off_marker() -> PathBuf {
-    appdata_file("topbar-no-power.txt")
-}
-
-/// The buttons of the pill; none when switched off in the bar's settings (#208), and the pill takes no room then.
+/// The buttons of the pill; none when switched off in the bar's settings (#208), and the pill takes no room then. The
+/// switch itself lives in the shared style store: Settings shows it too, and it is read on every paint.
 fn power_keys() -> &'static [i32] {
-    if power_off_marker().exists() { &[] } else { &[POW_R, POW_S] }
-}
-
-pub(crate) fn power_shown() -> bool {
-    !power_keys().is_empty()
-}
-
-pub(crate) fn set_power_shown(on: bool) {
-    let _ = if on { std::fs::remove_file(power_off_marker()) } else { std::fs::write(power_off_marker(), "1") };
+    if rustshell_common::style::power_buttons() { &[POW_R, POW_S] } else { &[] }
 }
 
 /// Restart or shut down after a confirmation, so a stray click does not end the session.
@@ -2116,7 +2103,6 @@ unsafe fn paint_power(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, cell: impl 
 }
 
 struct Layout {
-    gear_x: i32,  // Style/Bar settings gear: far left normally, or right of Start when start_left is on
     start_x: i32, // Start (Windows) button: far left corner when start_left is on, or in the main group
     x0: i32,      // first slot of the main group: Search, Task View, then Start (unless start_left) and apps
     bw: i32,
@@ -2134,8 +2120,16 @@ impl Layout {
         if i == 0 {
             self.start_x
         } else {
-            let lead = if i18n::style::start_left() { LEAD - 1 } else { LEAD };
-            self.x0 + (i + lead) * (self.bw + self.gap)
+            let sl = i18n::style::start_left();
+            let lead = if sl { LEAD - 1 } else { LEAD };
+            let x = self.x0 + (i + lead) * (self.bw + self.gap);
+            // start_left: Start takes the corner, Search and Task View follow it, and the menu titles stand between
+            // Task View and the first app button (as right of the Apple logo on a Mac)
+            if sl && self.menu.1 > self.menu.0 && self.menu.0 > 0 {
+                x + (self.menu.1 - self.menu.0) + self.gap
+            } else {
+                x
+            }
         }
     }
 }
@@ -2221,21 +2215,21 @@ fn layout(w: i32) -> Layout {
     // ...but never so far right that the windows' buttons run into the tray: then the whole row shifts left
     let right_limit = w - margin - (group_n * (bw + gap) - gap);
     let centered = (w - (fixed * (bw + gap) - gap)) / 2;
-    let (start_left_x, gear_x) = if sl {
-        let sx = sc(GEAR_X.0);
+    let (start_left_x, left_min) = if sl {
+        let sx = sc(EDGE);
         (sx, sx + bw + gap)
     } else {
-        (0, sc(GEAR_X.0))
+        (0, sc(EDGE))
     };
-    let left_min = gear_x + sc(GEAR_X.1 + 6);
-    let x0 = if i18n::style::align_left() || dockbar::wanted() { 0 } else { centered }.min(right_limit).max(left_min); // clear of the gear (and Start if pinned left)
+    let x0 = if i18n::style::align_left() || dockbar::wanted() { 0 } else { centered }.min(right_limit).max(left_min); // clear of Start when it is pinned left
     let start_x = if sl { start_left_x } else { x0 + LEAD * (bw + gap) };
-    // the macOS menu titles stand right after Start, as on a Mac (they take no slot: they are text, not buttons)
-    let menu_x = start_x + bw + gap;
+    // the macOS menu titles stand right after Start, as on a Mac (they take no slot: they are text, not buttons); with
+    // Start pinned in the corner, Search and Task View stand between the two, so the titles follow them
+    let menu_x = if sl { x0 + LEAD * (bw + gap) } else { start_x + bw + gap };
     // a window that paints its menu row inside itself keeps that row exactly where the app has it: the titles are shown
-    // there, and what would stand over them - the gear, search, Task View and the pins - steps aside while it is in front
+    // there, and what would stand over them - search, Task View, Start and the pins - steps aside while it is in front
     let aside = -sc(4000);
-    let (gear_x, start_x, x0) = if appmenu::anchored() { (aside, aside, aside) } else { (gear_x, start_x, x0) };
+    let (start_x, x0) = if appmenu::anchored() { (aside, aside) } else { (start_x, x0) };
     let menu = if !menubar::wanted() {
         (0, 0)
     } else if appmenu::anchored() {
@@ -2244,7 +2238,7 @@ fn layout(w: i32) -> Layout {
     } else {
         (menu_x, menu_x + menubar::width())
     };
-    Layout { gear_x, start_x, x0, bw, gap, power, apps, sys, wid, clock, menu }
+    Layout { start_x, x0, bw, gap, power, apps, sys, wid, clock, menu }
 }
 
 unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
@@ -2253,15 +2247,8 @@ unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
     // a side bar runs the same layout along its height
     let (x, l) = if vert() { (y, layout(r.bottom)) } else { (x, layout(r.right)) };
     let sl = i18n::style::start_left();
-    if sl {
-        if x < l.start_x + l.bw {
-            return 0; // Start reaches all the way to the screen corner
-        }
-        if x >= l.gear_x && x < l.gear_x + sc(GEAR_X.1) {
-            return GEAR;
-        }
-    } else if x < l.gear_x + sc(GEAR_X.1) {
-        return GEAR;
+    if sl && x < l.start_x + l.bw {
+        return 0; // Start reaches all the way to the screen corner
     }
     if x >= l.clock.1 {
         return SHOWDESK;
@@ -2293,9 +2280,23 @@ unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
     if let Some(id) = appmenu::hit_buttons(x) {
         return id;
     }
-    let n = if dockbar::wanted() { 1 } else { BTNS.with_borrow(|b| b.len()) as i32 } + LEAD - i32::from(sl);
-    let (d, i) = (x - l.x0, (x - l.x0) / (l.bw + l.gap));
-    if d < 0 || d % (l.bw + l.gap) >= l.bw || i >= n { NONE } else if i == 0 { SEARCH } else if i == 1 { TASKVIEW } else { i - LEAD + i32::from(sl) }
+    // search, Task View, then the buttons (Start first unless it is pinned left): each one where it is painted
+    let btns = if dockbar::wanted() { 1 } else { BTNS.with_borrow(|b| b.len()) as i32 };
+    for i in 0..btns.max(0) {
+        let bx = l.btn_pos(i);
+        if x >= bx && x < bx + l.bw {
+            return i;
+        }
+    }
+    let search = l.x0;
+    if x >= search && x < search + l.bw {
+        return SEARCH;
+    }
+    let tv = l.x0 + l.bw + l.gap;
+    if x >= tv && x < tv + l.bw {
+        return TASKVIEW;
+    }
+    NONE
 }
 
 // ---------- animation ----------
@@ -2735,6 +2736,39 @@ thread_local! {
 }
 
 /// Repaints (GDI+, the costly part) only when something shown changed; `tick`: every 10th tick anyway as a safety net.
+thread_local! {
+    // what the bar was drawn with: style, bar and icon size, side, opacity, the palette, and where Start and the app
+    // buttons stand (the latter two move without any size or colour changing)
+    static LOOK: Cell<Option<(u8, u8, u8, u8, u8, u32, u32, u32, u8, u8)>> = const { Cell::new(None) };
+}
+
+/// The gear menu that used to hold these switches is gone: the Settings window now writes the same shared style store, so
+/// the bar compares what it draws with once a second and redoes what a click there used to do — refetch the icons at a new
+/// size, then re-place, re-transparent and repaint the bar.
+unsafe fn watch_style() {
+    let p = pal();
+    let now = (
+        i18n::style::style() as u8,
+        i18n::style::bar_size(),
+        i18n::style::icon_size(),
+        i18n::style::side() as u8,
+        i18n::style::bar_opacity(),
+        p.bg,
+        p.line,
+        p.accent,
+        u8::from(i18n::style::start_left()),
+        u8::from(i18n::style::align_left()),
+    );
+    let Some(before) = LOOK.replace(Some(now)) else { return }; // the first tick only records what it found
+    if before == now {
+        return;
+    }
+    if before.1 != now.1 || before.2 != now.2 {
+        reload_icons(); // the class sets the buttons' base size too: refetch them, or the old icons turn to mush
+    }
+    relook(true);
+}
+
 unsafe fn repaint_if_changed(hwnd: HWND, tick: bool) {
     let (last, quiet) = SIG.get();
     let s = view_sig();
@@ -2812,7 +2846,7 @@ unsafe fn clock_texts_of(locale: u32) -> (String, String) {
     (String::from_utf16_lossy(&a[..n]), String::from_utf16_lossy(&b[..m]))
 }
 
-/// The side bar: the same layout as the bottom one, run along the height (top to bottom: gear, search, Start, pins and windows,
+/// The side bar: the same layout as the bottom one, run along the height (top to bottom: search, Start, pins and windows,
 /// tray, system, clock), icons only.
 unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     let [f_txt, f_small, f_glyph, f_bold] = fonts;
@@ -2825,11 +2859,6 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     let active_bg = mix(pal().active, pal().accent, 0.12);
     let cell = |y: i32, len: i32| RECT { left: lft, top: y, right: rgt, bottom: y + len };
     let dim = mix(pal().dim, pal().text, 0.5);
-
-    let gr = cell(l.gear_x, sc(GEAR_X.1));
-    glow(dc, GEAR, hot == GEAR, gr, pal().bg, pal().hover, sc(8));
-    SelectObject(dc, f_glyph);
-    text(dc, "\u{E713}", gr, if hot == GEAR { pal().text } else { dim }, DT_CENTER);
 
     let sb = cell(l.x0, l.bw);
     glow(dc, SEARCH, hot == SEARCH, sb, pal().bg, pal().hover, sc(8));
@@ -3056,12 +3085,6 @@ unsafe fn paint(hwnd: HWND) {
     let cell = |x: i32, w: i32| RECT { left: x, top, right: x + w, bottom: bot };
     let hot = HOT.get();
     let active_bg = mix(pal().active, pal().accent, 0.12); // the focused app's button: a hint of the accent, not plain grey
-
-    // the gear: the Style menu
-    let gr = RECT { left: l.gear_x, top, right: l.gear_x + sc(GEAR_X.1), bottom: bot };
-    glow(dc, GEAR, hot == GEAR, gr, pal().bg, pal().hover, sc(8));
-    SelectObject(dc, f_glyph);
-    text(dc, "\u{E713}", gr, if hot == GEAR { pal().text } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
 
     // search button (left of Start)
     let sb = RECT { left: l.x0, top, right: l.x0 + l.bw, bottom: bot };
@@ -3778,22 +3801,10 @@ unsafe extern "system" fn snap_proc(_: windows_sys::Win32::UI::Accessibility::HW
 thread_local! {
     static DRAG_SIZE: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
 }
-static STICK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0xFF); // 0 off, 1 on, 0xFF not read yet
-
-fn stick_file() -> PathBuf {
-    appdata_file("topbar-stick.txt")
-}
-
+/// Windows snap to the screen edges and to each other. Kept in the shared style store (%APPDATA%\topbar-stick.txt), so
+/// Settings can flip the same switch, and re-read once a second: a change there must not wait for the next logon.
 pub(crate) fn stick() -> bool {
-    if STICK.load(Relaxed) == 0xFF {
-        STICK.store(std::fs::read_to_string(stick_file()).is_ok_and(|s| s.trim() == "1") as u8, Relaxed);
-    }
-    STICK.load(Relaxed) == 1
-}
-
-pub(crate) fn set_stick(on: bool) {
-    STICK.store(on as u8, Relaxed);
-    let _ = std::fs::write(stick_file(), if on { "1" } else { "0" });
+    rustshell_common::style::stick()
 }
 
 /// Would the edge snap above take this drop (the pointer on a screen edge)?
@@ -3934,7 +3945,6 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
         }
         SHOWDESK if left => rustshell_common::desktop::toggle(),
         POW_R | POW_S if left => power_click(h),
-        GEAR => style_menu(),
         TAPP..=-900 => {
             let slot = (h - TAPP) as usize;
             if slot == 0 {
@@ -4011,7 +4021,6 @@ unsafe fn tip_cx(l: &Layout, h: i32) -> i32 {
     // along the bar: screen x for a bottom bar, screen y for a side bar
     (if vert() { 0 } else { bar_x_w().0 }) + match h {
         appmenu::CLOSE | appmenu::MINI | appmenu::ZOOM => appmenu::pos_of(h).map_or(0, appmenu::dot_cx), // the window's buttons, beside its title
-        GEAR => l.gear_x + sc(GEAR_X.1 / 2),
         SEARCH => l.x0 + l.bw / 2,
         TASKVIEW => l.x0 + (l.bw + l.gap) + l.bw / 2,
         CLOCK => (l.clock.0 + l.clock.1) / 2,
@@ -4179,6 +4188,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 refresh_windows(); // safety net for a window event the hook did not report
             }
             fs_update(hwnd); // style switches (auto-hide, dock) take effect without a window event
+            watch_style(); // the Settings window's switches (theme, colours, size, icons, edge) do too
             drag_hover(hwnd);
             keep_in_place(hwnd);
             repaint_if_changed(hwnd, true);

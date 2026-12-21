@@ -142,6 +142,18 @@ pub fn kill_shell_explorers() {
     shell_explorers().into_iter().for_each(kill);
 }
 
+/// An explorer.exe that shows a folder window: started with a path (`explorer.exe C:\Users\…`). Not the shell, not the COM host.
+fn is_folder_cmdline(c: &str) -> bool {
+    let s = c.trim().to_ascii_lowercase();
+    s.contains("explorer.exe") && !s.contains("/factory") && !is_shell_cmdline(&s)
+}
+
+/// Ends the folder windows Explorer opened by itself at logon — the previous session's windows it restored. The desktop belongs
+/// to RustShell by then, and a window from the system's file manager over it reads as if Explorer were still the shell.
+pub fn kill_folder_windows() {
+    pids("explorer.exe").into_iter().filter(|&p| cmdline(p).is_some_and(|c| is_folder_cmdline(&c))).for_each(kill);
+}
+
 /// Whether this process runs with an elevated (administrator) token.
 pub fn elevated() -> bool {
     use windows_sys::Win32::{Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation}, System::Threading::{GetCurrentProcess, OpenProcessToken}};
@@ -170,7 +182,7 @@ pub fn start_shell_explorer() -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_shell_cmdline;
+    use super::{is_folder_cmdline, is_shell_cmdline};
 
     #[test]
     fn only_a_bare_explorer_is_the_shell() {
@@ -180,6 +192,14 @@ mod tests {
         assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe C:\Users"));
         assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe /factory,{5BD95610-9434-43C2-886C-57852CC8A120} -Embedding"));
         assert!(!is_shell_cmdline(r"C:\Windows\explorer.exe ms-settings:"));
+    }
+
+    #[test]
+    fn a_folder_window_is_neither_the_shell_nor_the_com_host() {
+        assert!(is_folder_cmdline(r"C:\Windows\explorer.exe C:\Users\Administrator"));
+        assert!(is_folder_cmdline(r#""C:\Windows\explorer.exe" /select,"C:\a\b.txt""#));
+        assert!(!is_folder_cmdline(r"C:\Windows\explorer.exe"));
+        assert!(!is_folder_cmdline(r"C:\Windows\explorer.exe /factory,{682159d9-c321-47ca-b3f1-30e36b2ec8b9} -Embedding"));
     }
 
     #[test]

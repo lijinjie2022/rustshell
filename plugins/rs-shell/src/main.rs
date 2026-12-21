@@ -276,18 +276,8 @@ fn kill_shell_explorer() {
     log("explorer shell stopped");
 }
 
-/// How long after the overlay starts Explorer may be ended even without the markers below: newer Windows builds (26300)
-/// no longer write them, and the overlay then waited forever. Explorer gets through the autostart well within this.
-const AUTOSTART_GRACE: Duration = Duration::from_secs(90);
-
-/// How long Explorer must have started no new program before it may go. It starts the autostart one program at a time,
-/// about a second apart (up to 4 s between the Run keys and the Startup folder on a Windows 10 PC).
-const AUTOSTART_QUIET: Duration = Duration::from_secs(8);
-
-/// True once Explorer has begun this session's Run keys and Startup folder. The overlay starts at logon (a scheduled task),
-/// before Explorer gets to them: ending Explorer earlier would lose the user's autostart apps. Explorer writes each marker
-/// just before its pass, not after it (StartupHasBeenRun 30 ms before the first Startup folder app), so a marker alone
-/// does not mean the programs are running: `may_end_explorer` also waits until Explorer stops starting new ones.
+/// True once Explorer has begun this session's Run keys and Startup folder (older builds only: 26300 writes no markers).
+/// Kept for `--dry-run`, which reports it.
 fn startup_run() -> bool {
     let mut sid = 0;
     unsafe { windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(std::process::id(), &mut sid) };
@@ -321,22 +311,9 @@ fn missing_autostart<'a>(expected: &'a [String], running: &[(u32, String)]) -> V
     expected.iter().filter(|e| !running.iter().any(|(_, n)| n.eq_ignore_ascii_case(e))).map(String::as_str).collect()
 }
 
-/// Explorer may go once it has started the autostart: its markers say so (older builds), or every program we expect is
-/// running and Explorer had its startup delay (~10 s; 30 s when there are entries we cannot watch, such as Startup
-/// folder shortcuts, which it runs in the same pass), or the grace time ran out (an app that starts and quits at once).
-/// In every case Explorer must have started nothing new for `quiet`: ending it in the middle of a pass loses the rest (#159).
-fn may_end_explorer(markers: bool, since_start: Duration, all_running: bool, untracked: usize, quiet: Duration) -> bool {
-    let settle = Duration::from_secs(if untracked > 0 { 30 } else { 15 });
-    quiet >= AUTOSTART_QUIET && (markers || since_start >= AUTOSTART_GRACE || (all_running && since_start >= settle))
-}
-
-/// When Explorer last started a program: `kids` are its children now, `seen` the ones of the last look. Returns the
-/// new `last` (now if a child is new) and keeps `kids` as the next `seen`.
-fn last_start(seen: &mut Vec<u32>, kids: Vec<u32>, last: Instant, now: Instant) -> Instant {
-    let new = kids.iter().any(|k| !seen.contains(k));
-    *seen = kids;
-    if new { now } else { last }
-}
+/// Explorer may go as soon as our bar and desktop are up: its autostart pass is not what the session waits for any more (#207:
+/// waiting for it left the system's desktop on screen for 90 s at every logon, because newer builds write no markers). The
+/// programs it would have started are started by `start_autostart` instead, so nothing depends on Explorer finishing.
 
 /// Store apps (Calculator) need the immersive shell services Explorer hosted: without them activation fails with "Class not
 /// registered" or a hidden window (#242). ShellAppRuntime provides them without an Explorer shell. Once, after Explorer is gone.
@@ -378,27 +355,52 @@ fn overlay() {
     }
 }
 
-/// Keeps topbar and the desktop alive. With `replace` it also ends the shell Explorer once both are up, and gives it back
+/// How long the overlay keeps looking for the system's shell to replace: at logon Explorer is started by the session manager
+/// within a second or two of the logon task, so a minute is generous. After that the copy was restarted mid-session.
+const ADOPT_WAIT: Duration = Duration::from_secs(60);
+
+/// Starts the user's Run keys and Startup folder ourselves, skipping the programs that are already running (Explorer may have
+/// started one or two before it went). Once Explorer is replaced this is our job anyway, and doing it here is what lets the
+/// system's shell go at once instead of leaving the user looking at Explorer's desktop for a minute and a half.
+fn start_autostart() {
+    let list = autostart();
+    let (expected, _) = expected_autostart(&list);
+    let missing: Vec<String> = missing_autostart(&expected, &rustshell_common::proc::list()).into_iter().map(str::to_string).collect();
+    log(&format!("autostart: {} entries, {} not running yet", list.len(), missing.len()));
+    for c in &list {
+        let exe = exe_path(c).and_then(|p| std::path::Path::new(&p).file_name().map(|n| n.to_string_lossy().to_lowercase()));
+        if exe.is_some_and(|e| !missing.contains(&e)) {
+            continue; // Explorer got there first: a second copy would be a duplicate
+        }
+        let r = quiet("cmd").raw_arg(format!("/c start \"\" {c}")).creation_flags(NO_WINDOW).spawn();
+        log(&format!("start {c} -> {:?}", r.map(|_| ())));
+    }
+}
+
+/// Keeps topbar and the desktop alive. With `replace` it also ends the shell Explorer as soon as both are up, and gives it back
 /// (so the user is never left without a shell) if the bar will not stay up.
 fn overlay_watch(replace: bool, desktop: PathBuf, up: impl Fn() -> bool) {
     let (mut starts, mut misses, mut dmiss, mut stable, mut killed, mut runtime) = (0, 0, 0, 0, false, false);
     let began = Instant::now();
-    // newer builds write no markers: watch for the autostart programs themselves instead of always waiting the full grace
-    let (expected, untracked) = if replace { expected_autostart(&autostart()) } else { (vec![], 0) };
-    if replace { log(&format!("autostart to wait for: {} exe(s) {:?}, {} other entr(ies)", expected.len(), expected, untracked)); }
-    // what the shell Explorer has started so far, and when it last started something (Startup folder shortcuts and Store
-    // apps' startup tasks are its children too, even though we cannot name them in advance)
-    let (mut kids, mut last) = (vec![], began);
     loop {
-        thread::sleep(Duration::from_secs(3));
+        // a second between looks until the system's shell is gone (#207: Explorer's desktop showed for 90 s at every logon),
+        // then the old, calm pace
+        let quick = !killed && began.elapsed() < ADOPT_WAIT;
+        thread::sleep(Duration::from_secs(if quick { 1 } else { 3 }));
         if replace && !killed {
             // both our surfaces must be on screen before the system's one goes away
             stable = if bar_up() && up() { stable + 1 } else { 0 };
-            let missing = missing_autostart(&expected, &rustshell_common::proc::list());
-            last = last_start(&mut kids, rustshell_common::proc::children(&rustshell_common::proc::shell_explorers()), last, Instant::now());
-            if stable >= 3 && may_end_explorer(startup_run(), began.elapsed(), missing.is_empty(), untracked, last.elapsed()) {
-                log(&format!("autostart done (markers: {}, after {} s, last start {} s ago, not running: {:?})", startup_run(), began.elapsed().as_secs(), last.elapsed().as_secs(), missing));
+            let shells = rustshell_common::proc::shell_explorers();
+            if stable >= 3 && !shells.is_empty() {
+                log(&format!("replacing explorer after {} s", began.elapsed().as_secs()));
                 kill_shell_explorer();
+                rustshell_common::proc::kill_folder_windows(); // the previous session's folder windows came back with it
+                start_autostart(); // Explorer never got to them: they are ours now
+                killed = true;
+            } else if began.elapsed() >= ADOPT_WAIT {
+                // no system shell turned up: this copy was restarted mid-session, or an earlier one already ended Explorer.
+                // Its Run keys and Startup folder are not ours to start again — the programs the user closed stay closed.
+                log("no system shell to replace: autostart left alone");
                 killed = true;
             }
         }
@@ -493,38 +495,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{exe_path, may_end_explorer};
-    use std::time::Duration;
-    #[test]
-    fn ends_explorer_on_markers_or_after_grace() {
-        let (s, q) = (Duration::from_secs, Duration::from_secs(8)); // q: Explorer has started nothing new for 8 s
-        assert!(may_end_explorer(true, s(9), false, 0, q));
-        assert!(!may_end_explorer(false, s(30), false, 0, q)); // something still missing
-        assert!(may_end_explorer(false, s(90), false, 3, q)); // grace over, whatever is missing
-        // everything we watch is running: after Explorer's startup delay, longer with shortcuts we cannot watch
-        assert!(!may_end_explorer(false, s(9), true, 0, q));
-        assert!(may_end_explorer(false, s(15), true, 0, q));
-        assert!(!may_end_explorer(false, s(20), true, 1, q));
-        assert!(may_end_explorer(false, s(30), true, 1, q));
-    }
-    #[test]
-    fn waits_while_explorer_still_starts_programs() {
-        // #159: the markers are written before Explorer starts the programs; ending it then lost the rest of the pass
-        let recent = Duration::from_secs(2);
-        assert!(!may_end_explorer(true, Duration::from_secs(20), true, 0, recent));
-        assert!(!may_end_explorer(false, Duration::from_secs(90), false, 0, recent));
-        assert!(!may_end_explorer(false, Duration::from_secs(30), true, 1, recent));
-    }
-    #[test]
-    fn notices_each_program_explorer_starts() {
-        let t0 = std::time::Instant::now();
-        let (t1, t2, t3) = (t0 + Duration::from_secs(3), t0 + Duration::from_secs(6), t0 + Duration::from_secs(9));
-        let mut seen = vec![];
-        assert_eq!(super::last_start(&mut seen, vec![10, 11], t0, t1), t1); // the first look: everything is new
-        assert_eq!(super::last_start(&mut seen, vec![10, 11], t1, t2), t1); // nothing new
-        assert_eq!(super::last_start(&mut seen, vec![11], t1, t2), t1); // one quit: still nothing new
-        assert_eq!(super::last_start(&mut seen, vec![11, 12], t1, t3), t3); // a new one
-    }
+    use super::exe_path;
     #[test]
     fn watches_the_autostart_exes() {
         let list = [r#""C:\a b\Steam.exe" -silent"#.to_string(), r"C:\d\y.exe /background".to_string(), r#""C:\Users\u\Startup\x.lnk""#.to_string()];

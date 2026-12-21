@@ -298,7 +298,8 @@ unsafe fn help_menu(x: i32) {
         match i {
             0 => super::open(&wide("ms-settings:about")),
             1 => fly::note(&format!("RustShell topbar {}", env!("CARGO_PKG_VERSION"))),
-            _ => style_menu(),
+            // the bar's own page of the Settings window: the gear this menu used to open is gone
+            _ => rustshell_common::settings::open("ms-settings:taskbar"),
         }
     });
 }

@@ -579,6 +579,14 @@ unsafe fn update_mag() {
         dock_tip(t!("Корзина", "Recycle Bin", ja: "ごみ箱", pt: "Lixeira", zh: "回收站").into(), cx, wr.top - sc(6));
         return;
     }
+    if !rustshell_common::style::dock_magnify() {
+        // switched off in Settings (个性化 › Dock 图标放大): the icon keeps the row's size, its name still shows
+        stop_mag();
+        GetWindowRect(dock, &mut wr);
+        let cx = wr.left + cell_at(hot - 1, apps()) + cell / 2;
+        dock_tip(tip_text(hot), cx, wr.top - sc(6));
+        return;
+    }
     if MAG_CELL.replace(hot) != hot {
         MAG_STEP.set(0); // a newly hovered cell starts from the size the row draws
     }
