@@ -38,6 +38,13 @@ New-Item -ItemType Directory $dist | Out-Null
 Copy-Item "$root\target\release\plugin-launcher.exe" (Join-Path $dist 'RustShell.exe') -Force
 Copy-Item "$root\payload" (Join-Path $dist 'payload') -Recurse -Force
 foreach ($doc in 'LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE.md', 'README.md', 'README.zh.md', 'CHANGES.md') { Copy-Item "$root\$doc" $dist -Force }
+# when the build was signed with the local self-signed key, ship its public half next to the exe: without it the
+# signature reads "unknown publisher" everywhere, with it (imported to Trusted Root + Trusted Publisher) it names us
+$cer = "$root\target\release\RustShell-selfsigned.cer"
+if (Test-Path $cer) {
+    Copy-Item $cer (Join-Path $dist 'RustShell-selfsigned.cer') -Force
+    Copy-Item $cer (Join-Path $dir 'RustShell-selfsigned.cer') -Force
+}
 $zip = Join-Path $dir "RustShell-$Version-win64.zip"
 Compress-Archive -Path "$dist\*" -DestinationPath $zip -CompressionLevel Optimal -Force
 $assets = @(Get-ChildItem $dir -File | ForEach-Object FullName)
