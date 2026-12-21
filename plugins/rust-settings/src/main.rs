@@ -574,6 +574,11 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
         (Op::Theme, _) => {
             if let Some(&s) = rustshell_common::style::ALL.get(i) {
                 rustshell_common::style::set_style(s);
+                // the dock only exists with the bar at the top (the two would fight over the bottom edge), so choosing a
+                // macOS look puts the bar where macOS keeps it and the dock appears on its own
+                if matches!(s, rustshell_common::style::Style::Macos | rustshell_common::style::Style::MacosDark) {
+                    rustshell_common::style::set_side(rustshell_common::style::Side::Top);
+                }
                 rustshell_common::style::reload(); // this window at once; the bar, the desktop and the dock on their watch tick
                 refresh_fonts(); // a terminal look is monospace
                 unsafe { SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED) };            }

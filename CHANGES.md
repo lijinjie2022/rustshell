@@ -4,6 +4,23 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-21 — 0.11.2: a default wallpaper, and the macOS theme brings the dock with it
+
+Two things a new machine did not get on its own. The installer now ships a wallpaper and applies it when the account has
+none of its own (a fresh Windows, or one still on Microsoft's stock picture); a wallpaper the user picked is never
+touched. And choosing a macOS theme now also puts the bar at the top of the screen, which is where the dock lives — the
+dock refuses to appear while the bar sits at the bottom, so before this the theme looked like a menu bar with no dock
+under it.
+
+| File | Change |
+|---|---|
+| `assets/wallpaper/default.jpg` | New: the picture, 2837×1280, 230 KB, shipped inside the launcher. |
+| `src/install/wallpaper.rs` | New: writes `%ProgramData%\RustShell\wallpaper.jpg` and points `HKCU\Control Panel\Desktop\WallPaper` at it (`WallpaperStyle=10`, `TileWallpaper=0`, then `SystemParametersInfo(SPI_SETDESKWALLPAPER)`), unless the current value is a picture of the user's own. |
+| `payload.txt`, `.gitignore` | `wallpaper.jpg = assets/wallpaper/default.jpg`: `build.rs` embeds it like a plugin, `build-plugins.ps1` copies it into `payload\` (the copy is ignored), and the zip carries it too. |
+| `src/install/mod.rs` | Runs `apply_default()` after a successful install; a failure is a warning in `install.log`, not an aborted install. |
+| `plugins/rust-settings/src/main.rs` | Selecting macOS or macOS dark also sets the bar side to top (`style::set_side(Side::Top)`); other themes leave the side alone. |
+| `Cargo.toml` | 0.11.2. |
+
 ## 2026-12-21 — 0.11.1: the release is signed, and the public key ships with it
 
 An unsigned RustShell.exe reads "unknown publisher" on every machine that did not build it, and SmartScreen treats a

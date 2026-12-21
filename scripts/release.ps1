@@ -24,11 +24,16 @@ if (Test-Path $cerPath) {
     $signer = Get-ChildItem Cert:\CurrentUser\My | Where-Object Thumbprint -eq $cerObj.Thumbprint
 }
 if ($signer) {
-    $stamp = 'http://timestamp.digicert.com'
+    # no single RFC 3161 server is reachable from everywhere: digicert answers 0x80072f76 on some networks, so try a
+    # short list in turn and keep the first that validates
+    $stamps = @('http://timestamp.sectigo.com', 'http://timestamp.digicert.com', 'http://rfc3161timestamp.globalsign.com/advanced')
     $sign = {
         param($f)
-        $r = Set-AuthenticodeSignature -FilePath $f -Certificate $signer -HashAlgorithm SHA256 -TimestampServer $stamp
-        if ($r.Status -ne 'Valid') { throw "signing failed for $f : $($r.StatusMessage)" }
+        foreach ($stamp in $stamps) {
+            $r = Set-AuthenticodeSignature -FilePath $f -Certificate $signer -HashAlgorithm SHA256 -TimestampServer $stamp
+            if ($r.Status -eq 'Valid') { return }
+        }
+        throw "signing failed for $f : $($r.StatusMessage)"
     }
     Get-ChildItem "$root\payload" -Filter *.exe -File | ForEach-Object { & $sign $_.FullName }
     cargo build --release -p plugin-launcher; if ($LASTEXITCODE) { throw 'launcher rebuild after signing failed' }

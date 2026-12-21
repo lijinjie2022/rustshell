@@ -10,7 +10,8 @@ mod taskmgr;
 mod tools;
 mod topbar;
 mod trial;
-pub(crate) use {explorer::*, journal::*, migrate::*, search::*, session::*, taskmgr::*, tools::*, topbar::*, trial::*};
+mod wallpaper;
+pub(crate) use {explorer::*, journal::*, migrate::*, search::*, session::*, taskmgr::*, tools::*, topbar::*, trial::*, wallpaper::*};
 
 pub(crate) fn out(prog: &str, args: &[&str]) -> Result<String, String> {
     // reg.exe: HKCU means the signed-in user's, not the elevated account's (see session.rs)
@@ -144,6 +145,7 @@ pub(crate) fn install_plugin(i: usize) -> Result<String, String> {
         return Err(format!("{e} ({rollback})"));
     }
     updater_sync(); // first install: the RustShell-update task appears (a failure is a warning)
+    soft(t!("обои по умолчанию не применены", "the default wallpaper was not applied", ja: "既定の壁紙を適用できませんでした", pt: "o papel de parede padrão não foi aplicado", zh: "未能应用默认壁纸"), apply_default().map(|_| ()));
     let w = WARN.lock().unwrap().clone();
     log(&format!("{}: {} {}", p.name, if was { t!("обновлён", "updated", ja: "更新済み", pt: "atualizado", zh: "已更新") } else { t!("установлен", "installed", ja: "インストール済み", pt: "instalado", zh: "已安装") }, w.join(" | ")));
     let note = if w.is_empty() { String::new() } else { tf!(" Предупреждений: {} (см. %ProgramData%\\plugin-launcher\\install.log).", " Warnings: {} (see %ProgramData%\\plugin-launcher\\install.log).", ja: " 警告: {} 件 (%ProgramData%\\plugin-launcher\\install.log を参照)。", pt: " Avisos: {} (veja %ProgramData%\\plugin-launcher\\install.log).", zh: " 警告：{}（见 %ProgramData%\\plugin-launcher\\install.log）。", w.len()) };
