@@ -7,6 +7,26 @@
 
 ---
 
+## 界面截图
+
+**顶栏菜单条** —— 任意程序的主菜单并入顶栏：
+
+![顶栏，带并入的菜单](assets/screenshots/topbar.png)
+
+**Dock** —— 固定应用、运行中应用与回收站同在一个胶囊里；悬停的图标会跃出并显示名称：
+
+![Dock，悬停放大并显示名称](assets/screenshots/dock.png)
+
+**设置** —— 原生 Win32 页面，不是 UWP 套壳：
+
+| 个性化 | 任务栏 |
+|---|---|
+| ![个性化](assets/screenshots/settings-personalization.png) | ![任务栏](assets/screenshots/settings-taskbar.png) |
+
+**关于** —— 版本、开发者、仓库、上游与许可证：
+
+![关于](assets/screenshots/settings-about.png)
+
 ## 这是什么
 
 RustShell 是 **[WinRust](https://github.com/Lemxy/WinRust) 的个人分支**，把 Windows 外壳改造成接近 macOS 的观感与操作方式，但仍然是纯粹的 Windows 原生程序：顶栏是一组用 GDI / GDI+ 绘制的 `WS_POPUP` 窗口，Dock 是带图标分组的圆角面板，文件管理器和设置应用都是自绘 chrome 的 Win32 窗口。

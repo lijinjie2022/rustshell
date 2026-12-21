@@ -7,6 +7,26 @@ Menu-bar topbar, a dock instead of a taskbar, a native file manager and a native
 
 ---
 
+## Screenshots
+
+**Menu bar** — any application's menu, adopted into the top bar:
+
+![The top bar with an adopted menu](assets/screenshots/topbar.png)
+
+**Dock** — pinned apps, running apps and the trash in one pill; the hovered icon grows out of it and names itself:
+
+![The dock with a magnified icon and its name](assets/screenshots/dock.png)
+
+**Settings** — native Win32 pages, not a UWP host:
+
+| Personalization | Taskbar |
+|---|---|
+| ![Personalization](assets/screenshots/settings-personalization.png) | ![Taskbar](assets/screenshots/settings-taskbar.png) |
+
+**About** — version, developer, repository, upstream and licence:
+
+![About](assets/screenshots/settings-about.png)
+
 ## What this is
 
 RustShell is a **personal fork of [WinRust](https://github.com/Lemxy/WinRust)** that turns the shell into something that looks and behaves like macOS while staying a native Windows program: the bar is a set of `WS_POPUP` windows painted with GDI + GDI+, the dock is a rounded panel with real icon grouping, and the file manager and settings app are Win32 windows with hand-drawn chrome.
