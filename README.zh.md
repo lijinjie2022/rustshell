@@ -13,9 +13,9 @@
 
 ![整屏：顶栏、Dock 与桌面图标](assets/screenshots/desktop.jpg)
 
-**真实机器** —— 同一套顶栏与 Dock 跑在真实桌面上，图标与分组框的文字已做模糊处理：
+**真实机器** —— 同一套顶栏与 Dock 跑在真实桌面上，右侧是开发者实际会用的五个分组框（编译器与 IDE、办公文档、通讯社交等），左侧一列常用文档：
 
-![真实桌面，文字已模糊](assets/screenshots/desktop-real.jpg)
+![真实桌面：顶栏、Dock 与五个分组框](assets/screenshots/desktop-real.jpg)
 
 **顶栏菜单条** —— 任意程序的主菜单并入顶栏：
 
