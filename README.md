@@ -13,6 +13,10 @@ Menu-bar topbar, a dock instead of a taskbar, a native file manager and a native
 
 ![The whole desktop: top bar, dock and fence-free icon column](assets/screenshots/desktop.jpg)
 
+**On a real machine** — the same bar and dock over a working desktop, with the icon and fence captions blurred out:
+
+![A real desktop with the captions blurred](assets/screenshots/desktop-real.jpg)
+
 **Menu bar** — any application's menu, adopted into the top bar:
 
 ![The top bar with an adopted menu](assets/screenshots/topbar.png)
