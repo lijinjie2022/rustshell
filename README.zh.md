@@ -9,6 +9,10 @@
 
 ## 界面截图
 
+**整屏效果** —— 顶栏、Dock 与桌面图标一起看（图标是演示用的占位集合，不是真实机器的桌面）：
+
+![整屏：顶栏、Dock 与桌面图标](assets/screenshots/desktop.jpg)
+
 **顶栏菜单条** —— 任意程序的主菜单并入顶栏：
 
 ![顶栏，带并入的菜单](assets/screenshots/topbar.png)
