@@ -283,6 +283,38 @@ pub(crate) unsafe fn activate(id: i32) {
     }
 }
 
+/// A double click on an empty stretch of the bar: the window this bar answers for goes down from the screen or back up onto
+/// it, the way a double click on its title bar does. A window the bar has taken has no title bar of its own left -- that is
+/// the whole point of the takeover -- so the gesture lives up here. False when there is nothing to act on.
+pub(crate) unsafe fn toggle_zoom() -> bool {
+    if !menubar::wanted() {
+        return false;
+    }
+    // the window whose title the bar carries right now: it is the one the user is working in, whatever else holds the focus
+    // for a moment (a hidden helper window of a chat app does, for one)
+    let row = HELD.with_borrow(|v| v.iter().find(|h| h.win as isize == CUR.get() && IsWindow(h.win) != 0).cloned());
+    if let Some(h) = row {
+        let w = h.win as isize;
+        HELD.with_borrow_mut(|v| v.retain(|x| x.win as isize != w));
+        CUR.set(0);
+        give_windowed(&h); // the size it had before it was maximized, the way the green button puts it
+        SHUN.set(w);
+        SHUN_ZOOM.set(IsZoomed(h.win) != 0); // read after the window is back: this is what the user asked for
+        return true;
+    }
+    let win = front();
+    if win.is_null() || own_window(win) || IsWindowVisible(win) == 0 || IsIconic(win) != 0 {
+        return false;
+    }
+    if IsZoomed(win) != 0 {
+        drop(ShowWindow(win, SW_RESTORE));
+    } else {
+        drop(ShowWindow(win, SW_MAXIMIZE));
+    }
+    follow(); // a window that filled the screen hands its title over at once, not on the next tick
+    true
+}
+
 /// Where the menu `i` starts inside the row, in logical px: the menus of the app, which the row holds alone.
 fn offset_of(i: i32) -> i32 {
     cur().and_then(|h| h.items.get(i.max(0) as usize).map(|x| x.1)).unwrap_or(pad())

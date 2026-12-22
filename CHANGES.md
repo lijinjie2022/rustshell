@@ -4,6 +4,28 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-22 — 0.11.3: double-clicking the empty bar zooms and restores the window
+
+Under a macOS theme the bar takes over a maximised window's title, its three buttons and its drag area,
+so the window has no title bar of its own left to double-click — and a maximised window is otherwise
+stuck that way until you aim at the green bubble. The bar's empty area now does what a title bar does:
+one double-click restores the window to the size it was zoomed from, the next one zooms it again.
+
+The window class has no `CS_DBLCLKS`, so `WM_LBUTTONDBLCLK` never arrives; the two clicks are counted in
+`WM_LBUTTONDOWN` instead, against `GetDoubleClickTime()` and an 8-pixel tolerance. That also keeps every
+single click working as before, on the app's own menus, the three bubbles and the tray alike.
+
+The target is the window whose title the bar is carrying (`CUR`/`HELD`), not `GetForegroundWindow()`: on a
+machine where a chat client keeps an invisible helper window in the foreground, the latter answers with
+that hidden window and the double-click does nothing. With no window taken over, the double-click falls
+back to zooming whatever is in front.
+
+| File | Change |
+|---|---|
+| `plugins/topbar/src/appmenu.rs` | `toggle_zoom()`: a taken-over window gives its real title bar back and shrinks to `back` (the green bubble's path), then `SHUN`/`SHUN_ZOOM` stop the bar from grabbing it straight back; otherwise `ShowWindow(SW_MAXIMIZE/SW_RESTORE)` on the front window, followed by `follow()`. |
+| `plugins/topbar/src/main.rs` | `static TAP` holds the last press (tick, x, y); the `WM_LBUTTONDOWN` arm calls `toggle_zoom()` when the new press lands within the double-click time and 8 pixels of it. |
+| `Cargo.toml` | 0.11.3. |
+
 ## 2026-12-21 — 0.11.2: a default wallpaper, and the macOS theme brings the dock with it
 
 Two things a new machine did not get on its own. The installer now ships a wallpaper and applies it when the account has

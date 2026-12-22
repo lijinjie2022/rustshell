@@ -277,6 +277,7 @@ thread_local! {
     static SH_MSG: Cell<u32> = const { Cell::new(0) }; // "SHELLHOOK": window events for the shell (we are the shell hook window without explorer)
     static EXP_TRAY: Cell<HWND> = const { Cell::new(null_mut()) }; // explorer's taskbar we registered with
     static FLASH: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) }; // windows asking for attention (FlashWindowEx) until activated (#129)
+    static TAP: Cell<(u32, i32, i32)> = const { Cell::new((0, 0, 0)) }; // last left press on an empty spot of the bar: ms, x, y
     static APP_FG: Cell<HWND> = const { Cell::new(null_mut()) }; // last foreground window that is not ours: the language button acts on it
     static LANG_TRY: Cell<(u32, usize, usize)> = const { Cell::new((0, 0, 0)) }; // (thread, layout before, layout asked for) of the last switch, checked by timer 7
     static BAR_WORK: Cell<(i32, i32, i32, i32)> = const { Cell::new((-1, -1, -1, -1)) }; // last work area reserved by place()
@@ -4242,6 +4243,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     press(h);
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
+                }
+                // two presses on an empty stretch of the bar in a row: the window this bar answers for zooms or comes back
+                // down, the way a double click on its title bar does -- a maximized window's title is on the bar, not on the
+                // window. Counted by hand: the class is registered without CS_DBLCLKS, so a double click would otherwise
+                // arrive as two ordinary presses and every button on the bar would still answer each of them.
+                let now = GetTickCount64() as u32;
+                let (was, tx, ty) = TAP.get();
+                let twice = h == NONE && now.wrapping_sub(was) <= GetDoubleClickTime() && (x - tx).abs() <= sc(8) && (y - ty).abs() <= sc(8);
+                TAP.set(if h == NONE && !twice { (now, x, y) } else { (0, 0, 0) });
+                if twice {
+                    hide_tip(hwnd);
+                    thumbs::hide_preview();
+                    if appmenu::toggle_zoom() {
+                        InvalidateRect(hwnd, null(), 0);
+                        return 0;
+                    }
                 }
             }
             let x = if vert() { (lp >> 16) as i16 as i32 } else { x }; // position along the bar
