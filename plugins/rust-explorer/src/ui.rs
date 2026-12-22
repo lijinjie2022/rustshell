@@ -475,7 +475,7 @@ pub unsafe fn small_spacing(list: HWND) {
 
 /// The name on at most two lines: broken on a separator where one fits, the second line cut with an ellipsis when the
 /// rest is longer than it (Explorer gives a cell three lines, the icon views here stay at two).
-unsafe fn two_lines(dc: HDC, name: &str, width: i32) -> Vec<String> {
+pub(crate) unsafe fn two_lines(dc: HDC, name: &str, width: i32) -> Vec<String> {
     let unit = |s: &[u16]| {
         let mut sz: windows_sys::Win32::Foundation::SIZE = std::mem::zeroed();
         GetTextExtentPoint32W(dc, s.as_ptr(), s.len() as i32, &mut sz);
@@ -497,7 +497,7 @@ unsafe fn two_lines(dc: HDC, name: &str, width: i32) -> Vec<String> {
 }
 
 /// `text` cut short so that it and a trailing "…" fit `width`.
-unsafe fn ellipsized(dc: HDC, text: &[u16], width: i32) -> String {
+pub(crate) unsafe fn ellipsized(dc: HDC, text: &[u16], width: i32) -> String {
     let dots: Vec<u16> = "…".encode_utf16().collect();
     let mut k = text.len();
     loop {
@@ -508,6 +508,13 @@ unsafe fn ellipsized(dc: HDC, text: &[u16], width: i32) -> String {
         if sz.cx <= width || k == 0 { return String::from_utf16_lossy(&s); }
         k -= 1;
     }
+}
+
+/// How wide `s` is in the font the DC has.
+pub(crate) unsafe fn text_width(dc: HDC, s: &[u16]) -> i32 {
+    let mut sz: windows_sys::Win32::Foundation::SIZE = std::mem::zeroed();
+    GetTextExtentPoint32W(dc, s.as_ptr(), s.len() as i32, &mut sz);
+    sz.cx
 }
 
 /// The details rows, painted by hand (NM_CUSTOMDRAW of the list): a rounded accent pill with a marker for the selection,
@@ -848,6 +855,39 @@ pub fn gdiplus_start() {
         inp.GdiplusVersion = 1;
         GdiplusStartup(&mut tok, &inp, ptr::null_mut());
     }
+}
+
+/// Fills `r` (right / bottom exclusive) in `c` at `a` of 255 (the wallpaper shows through: the desktop's names sit on a
+/// picture, not on a surface); `rad` > 0 rounds the corners, anti-aliased.
+pub(crate) unsafe fn fill_alpha(dc: HDC, r: RECT, c: u32, a: u8, rad: i32) {
+    use windows_sys::Win32::Graphics::GdiPlus::*;
+    let (wd, ht) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+    if wd <= 0.0 || ht <= 0.0 { return; }
+    let rad = if rustshell_common::style::style().square() { 0 } else { rad };
+    let mut g: *mut GpGraphics = ptr::null_mut();
+    if rad <= 0 || GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
+        // no GDI+ (or a plain rectangle): a hatched brush would be worse than nothing, so a solid one at half strength
+        let b = CreateSolidBrush(c);
+        FillRect(dc, &r, b);
+        DeleteObject(b);
+        return;
+    }
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+    let (x, y, d) = (r.left as f32, r.top as f32, (rad as f32).min(wd).min(ht));
+    let mut path: *mut GpPath = ptr::null_mut();
+    GdipCreatePath(FillModeAlternate, &mut path);
+    GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
+    GdipAddPathArc(path, x + wd - d, y, d, d, 270.0, 90.0);
+    GdipAddPathArc(path, x + wd - d, y + ht - d, d, d, 0.0, 90.0);
+    GdipAddPathArc(path, x, y + ht - d, d, d, 90.0, 90.0);
+    GdipClosePathFigure(path);
+    let mut br: *mut GpSolidFill = ptr::null_mut();
+    GdipCreateSolidFill((a as u32) << 24 | (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255), &mut br); // COLORREF -> ARGB
+    GdipFillPath(g, br as *mut GpBrush, path);
+    GdipDeleteBrush(br as *mut GpBrush);
+    GdipDeletePath(path);
+    GdipDeleteGraphics(g);
 }
 
 /// Fills `r` (right / bottom exclusive) in `c`; `rad` > 0 rounds the corners (rad = corner diameter), anti-aliased.

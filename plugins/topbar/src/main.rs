@@ -38,6 +38,7 @@ mod appmenu; // a maximized window's title bar and menus, taken over by the bar 
 mod notif; // notifications under the calendar
 mod thumbs;
 mod wmi;
+mod update; // the periodic look for a newer release, and its prompt
 use {tray::*, status::*, run::*, shot::*, lang::*, settings::*};
 use windows::{
     Win32::{
@@ -636,6 +637,8 @@ pub(crate) unsafe fn hide_dock_tip() {
 // ---------- Alt+Tab switcher: a grid of the open windows with live previews, most recently used first (#92) ----------
 
 const SW_CLIP_TIMER: usize = 9;
+/// Watches for a click while the switcher is open: a press anywhere outside it closes it (see sw_proc).
+const SW_CLICK_TIMER: usize = 10;
 
 thread_local! {
     static SW_MON: Cell<RECT> = const { Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }) }; // the monitor it is shown on
@@ -700,6 +703,7 @@ unsafe fn alt_tab(back: bool) {
             SetTimer(sw, SW_CLIP_TIMER, 10, None);
         }
         sw_layout(sw);
+        SetTimer(sw, SW_CLICK_TIMER, 20, None); // a click outside it closes it
         if SW_CLIP.get().is_some() {
             let ex = GetWindowLongW(sw, GWL_EXSTYLE) as u32;
             SetWindowLongW(sw, GWL_EXSTYLE, (ex & !WS_EX_NOACTIVATE) as i32);
@@ -753,6 +757,7 @@ unsafe fn alt_close() {
 unsafe fn alt_done(cancel: bool) {
     ShowWindow(SWWND.get(), SW_HIDE);
     KillTimer(SWWND.get(), SW_CLIP_TIMER);
+    KillTimer(SWWND.get(), SW_CLICK_TIMER);
     SW_CARDS.with_borrow_mut(|(r, ids)| {
         thumbs::unregister(SWWND.get(), ids);
         r.clear();
@@ -796,7 +801,12 @@ unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
         }
         WM_LBUTTONUP | WM_MBUTTONUP => {
-            let Some(k) = at() else { return 0 };
+            let Some(k) = at() else {
+                // inside the panel but off the cards (the padding ring): a click there means "leave it alone"
+                SWITCHING.store(false, Relaxed);
+                alt_done(true);
+                return 0;
+            };
             SW.with_borrow_mut(|(_, i)| *i = k);
             let c = SW_CARDS.with_borrow(|(r, _)| thumbs::close_rect(&r[k]));
             if msg == WM_MBUTTONUP || (x >= c.left && x < c.right && y >= c.top && y < c.bottom) {
@@ -811,6 +821,19 @@ unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_MOUSEWHEEL => alt_tab((wp >> 16) as i16 > 0),
         WM_TIMER if wp == SW_CLIP_TIMER => { ClipCursor(null()); }
+        // A press outside the panel closes it. The panel never takes the focus (it must not, the app behind keeps it), so
+        // the press goes to whatever is under the pointer and never arrives here: the button state is watched instead.
+        WM_TIMER if wp == SW_CLICK_TIMER => {
+            if GetAsyncKeyState(VK_LBUTTON as i32) < 0 || GetAsyncKeyState(VK_RBUTTON as i32) < 0 || GetAsyncKeyState(VK_MBUTTON as i32) < 0 {
+                let (cx, cy) = cursor();
+                let mut r: RECT = zeroed();
+                GetWindowRect(hwnd, &mut r);
+                if cx < r.left || cx >= r.right || cy < r.top || cy >= r.bottom {
+                    SWITCHING.store(false, Relaxed);
+                    alt_done(true);
+                }
+            }
+        }
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
     }
     0
@@ -4156,6 +4179,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             LockWindowUpdate(null_mut()); // the last word on a window move_event locked: it draws again from here on
         }
+        update::READY => {
+            // the look found a newer release: offer it (lp is the boxed (newest, installed))
+            let (v, cur) = *Box::from_raw(lp as *mut (String, String));
+            update::prompt(v, cur);
+        }
         TAKE_NOW => {
             // a window has just grown onto the screen (move_event): it hands its bar over right now, in this very pass
             if appmenu::waiting() {
@@ -4436,6 +4464,7 @@ fn main() {
         SetTimer(hwnd, 1, 1000, None); // status poll; windows come from win_event
         BAR.store(hwnd as isize, Relaxed);
         hist::init(hwnd);
+        update::watch(hwnd); // the periodic look for a newer release (Settings › About sets the interval)
         bar_anim(hwnd); // the bar slides in (it starts hidden above the screen)
         SetTimer(hwnd, 3, 250, None); // fullscreen watch
         SetTimer(hwnd, 9, 40, None); // a maximized window hands its bar over within a frame, not within a tick

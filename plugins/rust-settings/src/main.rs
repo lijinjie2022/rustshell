@@ -61,6 +61,9 @@ enum Row {
     Slider(String, audio::Src),
     /// A row that does `Cmd` on a click; the value is shown dim on the right.
     Item(String, String, Cmd),
+    /// Like `Item`, but the value is read on every paint: the page is built once, so a value that changes while the row
+    /// is on screen (the update's progress) has to come from a function.
+    Now(String, fn() -> String, Cmd),
     /// One of the four slots of the display-arrangement picture; every slot draws its own quarter of it.
     Arrange(u8),
     /// A network adapter; a click shows or hides its details (the Info rows after it) when `bool` is set.
@@ -109,6 +112,7 @@ enum Op {
     BarSide,  // which edge of the screen the bar sits on
     DockMag,  // the hovered Dock icon grows to twice its size
     DeskMag,  // the same for the icons of the desktop
+    DeskPlate, // how deep the background of a chosen desktop icon is
     Theme,    // the look of the bar and of every RustShell window
     Align,    // app buttons centered (Windows 11) or on the left (Windows 10)
     StartPos, // Start with the app buttons, or alone in the corner
@@ -118,6 +122,7 @@ enum Op {
     Power,    // the restart and shut-down buttons of the bar
     Opacity,  // the bar's transparency
     Look,     // a saved look (theme + colours + transparency), applied on a pick
+    Every,    // how often the About page's update check runs on its own
 }
 
 /// The languages the drop-down offers, in the order it shows them.
@@ -138,6 +143,9 @@ enum Cmd {
     BtScan,
     Check,
     Install,
+    /// The About page's own two: look for a newer RustShell now, or run the scheduled task that installs it.
+    CheckShell,
+    UpdateShell,
     Wallpaper,
     /// Opens a web page in the browser.
     Link(&'static str),
@@ -368,8 +376,23 @@ fn start_pos_text() -> String {
     .to_string()
 }
 
-fn opacity_text() -> String {
-    let v = rustshell_common::style::bar_opacity();
+/// The four depths of the plate behind a chosen desktop icon, named.
+fn plate_names() -> [&'static str; 4] {
+    [
+        t!("Нет", "None", ja: "なし", pt: "Nenhum", zh: "无"),
+        t!("Светлая", "Pale", ja: "淡い", pt: "Clara", zh: "淡"),
+        t!("Обычная", "Normal", ja: "標準", pt: "Normal", zh: "标准"),
+        t!("Тёмная", "Deep", ja: "濃い", pt: "Escura", zh: "深"),
+    ]
+}
+
+fn plate_text() -> String {
+    let v = rustshell_common::style::desk_plate();
+    let i = rustshell_common::style::PLATE_STEPS.iter().position(|&s| s == v).unwrap_or(2);
+    plate_names()[i].to_string()
+}
+
+fn opacity_text() -> String {    let v = rustshell_common::style::bar_opacity();
     if v == 100 { t!("100 %, без прозрачности", "100 %, solid", ja: "100 %、不透明", pt: "100 %, sólida", zh: "100 %，不透明").to_string() } else { format!("{v} %") }
 }
 
@@ -403,8 +426,8 @@ fn orient_names() -> [&'static str; 4] {
 
 /// Rows whose value is picked from a list (the others act on a click). Screen modes need a second screen.
 fn listed(op: Op) -> bool {
-    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::BarSize | Op::IconSize | Op::BarSide)
-        || matches!(op, Op::Theme | Op::Align | Op::StartPos | Op::Opacity | Op::Look)
+    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::BarSize | Op::IconSize | Op::BarSide | Op::DeskPlate)
+        || matches!(op, Op::Theme | Op::Align | Op::StartPos | Op::Opacity | Op::Look | Op::Every)
         || (matches!(op, Op::Topology) && display::connected() > 1)
 }
 
@@ -464,7 +487,12 @@ fn choices(op: Op) -> Option<(Vec<String>, Option<usize>)> {
             use rustshell_common::style::{style, ALL};
             (theme_names().iter().map(|s| s.to_string()).collect(), ALL.iter().position(|&s| s == style()))
         }
-        Op::StartPos | Op::Opacity | Op::Look | Op::Align => choices_of(op)?,
+        Op::StartPos | Op::Opacity | Op::Look | Op::Align | Op::Every => choices_of(op)?,
+        Op::DeskPlate => {
+            use rustshell_common::style::PLATE_STEPS;
+            let cur = rustshell_common::style::desk_plate();
+            (plate_names().iter().map(|s| s.to_string()).collect(), PLATE_STEPS.iter().position(|&s| s == cur))
+        }
         _ => return None,
     };
     (!list.0.is_empty()).then_some(list)
@@ -496,6 +524,7 @@ fn choices_of(op: Op) -> Option<(Vec<String>, Option<usize>)> {
             let list = rustshell_common::style::themes();
             (list.iter().map(|th| th.name.clone()).collect(), None)
         }
+        Op::Every => (every_names().iter().map(|s| s.to_string()).collect(), Some(rustshell_common::updatecheck::interval())),
         _ => return None,
     })
 }
@@ -596,6 +625,8 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
         }
         (Op::Screen, _) => power::set_timeout(power::Timeout::Screen, i),
         (Op::Sleep, _) => power::set_timeout(power::Timeout::Sleep, i),
+        (Op::Every, _) => rustshell_common::updatecheck::set_interval(i),
+        (Op::DeskPlate, _) => rustshell_common::style::set_desk_plate(*rustshell_common::style::PLATE_STEPS.get(i).unwrap_or(&rustshell_common::style::PLATE_DEFAULT)),
         _ => {}
     }
 }
@@ -1022,6 +1053,7 @@ fn pages() -> Vec<Page> {
                     || Some(rustshell_common::style::desk_magnify()),
                     Op::DeskMag,
                 ),
+                Row::Cycle(t!("Подсветка выбранного значка", "Selected icon background", ja: "選択したアイコンの背景", pt: "Fundo do ícone selecionado", zh: "选中图标的底色").into(), plate_text, Op::DeskPlate),
             ],
         },
         // what Windows' 任务栏和导航 opens in Settings, as a page of our own: every switch the bar's gear menu used to hold,
@@ -1088,6 +1120,12 @@ fn pages() -> Vec<Page> {
             rows: vec![
                 head("RustShell"),
                 Row::Info(t!("Версия", "Version", ja: "バージョン", pt: "Versão", zh: "版本").into(), shell_version()),
+                // the release channel: what the last look found on GitHub, a look on demand, the install itself, and how
+                // often the bar looks on its own (the file both programs read)
+                Row::Cycle(t!("Последняя версия", "Latest version", ja: "最新バージョン", pt: "Versão mais recente", zh: "最新版本").into(), latest_text, Op::Nop),
+                Row::Item(t!("Проверить обновления", "Check for updates", ja: "更新を確認", pt: "Verificar atualizações", zh: "检查更新").into(), String::new(), Cmd::CheckShell),
+                Row::Now(t!("Обновить сейчас", "Update now", ja: "今すぐ更新", pt: "Atualizar agora", zh: "立即更新").into(), upd_text, Cmd::UpdateShell),
+                Row::Cycle(t!("Проверять автоматически", "Check automatically", ja: "自動的に確認", pt: "Verificar automaticamente", zh: "自动检查").into(), every_text, Op::Every),
                 Row::Info(t!("Разработчик", "Developer", ja: "開発者", pt: "Desenvolvedor", zh: "开发者").into(), "lijinjie2022".into()),
                 Row::Item(t!("Репозиторий на GitHub", "GitHub repository", ja: "GitHub リポジトリ", pt: "Repositório no GitHub", zh: "GitHub 仓库").into(), "github.com/lijinjie2022/rustshell".into(), Cmd::Link("https://github.com/lijinjie2022/rustshell")),
                 Row::Item(t!("Вопросы и предложения", "Issues and requests", ja: "問題と要望", pt: "Problemas e pedidos", zh: "问题与建议").into(), "…/rustshell/issues".into(), Cmd::Link("https://github.com/lijinjie2022/rustshell/issues")),
@@ -1499,6 +1537,16 @@ unsafe fn paint(hwnd: HWND) {
                         text(mem, body, &value, RECT { left: inner.left + lw + p(16), right: inner.right - p(22), ..inner }, ink, DT_RIGHT);
                         text(mem, icon_s, "\u{E76C}", inner, t.dim, DT_RIGHT);
                     }
+                    Row::Now(label, value, _) => {
+                        let armed = a.armed.as_deref() == Some(label.as_str());
+                        let lw = text_width(mem, body, label).min((inner.right - inner.left) * 3 / 5);
+                        text(mem, body, label, RECT { right: inner.left + lw, ..inner }, if armed { rustshell_common::style::BAD } else { t.fg }, DT_LEFT);
+                        let live = value();
+                        let value = if armed { t!("Нажмите ещё раз", "Click again", ja: "もう一度クリック", pt: "Clique de novo", zh: "再次点击").to_string() } else { live };
+                        let ink = if armed { rustshell_common::style::BAD } else { t.dim };
+                        text(mem, body, &value, RECT { left: inner.left + lw + p(16), right: inner.right - p(22), ..inner }, ink, DT_RIGHT);
+                        text(mem, icon_s, "\u{E76C}", inner, t.dim, DT_RIGHT);
+                    }
                     Row::Arrange(k) => {
                         // the whole picture is drawn in every slot, clipped to it: scrolling shows the right part of it
                         let top = r.top - p(ROW_H * *k as i32);
@@ -1663,7 +1711,7 @@ fn click(x: i32, y: i32, cw: i32) -> Option<Act> {
                 let (l, r) = track(cw, a.dpi);
                 (x >= l - p(12) && x <= r + p(12)).then(|| Act::Volume(slider_value(x, l, r), *src))
             }
-            Row::Item(_, _, cmd) => Some(Act::Cmd(cmd.clone())),
+            Row::Item(_, _, cmd) | Row::Now(_, _, cmd) => Some(Act::Cmd(cmd.clone())),
             Row::Arrange(_) => Some(Act::Arr(x, y)),
             Row::Toggle { key, name, on_when, default, .. } => {
                 let on = is_on(sys::dword(HKEY_CURRENT_USER, key, name), *on_when, *default);
@@ -1866,6 +1914,187 @@ fn once_more(label: &str) -> bool {
     })
 }
 
+/// What the last look for a release found, for the About page: the newest tag and whether it is newer than this machine.
+fn latest_text() -> String {
+    use rustshell_common::updatecheck as uc;
+    match uc::cached() {
+        None => t!("Ещё не проверялось", "Not checked yet", ja: "まだ確認していません", pt: "Ainda não verificado", zh: "尚未检查").to_string(),
+        Some((None, _)) => t!("Не удалось проверить", "The check failed", ja: "確認できませんでした", pt: "A verificação falhou", zh: "检查失败").to_string(),
+        Some((Some(v), _)) => {
+            let cur = uc::installed().unwrap_or_else(shell_version);
+            if uc::newer(&v, &cur) {
+                tf!("{} — есть обновление", "{} — an update is available", ja: "{} — 更新があります", pt: "{} — há uma atualização", zh: "{} — 有更新", v)
+            } else {
+                tf!("{} — последняя", "{} — up to date", ja: "{} — 最新です", pt: "{} — atualizada", zh: "{} — 已是最新", v)
+            }
+        }
+    }
+}
+
+fn every_names() -> [String; 7] {
+    [
+        t!("Выключено", "Off", ja: "オフ", pt: "Desligado", zh: "关闭").to_string(),
+        t!("Каждый час", "Every hour", ja: "1 時間ごと", pt: "A cada hora", zh: "每 1 小时").to_string(),
+        t!("Каждые 2 часа", "Every 2 hours", ja: "2 時間ごと", pt: "A cada 2 horas", zh: "每 2 小时").to_string(),
+        t!("Каждые 6 часов", "Every 6 hours", ja: "6 時間ごと", pt: "A cada 6 horas", zh: "每 6 小时").to_string(),
+        t!("Каждые 12 часов", "Every 12 hours", ja: "12 時間ごと", pt: "A cada 12 horas", zh: "每 12 小时").to_string(),
+        t!("Каждый день", "Every day", ja: "毎日", pt: "Todos os dias", zh: "每天").to_string(),
+        t!("Каждую неделю", "Every week", ja: "毎週", pt: "Toda semana", zh: "每周").to_string(),
+    ]
+}
+
+fn every_text() -> String {
+    every_names()[rustshell_common::updatecheck::interval().min(6)].clone()
+}
+
+/// The update the About page started, while it runs. The launcher's `autoupdate` writes what it is doing into
+/// `%ProgramData%\RustShell\update-progress.txt` (see `updatecheck`), and a thread here copies that into this, so the row
+/// on the page and the bar at the bottom can say where the update is.
+#[derive(Clone)]
+struct Upd {
+    /// `start`, `check`, `get`, `swap`, `done` or `fail`.
+    stage: String,
+    name: String,
+    bytes: u64,
+    total: u64,
+    since: std::time::Instant,
+}
+
+static UPD: std::sync::Mutex<Option<Upd>> = std::sync::Mutex::new(None);
+
+/// "1.2 MB" for a byte count.
+fn mb(b: u64) -> String {
+    if b < 1024 * 1024 { format!("{} KB", b.div_ceil(1024)) } else { format!("{:.1} MB", b as f64 / (1024.0 * 1024.0)) }
+}
+
+/// What the About page's "Update now" row shows on its right while the update runs ("" when nothing runs).
+fn upd_text() -> String {
+    let Ok(u) = UPD.lock() else { return String::new() };
+    let Some(u) = u.as_ref() else { return String::new() };
+    match u.stage.as_str() {
+        "get" if u.total > 0 => {
+            let pct = (u.bytes.min(u.total) * 100 / u.total) as u32;
+            tf!("Загрузка {} % ({})", "Downloading {} % ({})", ja: "ダウンロード {} % ({})", pt: "Baixando {} % ({})", zh: "正在下载 {} %（{}）", pct, u.name)
+        }
+        "get" => tf!("Загрузка {} ({})", "Downloading {} ({})", ja: "ダウンロード中 {} ({})", pt: "Baixando {} ({})", zh: "正在下载 {}（{}）", u.name, mb(u.bytes)),
+        "swap" => t!("Установка…", "Installing…", ja: "インストール中…", pt: "Instalando…", zh: "正在安装…").to_string(),
+        "done" => t!("Готово", "Done", ja: "完了", pt: "Concluído", zh: "完成").to_string(),
+        "fail" => t!("Ошибка", "Failed", ja: "失敗", pt: "Falhou", zh: "失败").to_string(),
+        _ => t!("Проверка…", "Checking…", ja: "確認中…", pt: "Verificando…", zh: "正在检查…").to_string(),
+    }
+}
+
+/// One line for the bar at the bottom: the same stage, with the bytes of a download when they are known.
+fn upd_note(u: &Upd) -> String {
+    match u.stage.as_str() {
+        "get" if u.total > 0 => tf!(
+            "Загрузка {0}: {1} из {2} ({3} %)",
+            "Downloading {0}: {1} of {2} ({3} %)",
+            ja: "{0} をダウンロード中: {1} / {2} ({3} %)",
+            pt: "Baixando {0}: {1} de {2} ({3} %)",
+            zh: "正在下载 {0}：{1} / {2}（{3} %）",
+            u.name, mb(u.bytes), mb(u.total), (u.bytes.min(u.total) * 100 / u.total.max(1)) as u32
+        ),
+        "get" => tf!("Загрузка {0}: {1}", "Downloading {0}: {1}", ja: "{0} をダウンロード中: {1}", pt: "Baixando {0}: {1}", zh: "正在下载 {0}：{1}", u.name, mb(u.bytes)),
+        "swap" => t!("Установка новых файлов…", "Putting the new files in place…", ja: "新しいファイルを配置しています…", pt: "Colocando os novos arquivos no lugar…", zh: "正在替换新文件…").to_string(),
+        "check" => t!("Чтение подписанного манифеста…", "Reading the signed manifest…", ja: "署名済みマニフェストを読み込み中…", pt: "Lendo o manifesto assinado…", zh: "正在读取已签名的清单…").to_string(),
+        _ => t!("Запуск задачи обновления…", "Starting the update task…", ja: "更新タスクを開始しています…", pt: "Iniciando a tarefa de atualização…", zh: "正在启动更新任务…").to_string(),
+    }
+}
+
+/// Runs the update in the background and follows it: the scheduled task downloads and installs as SYSTEM, this window
+/// only reports what the launcher writes down. Ends by itself when the run says it is done, when `version.txt` names a
+/// newer release, or after 20 minutes.
+fn start_update() {
+    if UPD.lock().is_ok_and(|u| u.is_some()) {
+        return; // one at a time
+    }
+    if UPD.lock().map(|mut u| u.replace(Upd { stage: "start".into(), name: String::new(), bytes: 0, total: 0, since: std::time::Instant::now() })).is_err() {
+        return;
+    }
+    let before = rustshell_common::updatecheck::installed();
+    std::thread::spawn(move || {
+        let uc = rustshell_common::updatecheck::progress;
+        let set = |stage: &str, name: &str, bytes: u64, total: u64| {
+            if let Ok(mut u) = UPD.lock() {
+                if let Some(u) = u.as_mut() {
+                    u.stage = stage.to_string();
+                    u.name = name.to_string();
+                    u.bytes = bytes;
+                    u.total = total;
+                }
+            }
+        };
+        if let Err(e) = rustshell_common::updatecheck::apply() {
+            set("fail", "", 0, 0);
+            note(tf!("Не удалось запустить обновление: {e}", "Could not start the update: {e}", ja: "更新を開始できませんでした: {e}", pt: "Não foi possível iniciar a atualização: {e}", zh: "无法启动更新：{e}"));
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            if let Ok(mut u) = UPD.lock() { *u = None; }
+            ping();
+            return;
+        }
+        let t0 = std::time::Instant::now();
+        let mut last_note = String::new();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let p = uc();
+            let over = match &p {
+                Some(p) if p.stage == "done" || p.stage == "fail" => Some(p.stage.clone()),
+                _ => None,
+            };
+            match &p {
+                Some(p) => {
+                    set(&p.stage, &p.name, p.bytes, p.total);
+                    let u = UPD.lock().ok().and_then(|u| u.clone());
+                    if let Some(u) = u {
+                        let n = upd_note(&u);
+                        if n != last_note {
+                            last_note = n.clone();
+                            note(n);
+                        }
+                    }
+                }
+                // an updater from before this progress file: only the change of version.txt can be watched
+                None => {
+                    if let Some(after) = rustshell_common::updatecheck::installed() {
+                        if before.as_deref() != Some(after.as_str()) {
+                            set("done", "", 0, 0);
+                        }
+                    }
+                }
+            }
+            ping();
+            let ended = over.is_some() || UPD.lock().is_ok_and(|u| u.as_ref().is_some_and(|u| u.stage == "done" || u.stage == "fail")) || t0.elapsed().as_secs() > 1200;
+            if ended {
+                let stage = UPD.lock().ok().and_then(|u| u.as_ref().map(|u| u.stage.clone())).unwrap_or_else(|| "fail".into());
+                let now = rustshell_common::updatecheck::installed().unwrap_or_else(shell_version);
+                note(match stage.as_str() {
+                    "done" if before.as_deref() != Some(now.as_str()) => tf!(
+                        "Обновлено до {now}: новые файлы вступят в силу при следующем запуске программ RustShell.",
+                        "Updated to {now}: the new files take effect the next time the RustShell programs start.",
+                        ja: "{now} に更新しました。新しいファイルは RustShell の各プログラムの次回起動時に有効になります。",
+                        pt: "Atualizado para {now}: os novos arquivos passam a valer na próxima vez que os programas da RustShell iniciarem.",
+                        zh: "已更新到 {now}：RustShell 各程序下次启动时生效。"
+                    ),
+                    "done" => tf!("Обновление {now} завершено: менять нечего.", "The update to {now} finished: nothing needed replacing.", ja: "更新 {now} が完了しました。置き換えるものはありませんでした。", pt: "A atualização para {now} terminou: nada precisou ser substituído.", zh: "更新到 {now} 已完成：没有需要替换的文件。"),
+                    _ => t!(
+                        "Обновление не удалось: см. журнал обновления.",
+                        "The update failed: see the update log.",
+                        ja: "更新に失敗しました。更新ログを参照してください。",
+                        pt: "A atualização falhou: veja o log de atualização.",
+                        zh: "更新失败：请查看更新日志。"
+                    ).to_string(),
+                });
+                rustshell_common::updatecheck::clear_progress();
+                std::thread::sleep(std::time::Duration::from_secs(4));
+                if let Ok(mut u) = UPD.lock() { *u = None; }
+                ping();
+                return;
+            }
+        }
+    });
+}
+
 /// The installed RustShell's version: the uninstall entry the installer writes, else the file the updater keeps.
 fn shell_version() -> String {
     let v = sys::string(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\RustShell", "DisplayVersion").unwrap_or_default();
@@ -1982,6 +2211,32 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                     }
                     Cmd::Install => {
                         wu::install(ping);
+                        ping();
+                    }
+                    Cmd::CheckShell => {
+                        say(t!("Проверка обновлений RustShell…", "Looking for a RustShell update…", ja: "RustShell の更新を確認中…", pt: "Procurando uma atualização da RustShell…", zh: "正在检查 RustShell 更新…").into());
+                        std::thread::spawn(|| {
+                            let out = match rustshell_common::updatecheck::check() {
+                                Ok(v) => {
+                                    let cur = rustshell_common::updatecheck::installed().unwrap_or_else(shell_version);
+                                    if rustshell_common::updatecheck::newer(&v, &cur) {
+                                        tf!("Доступен {} (сейчас {})", "{} is available (installed: {})", ja: "{} が利用できます (現在 {})", pt: "{} está disponível (instalada: {})", zh: "发现 {}（当前 {}）", v, cur)
+                                    } else {
+                                        tf!("{}: обновлений нет", "{}: up to date", ja: "{}: 最新です", pt: "{}: atualizada", zh: "{}：已是最新", v)
+                                    }
+                                }
+                                Err(e) => {
+                                    rustshell_common::updatecheck::record_failure();
+                                    tf!("Не удалось проверить обновления: {e}", "The update check failed: {e}", ja: "更新の確認に失敗しました: {e}", pt: "A verificação de atualizações falhou: {e}", zh: "检查更新失败：{e}")
+                                }
+                            };
+                            note(out);
+                        });
+                        ping();
+                    }
+                    Cmd::UpdateShell => {
+                        say(t!("Запуск обновления…", "Starting the update…", ja: "更新を開始しています…", pt: "Iniciando a atualização…", zh: "正在启动更新…").into());
+                        start_update(); // follows the scheduled task and shows its progress in the row and the bar
                         ping();
                     }
                     Cmd::Link(url) => open_url(url),
@@ -2551,7 +2806,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     }
                     Some(Act::Cmd(cmd)) => {
                         let label = APP.with_borrow(|a| row_at_scrolled(a, (lp >> 16) as i16 as i32).and_then(|i| match a.pages.get(a.page)?.rows.get(i)? {
-                            Row::Item(l, ..) => Some(l.clone()),
+                            Row::Item(l, ..) | Row::Now(l, ..) => Some(l.clone()),
                             _ => None,
                         }));
                         run_cmd(hwnd, &label.unwrap_or_default(), cmd);

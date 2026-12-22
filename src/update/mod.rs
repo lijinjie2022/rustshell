@@ -45,9 +45,60 @@ fn targets(name: &str) -> Vec<PathBuf> {
 
 /// curl.exe ships with Windows 10 1803+ and Windows 11 (schannel TLS, the system's certificates).
 /// shortcut: no proxy from the user's settings (the task runs as SYSTEM); switch to WinHTTP if someone needs one.
+///
+/// The file grows while curl writes it, and Settings shows a bar from that growth: `update-progress.txt` gets the bytes
+/// written so far and the size the asset announced (a HEAD request; 0 when it does not say). The stage marks around the
+/// run say what is happening, so the About page can name the step as well as the percentage.
 fn fetch(url: &str, dst: &Path) -> Result<(), String> {
+    use std::{thread, time::Duration};
     let curl = PathBuf::from(env::var("SystemRoot").unwrap_or(r"C:\Windows".into())).join(r"System32\curl.exe");
-    run(&curl.to_string_lossy(), &["-fsSL", "--retry", "2", "--max-time", "600", "-o", &dst.to_string_lossy(), url])
+    let name = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    // the two manifest files are small and part of "looking": no progress line for them
+    let report = !(name.ends_with(".txt") || name.ends_with(".sig"));
+    let total = size_of_asset(&curl, url);
+    let mut child = std::process::Command::new(&curl)
+        .args(["-fsSL", "--retry", "2", "--max-time", "600", "-o", &dst.to_string_lossy(), url])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{}: {e}", curl.display()))?;
+    let mut last = u64::MAX;
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => {
+                if st.success() {
+                    if report {
+                        i18n::updatecheck::set_progress("get", &name, total, total);
+                    }
+                    return Ok(());
+                }
+                return Err(format!("{}: {st}", curl.display()));
+            }
+            Ok(None) => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        let got = fs::metadata(dst).map(|m| m.len()).unwrap_or(0);
+        if report && got != last {
+            last = got;
+            i18n::updatecheck::set_progress("get", &name, got, total);
+        }
+        thread::sleep(Duration::from_millis(120));
+    }
+}
+
+/// The `content-length` GitHub answers for `url` (the last one: a redirect has its own), or 0.
+fn size_of_asset(curl: &Path, url: &str) -> u64 {
+    let out = std::process::Command::new(curl)
+        .args(["-fsSIL", "--max-time", "20", url])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .output();
+    let Ok(out) = out else { return 0 };
+    String::from_utf8_lossy(&out.stdout).lines()
+        .filter_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("content-length")).map(|(_, v)| v.trim().to_string()))
+        .filter_map(|v| v.parse::<u64>().ok())
+        .last()
+        .unwrap_or(0)
 }
 
 /// Leftovers of earlier swaps whose program has exited since.
@@ -70,9 +121,14 @@ pub(crate) fn autoupdate() -> Result<String, String> {
     let work = home().join("update"); // under Program Files: a normal user cannot swap a file between check and copy
     let _ = fs::remove_dir_all(&work);
     fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+    i18n::updatecheck::set_progress("check", "-", 0, 0); // what the Settings window shows while this runs
     let r = check(&work);
     let own = from_self(&work);
     let _ = fs::remove_dir_all(&work);
+    match (&r, &own) {
+        (Ok(_), Ok(_)) => i18n::updatecheck::set_progress("done", "-", 0, 0),
+        _ => i18n::updatecheck::set_progress("fail", "-", 0, 0),
+    }
     for r in [&r, &own] {
         match r {
             Ok(m) if m.is_empty() => {}
@@ -179,7 +235,10 @@ fn check(work: &Path) -> Result<String, String> {
             let b = fs::read(&tmp).map_err(|e| e.to_string())?;
             if sha256_hex(&b) == *sha { Ok(()) } else { Err(tf!("{name}: хеш не совпадает с манифестом", "{name}: hash does not match the manifest", ja: "{name}: ハッシュがマニフェストと一致しません", pt: "{name}: o hash não corresponde ao manifesto", zh: "{name}：哈希与清单不匹配")) }
         });
-        match got.and_then(|_| swap_all(&tmp, &stale)) {
+        match got.and_then(|_| {
+            i18n::updatecheck::set_progress("swap", name, 0, 0);
+            swap_all(&tmp, &stale)
+        }) {
             Ok(()) => done.push(name.as_str()),
             Err(e) => errs.push(e),
         }

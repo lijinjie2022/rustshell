@@ -21,7 +21,7 @@
 #![windows_subsystem = "windows"]
 use std::{cell::RefCell, env, fs, os::windows::fs::MetadataExt, path::{Path, PathBuf}, process::Command, ptr, sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}};
 use rustshell_common::{t, tf};
-use windows_sys::Win32::{Foundation::*, Graphics::Gdi::{GetStockObject, GetTextExtentPoint32W, InvalidateRect, ScreenToClient, RedrawWindow, RDW_INVALIDATE, RDW_UPDATENOW, RDW_ERASE}, System::LibraryLoader::GetModuleHandleW, UI::{Controls::*, Input::KeyboardAndMouse::{GetCapture, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL}, Shell::*, WindowsAndMessaging::*}};
+use windows_sys::Win32::{Foundation::*, Graphics::Gdi::{DrawTextW, GetDC, GetStockObject, GetTextExtentPoint32W, GetTextMetricsW, HGDIOBJ, InvalidateRect, ReleaseDC, ScreenToClient, RedrawWindow, SelectObject, SetBkMode, SetTextColor, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_WORDBREAK, RDW_INVALIDATE, RDW_UPDATENOW, RDW_ERASE, TEXTMETRICW, TRANSPARENT}, System::LibraryLoader::GetModuleHandleW, UI::{Controls::*, Input::KeyboardAndMouse::{GetCapture, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL}, Shell::*, WindowsAndMessaging::*}};
 
 mod zipx; // our own ZIP engine (deflate, inflate, container)
 mod jobs; // our own copier, ZIP packer, ZIP/7z unpacker (background, progress in the status line)
@@ -699,7 +699,7 @@ fn rename_new(name: Option<String>) {
     let Some(name) = name else { return };
     select_row(&name);
     let (list, i) = ST.with_borrow(|st| (st.list, st.rows.iter().position(|r| r.name.eq_ignore_ascii_case(&name))));
-    if let Some(i) = i { unsafe { SetFocus(list); } put(list, LVM_EDITLABELW, i, 0); }
+    if let Some(i) = i { unsafe { edit_label(list, i) }; }
 }
 
 /// Pastes what is on the system clipboard (files copied or cut here or in any other file manager).
@@ -1021,8 +1021,7 @@ fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf]) {
             let (list, ..) = selected();
             let i = put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
             if i >= 0 {
-                SetFocus(list);
-                put(list, LVM_EDITLABELW, i as usize, 0);
+                edit_label(list, i as usize);
             }
         },
         Some(MENU_ZIP) => {
@@ -3602,8 +3601,10 @@ mod desk {
     /// A box on the desktop: `w` x `h` icon cells, its top-left corner at (x, y) in the icon area's own pixels. The
     /// first row carries the title, the rest hold icons. Pixels, not cells, so a box can be moved by any amount and
     /// still keep its icons exactly where they were drawn.
+    /// `fold` rolls the box up to its title bar: its icons are parked off the desktop (they stay members, so expanding
+    /// it brings them back to the same cells), and only the band is drawn.
     #[derive(Clone)]
-    pub struct Fence { name: String, x: i32, y: i32, w: i32, h: i32, op: i32, items: Vec<String>, scroll: i32 }
+    pub struct Fence { name: String, x: i32, y: i32, w: i32, h: i32, op: i32, fold: bool, items: Vec<String>, scroll: i32 }
 
     thread_local! {
         static FENCES: RefCell<Vec<Fence>> = const { RefCell::new(Vec::new()) };
@@ -3692,7 +3693,7 @@ mod desk {
     fn fence_save() {
         let mut s = format!("G\t{}\n", FGAP.get());
         FENCES.with(|v| for f in v.borrow().iter() {
-            s.push_str(&format!("F3\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", f.name, f.x, f.y, f.w, f.h, f.op, f.items.join("\u{1}")));
+            s.push_str(&format!("F4\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", f.name, f.x, f.y, f.w, f.h, f.op, f.fold as i32, f.items.join("\u{1}")));
         });
         let p = fence_file();
         let _ = fs::create_dir_all(p.parent().unwrap_or(&p));
@@ -3711,17 +3712,21 @@ mod desk {
             if p.len() < 6 { return None; }
             // F2 stores pixels; an older "F" line stores icon cells (75 x 79), converted once here
             let (x, y) = match p[0] {
-                "F3" | "F2" => (p[2].parse::<i32>().ok()?, p[3].parse::<i32>().ok()?),
+                "F4" | "F3" | "F2" => (p[2].parse::<i32>().ok()?, p[3].parse::<i32>().ok()?),
                 "F" => (p[2].parse::<i32>().ok()? * 75, p[3].parse::<i32>().ok()? * 79),
                 _ => return None,
             };
-            // F3 also carries the box's own glass opacity; an older line gets the default
-            let (op, items) = if p[0] == "F3" { (p[6].parse::<i32>().ok().unwrap_or(40).clamp(0, 100), p.get(7)) } else { (40, p.get(6)) };
+            // F3 carries the box's own glass opacity, F4 also whether it is rolled up; older lines get the defaults
+            let (op, fold, items) = match p[0] {
+                "F4" => (p[6].parse::<i32>().ok().unwrap_or(40).clamp(0, 100), p.get(7).is_some_and(|v| *v == "1"), p.get(8)),
+                "F3" => (p[6].parse::<i32>().ok().unwrap_or(40).clamp(0, 100), false, p.get(7)),
+                _ => (40, false, p.get(6)),
+            };
             Some(Fence {
                 name: p[1].to_string(),
                 x: x.max(0), y: y.max(0),
                 w: p[4].parse::<i32>().ok()?.clamp(2, 12), h: p[5].parse::<i32>().ok()?.clamp(2, 24),
-                op,
+                op, fold,
                 items: items.map(|s| s.split('\u{1}').filter(|x| !x.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
                 scroll: 0,
             })
@@ -3785,7 +3790,7 @@ mod desk {
                 row = 0;
                 if col < 0 { break; } // no room left: the rest stay where they are
             }
-            out.push(Fence { name, x: col * g.cx, y: row * g.cy, w, h, op: 40, items, scroll: 0 });
+            out.push(Fence { name, x: col * g.cx, y: row * g.cy, w, h, op: 40, fold: false, items, scroll: 0 });
             row += h;
         }
         FENCES.with(|v| *v.borrow_mut() = out);
@@ -3797,7 +3802,7 @@ mod desk {
         let mut s = HashSet::new();
         FENCES.with(|v| for f in v.borrow().iter() {
             let (c0, c1) = (f.x.div_euclid(g.cx), (f.x + f.w * g.cx).div_euclid(g.cx));
-            let (r0, r1) = (f.y.div_euclid(g.cy), (f.y + fence_box_h(g, f.h)).div_euclid(g.cy));
+            let (r0, r1) = (f.y.div_euclid(g.cy), (f.y + fence_draw_h(g, f)).div_euclid(g.cy));
             for c in c0..c1 { for r in r0..r1 { s.insert((c, r)); } }
         });
         s
@@ -3810,7 +3815,7 @@ mod desk {
         ((f.items.len() as i32 + per - 1) / per).max(0)
     }
     /// The furthest the contents of a box can be scrolled (in rows); 0 = everything is visible.
-    fn fence_scroll_max(f: &Fence) -> i32 { (fence_rows(f) - fence_view(f)).max(0) }
+    fn fence_scroll_max(f: &Fence) -> i32 { if f.fold { 0 } else { (fence_rows(f) - fence_view(f)).max(0) } }
 
     /// Keeps an icon out of sight without leaving the list's client area: a raw pixel above the screen's top edge,
     /// straight in, not through `set_pos`. A position outside the client area makes the list scroll itself to reach
@@ -3833,6 +3838,7 @@ mod desk {
     /// Where the k-th icon of a box goes: the row under the title, left to right, less what it is scrolled up by.
     /// Measured from the box's own corner, so the icons follow a box moved by any number of pixels.
     fn member_pos(f: &Fence, k: usize, g: &Grid) -> Option<(i32, i32)> {
+        if f.fold { return None; } // rolled up: every member is parked off the screen
         let per = f.w.max(1) as usize;
         let row = (k / per) as i32 - f.scroll;
         if row < 0 || row >= fence_view(f) { return None; }
@@ -3901,6 +3907,12 @@ mod desk {
         fence_toff(g) + (rows.max(1) - 1) * g.cy + ui::sc(3)
     }
 
+    /// The outer height a box is drawn with: rolled up it is just the title band (plus the frame's own inset), else
+    /// the band and its rows. Its icons keep their cells in the file while it is rolled up, they only leave the screen.
+    fn fence_draw_h(g: &Grid, f: &Fence) -> i32 {
+        if f.fold { fence_band(g) + ui::sc(6) } else { fence_box_h(g, f.h) }
+    }
+
     /// The extra air a box gets above its cells when it sits at the screen's top edge. The desk keeps `desk_top()` pixels
     /// free under that edge (the bar's strip plus its own margin), so a box at y = 0 would stop that far short of it. The
     /// frame reaches up by the difference, so its own line lands the gap under the edge; its icons do not move.
@@ -3931,7 +3943,7 @@ mod desk {
     /// The box's rectangle as it is drawn right now: a box being dragged or resized lives from `FDRAG`.
     fn fence_rect(list: HWND, g: &Grid, k: usize, f: &Fence) -> RECT {
         let (mut l, mut t) = fence_xy(list, g, f);
-        let (mut w, mut h) = (f.w * g.cx, fence_box_h(g, f.h));
+        let (mut w, mut h) = (f.w * g.cx, fence_draw_h(g, f));
         // the icons sit against the left edge of their cell: the frame gets extra air on that side only (the
         // right side keeps its gap, that is where the scrollbar of the icon list shows up)
         let pad = fence_pad(g);
@@ -3958,6 +3970,7 @@ mod desk {
         let g = Grid::of(list);
         let s = ui::sc(16).max(12);
         FENCES.with(|v| v.borrow().iter().enumerate().position(|(k, x)| {
+            if x.fold { return false; } // rolled up: there is no corner to pull
             let r = fence_rect(list, &g, k, x);
             p.0 >= r.right - s && p.0 < r.right && p.1 >= r.bottom - s && p.1 < r.bottom
         }))
@@ -3968,13 +3981,29 @@ mod desk {
         let g = Grid::of(list);
         let (bw, inset) = (ui::sc(3).max(3) + ui::sc(4), ui::sc(5));
         FENCES.with(|v| v.borrow().iter().enumerate().find_map(|(k, x)| {
-            if fence_rows(x) <= fence_view(x) { return None; }
+            if x.fold || fence_rows(x) <= fence_view(x) { return None; }
             let r = fence_rect(list, &g, k, x);
             let head = r.top + ui::sc(3) + fence_band(&g);
             let (bt, bb) = (head + ui::sc(4), r.bottom - ui::sc(3) - ui::sc(13) - ui::sc(6));
             let bx = r.right - ui::sc(3) - inset - bw;
             (p.0 >= bx && p.0 < r.right && p.1 >= bt && p.1 < bb).then_some((k, bt, bb))
         }))
+    }
+
+    /// Rolls a box up to its title bar, or down again (a double click on the band). A rolled-up box keeps its members:
+    /// their icons leave the screen but stay in the file, so unrolling puts them back on the same cells.
+    unsafe fn fence_fold(list: HWND, i: usize) {
+        let Some(folded) = FENCES.with(|v| {
+            let mut b = v.borrow_mut();
+            let f = b.get_mut(i)?;
+            f.fold = !f.fold;
+            Some(f.fold)
+        }) else { return };
+        if folded { FENCES.with(|v| if let Some(f) = v.borrow_mut().get_mut(i) { f.scroll = 0; }); }
+        fence_save();
+        relayout(list);
+        InvalidateRect(list, ptr::null(), 1);
+        fence_invalidate();
     }
 
     /// Scrolls a box by `d` rows and puts its icons where that leaves them.
@@ -4115,12 +4144,14 @@ mod desk {
         let line = mixc(pal.bg, pal.line, 0.55);
         let mut rects = vec![];
         FENCES.with(|v| for (k, x) in v.borrow().iter().enumerate() {
-            rects.push((k, x.name.clone(), x.items.len(), fence_rect(list, &g, k, x), fence_view(x), fence_rows(x), x.scroll));
+            // a rolled-up box has no content rows, so it has no scrollbar either
+            let (view, rows) = if x.fold { (1, 0) } else { (fence_view(x), fence_rows(x)) };
+            rects.push((k, x.name.clone(), x.items.len(), fence_rect(list, &g, k, x), view, rows, x.scroll, x.fold));
         });
 
 
         let sel = FSEL.get();
-        for (k, name, count, r, view, rows, scroll) in rects {
+        for (k, name, count, r, view, rows, scroll, fold) in rects {
             if r.right <= cb.left || r.bottom <= cb.top || r.left >= cb.right || r.top >= cb.bottom { continue; }
             let on = k == sel;
             let rad = ui::sc(12);
@@ -4182,16 +4213,19 @@ mod desk {
                     DeleteObject(cb2 as _);
                 }
             }
-            // the corner that resizes the box: a small patch with three dots, so it is also a pixel to click
+            // the corner that resizes the box: a small patch with three dots, so it is also a pixel to click (a rolled-up
+            // box has no corner to pull, so it keeps just the frame)
             let gr = RECT { left: rr - gs, top: rb - gs, right: rr, bottom: rb };
-            let gb = CreateSolidBrush(mixc(pal.bg, line, 0.45));
-            FillRect(dc, &gr, gb);
-            DeleteObject(gb as _);
-            let s = ui::sc(2);
-            for d in 0..3 {
-                let o = ui::sc(3 + d * 4);
-                let dot = RECT { left: rr - o - s, top: rb - o - s, right: rr - o, bottom: rb - o };
-                FillRect(dc, &dot, br);
+            if !fold {
+                let gb = CreateSolidBrush(mixc(pal.bg, line, 0.45));
+                FillRect(dc, &gr, gb);
+                DeleteObject(gb as _);
+                let s = ui::sc(2);
+                for d in 0..3 {
+                    let o = ui::sc(3 + d * 4);
+                    let dot = RECT { left: rr - o - s, top: rb - o - s, right: rr - o, bottom: rb - o };
+                    FillRect(dc, &dot, br);
+                }
             }
             DeleteObject(br as _);
         }
@@ -4229,7 +4263,8 @@ mod desk {
                 if let Some(i) = fence_at(list, (c.x, c.y), false) { fence_scroll(list, i, -d * 3); return 0; }
                 DefWindowProcW(h, m, wp, lp)
             }
-            WM_LBUTTONDBLCLK => { let p = pt_of(lp); if fence_grip(list, p).is_none() { if let Some(i) = fence_at(list, p, true) { fence_rename(h, list, i); } } 0 }
+            // a double click on the title rolls the box up to its bar, another one unrolls it (renaming is in the menu)
+            WM_LBUTTONDBLCLK => { let p = pt_of(lp); if fence_grip(list, p).is_none() { if let Some(i) = fence_at(list, p, true) { fence_fold(list, i); } } 0 }
             WM_RBUTTONUP => { let p = pt_of(lp); if let Some(i) = fence_at(list, p, false) { fence_select(i); fence_menu(h, list, i); } 0 }
             WM_SETCURSOR => {
                 // the corner dots say "resize": the pointer turns into the diagonal arrow there
@@ -4490,7 +4525,7 @@ mod desk {
                 let x = (q.x + sx - ox).max(0);
                 let y = (q.y + sy - oy).max(0);
                 let (x, y) = (x - x % g.cx, y - y % g.cy);
-                FENCES.with(|v| v.borrow_mut().push(Fence { name: "新分组".into(), x, y, w: 3, h: 3, op: 40, items: vec![], scroll: 0 }));
+                FENCES.with(|v| v.borrow_mut().push(Fence { name: "新分组".into(), x, y, w: 3, h: 3, op: 40, fold: false, items: vec![], scroll: 0 }));
                 FSEL.set(FENCES.with(|v| v.borrow().len() - 1));
                 fence_save();
             }
@@ -4747,7 +4782,8 @@ mod desk {
 
     unsafe fn fence_menu(h: HWND, list: HWND, i: usize) {
         let m = CreatePopupMenu();
-        for (id, label) in [(1u32, "新建分组"), (2, "重命名"), (7, "排列图标"), (3, "自动整理"), (5, "添加程序…"), (6, "设置…")] {
+        let fold_label = if FENCES.with(|v| v.borrow().get(i).is_some_and(|f| f.fold)) { "展开分组" } else { "收起分组" };
+        for (id, label) in [(1u32, "新建分组"), (2, "重命名"), (8, fold_label), (7, "排列图标"), (3, "自动整理"), (5, "添加程序…"), (6, "设置…")] {
             AppendMenuW(m, MF_STRING, id as usize, w(label).as_ptr());
         }
         AppendMenuW(m, MF_SEPARATOR, 0, ptr::null());
@@ -4764,12 +4800,13 @@ mod desk {
                 let (sx, sy) = scroll(list);
                 let x = (q.x + sx - ox).max(0);
                 let y = (q.y + sy - oy).max(0);
-                FENCES.with(|v| v.borrow_mut().push(Fence { name: "新分组".into(), x, y, w: 3, h: 3, op: 40, items: vec![], scroll: 0 }));
+                FENCES.with(|v| v.borrow_mut().push(Fence { name: "新分组".into(), x, y, w: 3, h: 3, op: 40, fold: false, items: vec![], scroll: 0 }));
                 fence_save();
                 relayout(list);
                 InvalidateRect(list, ptr::null(), 1);
             }
             2 => fence_rename(h, list, i),
+            8 => fence_fold(list, i),
             3 => { fence_classify(&fence_names(), list); relayout(list); InvalidateRect(list, ptr::null(), 1); }
             4 => {
                 // the icons stay on the desktop, they just leave the box
@@ -5029,6 +5066,224 @@ unsafe extern "system" fn edit_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
     }
 }
 
+/// A desktop item, painted by hand: the icon, the name and the selection. The list-view's own shadow flag
+/// (LVS_EX_TRANSPARENTSHADOWTEXT) draws nothing on some Windows 11 machines, which leaves the white names unreadable on a
+/// light wallpaper (and Windows' own "shadow under icon labels" setting has no say over it), so the shadow is ours: every
+/// line is drawn twice, black one pixel down and right, then white. The rectangles come from the control itself, so the
+/// cells, the hover copy, the drop targets and renaming stay exactly as they were.
+unsafe fn desk_item(cd: &NMLVCUSTOMDRAW) -> LRESULT {
+    let list = cd.nmcd.hdr.hwndFrom;
+    let i = cd.nmcd.dwItemSpec;
+    let dc = cd.nmcd.hdc;
+    let mut ir = RECT { left: LVIR_ICON as i32, ..std::mem::zeroed() };
+    if put(list, LVM_GETITEMRECT, i, &mut ir as *mut _ as isize) == 0 {
+        return CDRF_DODEFAULT as LRESULT; // not laid out yet: the control draws it this once
+    }
+    let mut lr = RECT { left: LVIR_LABEL as i32, ..std::mem::zeroed() };
+    put(list, LVM_GETITEMRECT, i, &mut lr as *mut _ as isize);
+    let mut buf = [0u16; 260];
+    let mut it: LVITEMW = std::mem::zeroed();
+    it.iSubItem = 0;
+    it.cchTextMax = buf.len() as i32;
+    it.pszText = buf.as_mut_ptr();
+    let n = put(list, LVM_GETITEMTEXTW, i, &mut it as *mut _ as isize).max(0) as usize;
+    let text = String::from_utf16_lossy(&buf[..n]);
+    let font = put(list, WM_GETFONT, 0, 0) as HGDIOBJ;
+    let old = if font.is_null() { ptr::null_mut() } else { SelectObject(dc, font) };
+    SetBkMode(dc, TRANSPARENT as i32);
+    // the label: at most two lines, centred, the rest of a long name an ellipsis (what Windows' desktop does)
+    let mut tm: TEXTMETRICW = std::mem::zeroed();
+    GetTextMetricsW(dc, &mut tm);
+    let lh = (tm.tmHeight + tm.tmExternalLeading).max(ui::sc(14));
+    let lines = desk_lines(dc, &text, lr.right - lr.left - ui::sc(2));
+    let sel = put(list, LVM_GETITEMSTATE, i, (LVIS_SELECTED | LVIS_DROPHILITED) as isize) as u32
+        & (LVIS_SELECTED | LVIS_DROPHILITED) as u32 != 0;
+    if sel {
+        // the plate under a chosen name: how deep it is set in Settings › Personalization (off, pale, the default, deep)
+        let a = rustshell_common::style::desk_plate();
+        if a > 0 {
+            let plate = RECT { left: lr.left - ui::sc(1), top: lr.top, right: lr.right + ui::sc(1), bottom: lr.top + lh * lines.len() as i32 + ui::sc(2) };
+            ui::fill_alpha(dc, plate, ui::pal().accent, a, ui::sc(4));
+        }
+    }
+    let d = (ui::sc(1)).max(1);
+    for (k, line) in lines.iter().enumerate() {
+        let ty = lr.top + k as i32 * lh;
+        let mut sh = RECT { left: lr.left + d, top: ty + d, right: lr.right + d, bottom: ty + lh + d };
+        SetTextColor(dc, 0);
+        DrawTextW(dc, w(line).as_ptr(), -1, &mut sh, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
+        let mut tr = RECT { left: lr.left, top: ty, right: lr.right, bottom: ty + lh };
+        SetTextColor(dc, 0x00FF_FFFF);
+        DrawTextW(dc, w(line).as_ptr(), -1, &mut tr, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+    // the icon: the control's own picture for this row, in the box it reserved for it (a row the control has not asked
+    // about yet has no system index: take it here, as the medium view does)
+    let art = ST.with(|c| {
+        let mut st = c.try_borrow_mut().ok()?;
+        let State { dir, rows, .. } = &mut *st;
+        let r = rows.get_mut(usize::try_from(i).ok()?)?;
+        if r.icon < 0 { r.icon = icon_of(&dir.join(&r.name), r.dir); }
+        Some(desktop_icon(r.icon))
+    }).unwrap_or(I_IMAGENONE);
+    let himl = put(list, LVM_GETIMAGELIST, LVSIL_NORMAL as usize, 0) as isize;
+    if himl != 0 && art >= 0 {
+        let (mut iw, mut ih) = (0, 0);
+        ImageList_GetIconSize(himl, &mut iw, &mut ih);
+        let (x, y) = (ir.left + ((ir.right - ir.left) - iw) / 2, ir.top + ((ir.bottom - ir.top) - ih) / 2);
+        ImageList_Draw(himl, art, dc, x, y, ILD_TRANSPARENT);
+    }
+    if !old.is_null() { SelectObject(dc, old); }
+    CDRF_SKIPDEFAULT as LRESULT
+}
+
+/// The desktop's own rename box. comctl32's in-place label edit never opens on our desktop list (LVM_EDITLABEL answers 0
+/// there, in this build and in the ones before it, whatever the styles say), so F2 and the menu's Rename put a real edit
+/// control over the name instead: Enter keeps the new name, Esc or a click elsewhere drops it, and a name with a
+/// separator in it is refused the same way (a rename must never move the item).
+static DESK_EDIT: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static DESK_EDIT_AT: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(-1);
+static DESK_EDIT_OLD: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Closes the box: keeps the typed name when `keep`, then reloads the desktop so the row shows it.
+unsafe fn desk_edit_close(e: HWND, keep: bool) {
+    unsafe {
+        if DESK_EDIT.swap(0, Relaxed) != e as isize {
+            return; // a box that is already gone (the kill-focus after a commit)
+        }
+        let i = DESK_EDIT_AT.swap(-1, Relaxed);
+        let mut text = String::new();
+        if keep {
+            let n = GetWindowTextLengthW(e) as usize;
+            let mut buf = vec![0u16; n + 1];
+            GetWindowTextW(e, buf.as_mut_ptr(), n as i32 + 1);
+            text = wstr(buf.as_ptr()).trim().to_string();
+        }
+        let list = GetParent(e);
+        let main = GetParent(list);
+        DestroyWindow(e);
+        if !list.is_null() {
+            SetFocus(list);
+        }
+        if keep && !text.is_empty() && !text.contains(['\\', '/', ':']) {
+            let renamed = ST.with_borrow(|st| {
+                let Some(r) = usize::try_from(i).ok().and_then(|k| st.rows.get(k)) else { return false };
+                if r.name == text {
+                    return false;
+                }
+                let src = st.dir.join(&r.name);
+                // an item of the public desktop is not in this folder: it stays as it is, as it always did
+                if src.is_file() || src.is_dir() { fs::rename(&src, st.dir.join(&text)).is_ok() } else { false }
+            });
+            if renamed && !main.is_null() {
+                PostMessageW(main, WM_APP, 0, 0); // reload once the box is gone
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn desk_edit_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        match m {
+            WM_KEYDOWN if wp == 13 => { desk_edit_close(h, true); return 0; } // Enter keeps it
+            WM_KEYDOWN if wp == 27 => { desk_edit_close(h, false); return 0; } // Esc drops it
+            WM_CHAR if wp == 13 || wp == 27 => return 0, // no beep
+            WM_CHAR if wp == 0x7F => { delete_word(h); return 0; }
+            WM_KILLFOCUS if DESK_EDIT.load(Relaxed) == h as isize => { desk_edit_close(h, true); return 0; }
+            _ => {}
+        }
+        CallWindowProcW(std::mem::transmute::<isize, WNDPROC>(DESK_EDIT_OLD.load(Relaxed)), h, m, wp, lp)
+    }
+}
+
+/// Puts the rename box over row `i` of the desktop's list, the name selected the way Explorer does it (the extension of a
+/// file left out of the selection, the whole name of a folder taken).
+unsafe fn desk_rename(list: HWND, i: usize) {
+    unsafe {
+        let old = DESK_EDIT.swap(0, Relaxed) as HWND;
+        if !old.is_null() {
+            DestroyWindow(old);
+        }
+        let Some((name, dir)) = ST.with_borrow(|st| st.rows.get(i).filter(|r| !r.hdr && !is_ns(&r.name)).map(|r| (r.name.clone(), r.dir))) else { return };
+        let mut lr = RECT { left: LVIR_LABEL as i32, ..std::mem::zeroed() };
+        if put(list, LVM_GETITEMRECT, i, &mut lr as *mut _ as isize) == 0 {
+            return; // not laid out: nothing to sit on
+        }
+        // one line tall, as Windows' own rename box is: the label rect covers both lines of a long name
+        let dc = GetDC(list);
+        let font = put(list, WM_GETFONT, 0, 0) as HGDIOBJ;
+        let old = if font.is_null() { ptr::null_mut() } else { SelectObject(dc, font) };
+        let mut tm: TEXTMETRICW = std::mem::zeroed();
+        GetTextMetricsW(dc, &mut tm);
+        if !old.is_null() { SelectObject(dc, old); }
+        ReleaseDC(list, dc);
+        let h = (tm.tmHeight + tm.tmExternalLeading).max(ui::sc(14)) + ui::sc(6);
+        let e = CreateWindowExW(WS_EX_CLIENTEDGE, w("EDIT").as_ptr(), w(&name).as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_BORDER | ES_CENTER as u32 | ES_AUTOHSCROLL as u32,
+            lr.left - ui::sc(2), lr.top - ui::sc(1), (lr.right - lr.left) + ui::sc(4), h, list, 0 as _, GetModuleHandleW(ptr::null()), ptr::null());
+        if e.is_null() {
+            return;
+        }
+        let font = put(list, WM_GETFONT, 0, 0) as usize;
+        if font != 0 {
+            SendMessageW(e, WM_SETFONT, font, 1);
+        }
+        DESK_EDIT.store(e as isize, Relaxed);
+        DESK_EDIT_AT.store(i as isize, Relaxed);
+        DESK_EDIT_OLD.store(SetWindowLongPtrW(e, GWLP_WNDPROC, desk_edit_proc as *const () as isize), Relaxed);
+        // the extension of a file stays out of the selection, a folder's whole name goes in
+        let end = name[..if dir { name.len() } else { name.rfind('.').filter(|&k| k > 0).unwrap_or(name.len()) }].encode_utf16().count();
+        SendMessageW(e, EM_SETSEL, 0, end as isize);
+        SetFocus(e);
+        InvalidateRect(list, &lr, 1);
+    }
+}
+
+/// Starts renaming row `i`: on the desktop our own box, everywhere else the list-view's own label edit.
+unsafe fn edit_label(list: HWND, i: usize) {
+    unsafe {
+        if desk() {
+            desk_rename(list, i);
+        } else {
+            SetFocus(list);
+            put(list, LVM_EDITLABELW, i, 0);
+        }
+    }
+}
+
+/// The name as Windows' desktop lays it out: one line, cut with an ellipsis when the name is a single word too long to
+/// fit; two lines when it can break at a separator (or between CJK characters), the second cut with an ellipsis if the
+/// rest still does not fit.
+unsafe fn desk_lines(dc: windows_sys::Win32::Graphics::Gdi::HDC, name: &str, width: i32) -> Vec<String> {
+    let u: Vec<u16> = name.encode_utf16().collect();
+    if width <= 0 || u.is_empty() || ui::text_width(dc, &u) <= width { return vec![name.to_string()]; }
+    let (mut cut, mut soft) = (0usize, 0usize);
+    for k in 1..=u.len() {
+        if ui::text_width(dc, &u[..k]) > width { break; }
+        cut = k;
+        match char::from_u32(u[k - 1] as u32) {
+            Some(' ') => soft = k, // Windows breaks a desktop name at spaces, between CJK characters, and nowhere else
+            Some(c) if ('\u{2E80}'..='\u{9FFF}').contains(&c) => soft = k,
+            _ => {}
+        }
+    }
+    if cut == 0 { return vec![name.to_string()]; }
+    if soft == 0 { return vec![ui::ellipsized(dc, &u, width)]; }
+    let head = String::from_utf16_lossy(&u[..soft]).trim_end().to_string();
+    let tail = &u[soft..];
+    let rest = if ui::text_width(dc, tail) <= width { String::from_utf16_lossy(tail) } else { ui::ellipsized(dc, tail, width) };
+    vec![head, rest]
+}
+
+/// CDDS dispatcher for the desktop: the control asks once for the items, each item is ours to paint (see desk_item).
+unsafe fn desk_draw(lp: LPARAM) -> LRESULT {
+    let cd = &*(lp as *const NMLVCUSTOMDRAW);
+    match cd.nmcd.dwDrawStage {
+        CDDS_PREPAINT => CDRF_NOTIFYITEMDRAW as LRESULT,
+        CDDS_ITEMPREPAINT => desk_item(cd),
+        _ => CDRF_DODEFAULT as LRESULT,
+    }
+}
+
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if matches!(m, 0x0204 | 0x0205 | 0x020A | 0x007B | 0x004E | 0x000F) {
@@ -5064,7 +5319,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 // under the boxes (and every position written outside the client rectangle would drag it along)
                 let bare = false;
                 let extra = if desk() { LVS_NOSCROLL } else if bare { LVS_OWNERDATA } else { LVS_OWNERDATA | LVS_AUTOARRANGE };
-                let style = if bare { WS_CHILD | WS_VISIBLE | view | extra } else { WS_CHILD | WS_VISIBLE | view | extra | LVS_EDITLABELS | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS };
+                // WS_CLIPCHILDREN: the desktop's rename box is a child of the list, and the hand-painted items must not
+                // land on it (they would paint the white name and its shadow over the box)
+                let style = if bare { WS_CHILD | WS_VISIBLE | view | extra } else { WS_CHILD | WS_VISIBLE | view | extra | WS_CLIPCHILDREN | LVS_EDITLABELS | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS };
                 let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), style, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
                 if !bare { put(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize); }
                 let mut fi: SHFILEINFOW = std::mem::zeroed();
@@ -5072,8 +5329,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 put(list, LVM_SETIMAGELIST, LVSIL_SMALL as usize, il as isize);
                 if desk() {
                     apply_icon_size(list);
-                    // transparent background (the desktop paints it) and shadowed labels, readable on light wallpapers too
-                    let ex = LVS_EX_TRANSPARENTBKGND | 0x0080_0000; // LVS_EX_TRANSPARENTSHADOWTEXT
+                    // transparent background (the desktop paints it) and shadowed labels, readable on light wallpapers too:
+                    // the shadow is painted by name_shadow (see WM_NOTIFY), not by LVS_EX_TRANSPARENTSHADOWTEXT, which
+                    // some Windows 11 machines ignore
+                    let ex = LVS_EX_TRANSPARENTBKGND; // LVS_EX_TRANSPARENTSHADOWTEXT
                     put(list, LVM_SETEXTENDEDLISTVIEWSTYLE, ex as usize, ex as isize);
                     for msg in [LVM_SETBKCOLOR, LVM_SETTEXTBKCOLOR] { put(list, msg, 0, CLR_NONE); }
                     put(list, LVM_SETTEXTCOLOR, 0, 0x00FF_FFFF);
@@ -5205,7 +5464,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                             12 => { paste(h, &dir); reload(h); }
                             13 if !in_zip() => {
                                 let i = put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
-                                if i >= 0 { SetFocus(list); put(list, LVM_EDITLABELW, i as usize, 0); }
+                                if i >= 0 { edit_label(list, i as usize); }
                             }
                             14 if !paths.is_empty() && !in_zip() => { let _ = sh::fileop(h, sh::Op::Delete, &paths, &dir); reload(h); }
                             _ => {}
@@ -5280,6 +5539,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 let nm = &*(lp as *const NMHDR);
                 let list = ST.with_borrow(|st| st.list);
                 match nm.code {
+                    NM_CUSTOMDRAW if nm.hwndFrom == list && desk() => return desk_draw(lp), // the desktop's items are painted by hand
                     NM_CUSTOMDRAW if nm.hwndFrom == list && !desk() && matches!(view(), V_DETAILS | V_MEDIUM | V_SMALL) => return ui::list_draw(lp), // the rows are painted by hand
                     LVN_ITEMCHANGED | LVN_ODSTATECHANGED => { ui::status_dirty(h); if is_net(&cur_dir()) { ui::ribbon_dirty(); } } // selection count in the status line
                     // typing a letter jumps to the next row that starts with it (#81): a virtual list asks us to search
@@ -5422,7 +5682,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                             0x20 if !desk() => if let Some(p) = paths.first().filter(|p| p.is_file()) { activate(h, p.clone(), false); },
                             0x71 if !in_zip() && !is_this_pc(&dir) && !is_net(&dir) && !addr_view(&dir) => { // a drive is not renamed here, as in Explorer
                                 let i = put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
-                                if i >= 0 { put(list, LVM_EDITLABELW, i as usize, 0); }
+                                if i >= 0 { edit_label(list, i as usize); }
                                 return 0; // a reload would close the box
                             }
                             0x46 if ctrl => { search_focus(); return 0; } // Ctrl+F: address bar in search mode
@@ -5731,7 +5991,8 @@ fn main() {
             let pm = w("Progman");
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst, lpszClassName: pm.as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), hIcon: LoadIconW(inst, 1 as _), hbrBackground: bg, ..std::mem::zeroed() });
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(desk::workerw_proc), hInstance: inst, lpszClassName: w("WorkerW").as_ptr(), ..std::mem::zeroed() });
-            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(desk::fences_proc), hInstance: inst, lpszClassName: w("rs-fences").as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), ..std::mem::zeroed() });
+            // CS_DBLCLKS: a double click on a box's title rolls it up (without it the window never gets WM_LBUTTONDBLCLK)
+            RegisterClassW(&WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(desk::fences_proc), hInstance: inst, lpszClassName: w("rs-fences").as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), ..std::mem::zeroed() });
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(desk::fset_proc), hInstance: inst, lpszClassName: w("rs-fset").as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), ..std::mem::zeroed() });
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: inst, lpszClassName: w("SHELLDLL_DefView").as_ptr(), ..std::mem::zeroed() });
             let (vx, vy, vw, vh) = virt(); // every monitor: the wallpaper reaches the secondary ones too (#67)

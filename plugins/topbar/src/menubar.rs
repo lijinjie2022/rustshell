@@ -287,17 +287,16 @@ unsafe fn window_menu(x: i32) {
     });
 }
 
-/// Help: the machine, the bar's version, and the bar's own settings page.
+/// Help: the machine, and the bar's own settings page. The version line that used to sit in between is gone: the
+/// Settings window's About page carries the version, the developer and the repository link.
 unsafe fn help_menu(x: i32) {
     let items = vec![
         fly::MItem::new(t!("Об этом компьютере", "About This PC", ja: "この PC について", pt: "Sobre este computador", zh: "关于本机")),
-        fly::MItem::new(format!("RustShell {}", env!("CARGO_PKG_VERSION"))),
         fly::MItem::new(t!("Настройки панели…", "Bar Settings…", ja: "バーの設定…", pt: "Configurações da barra…", zh: "任务栏设置…")).sep(),
     ];
     fly::menu_at(x, None, items, move |i| unsafe {
         match i {
             0 => super::open(&wide("ms-settings:about")),
-            1 => fly::note(&format!("RustShell topbar {}", env!("CARGO_PKG_VERSION"))),
             // the bar's own page of the Settings window: the gear this menu used to open is gone
             _ => rustshell_common::settings::open("ms-settings:taskbar"),
         }

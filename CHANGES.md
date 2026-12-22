@@ -4,6 +4,66 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-22 — 0.11.4: the desktop's rename box, the boxes that roll up, and a visible update
+
+Five things the desktop was due, all of them in the shell's own chrome rather than in a window.
+
+**The selected name's plate is a setting.** The pale plate under a chosen desktop name was a constant; it is read now
+from `%ProgramData%\RustShell\desk-plate.txt` and has its own row in 个性化 ("选中图标的底色": 无 / 淡 / 标准 / 深),
+so the contrast against a light wallpaper is the user's call instead of the build's. The default is one step deeper
+than before (alpha 36 → 52).
+
+**F2 renames again.** `LVS_EDITLABELS` was on and the control had the focus, yet comctl32 answered `LVM_EDITLABEL`
+with 0 on every item: it will not open its inline box on this hand-painted, non-standard parent. The desktop now draws
+the box itself — a real `EDIT` child of the list, white, the stem selected and the extension left out, Enter commits,
+Esc and focus loss cancel, and a name that is not there on disk is refused. The list gained `WS_CLIPCHILDREN` on the
+way: without it the hand-painted name and its shadow were drawn over the box, and all the box showed was the shadow.
+
+**A box rolls up.** A double click on a box's title collapses it to its bar, another one unrolls it; the icons it holds
+are parked off the screen but stay members, so unrolling puts them back on the same cells. A rolled-up box keeps its
+width, loses its corner and its scrollbar, and remembers being rolled up (`F4` lines; `F3` still reads). Renaming
+moved to the box's menu, where it already was. The window class had no `CS_DBLCLKS`, so `WM_LBUTTONDBLCLK` had never
+arrived at all — that is also why the old double-click rename did nothing.
+
+**The Alt-Tab switcher closes on a click anywhere else.** The panel is `WS_EX_NOACTIVATE`, so a click outside never
+reaches it; a 20 ms timer watches the mouse buttons and the pointer, and a press outside the panel cancels the switch
+and takes the panel down.
+
+**The update shows its progress.** The launcher writes `%ProgramData%\RustShell\update-progress.txt` (stage, file,
+bytes, total) while it downloads and swaps, and 关于 reads it: the row says "正在下载 43 %（RustShell.exe）", the
+window's footer says "4.9 MB / 11.3 MB（42 %）", then "正在替换新文件…". The row's value is read on every paint
+(`Row::Now`) — the page is built once, so a snapshot would have stayed blank forever.
+
+Also: the top bar's 帮助 menu no longer carries a "RustShell <version>" line (the version lives in 关于).
+
+| File | Change |
+|---|---|
+| `common/src/style.rs` | `desk_plate()` / `set_desk_plate()` / `PLATE_STEPS` — the plate's four depths, reread every second. |
+| `common/src/updatecheck.rs` | `Progress`, `progress()`, `set_progress()`, `clear_progress()` — the progress file both sides agree on. |
+| `plugins/rust-explorer/src/main.rs` | the plate depth from the setting; `desk_rename()` / `desk_edit_proc()` / `edit_label()` and `WS_CLIPCHILDREN` for F2; `fence_fold()` and the `fold` column; `CS_DBLCLKS` on `rs-fences`. |
+| `plugins/rust-settings/src/main.rs` | the plate row; `Row::Now`; `start_update()` and the progress text. |
+| `plugins/topbar/src/main.rs` | the switcher's outside-click timer; the version line out of 帮助 (`menubar.rs`). |
+| `src/update/mod.rs` | `fetch()` reports bytes while it runs, `size_of_asset()` for the total, stages in `autoupdate()`. |
+
+## 2026-12-22 — the desktop's names get their shadow from us, not from the list-view
+
+On a colleague's Windows 11 the white desktop names had no shadow at all, which on a light wallpaper leaves them
+hard to read; Windows' own "shadow under icon labels" performance option changed nothing, because the desktop here is
+not Explorer's. The names are drawn by our own list-view, and the shadow came from
+`LVS_EX_TRANSPARENTSHADOWTEXT`, which that build of the control simply ignores.
+
+So the desktop's items are painted by hand now (`NM_CUSTOMDRAW`): the icon from the control's own image list, the
+name as at most two lines, each drawn twice — black one pixel down and right, then white — and the pale plate under a
+chosen name. Everything is placed in the rectangles the control hands out (`LVIR_ICON`, `LVIR_LABEL`), so the cells,
+the hover copy, the drag targets and renaming are untouched, and the shadow no longer depends on what a given build of
+comctl32 decides to do. A long name that cannot break at a space is cut with an ellipsis on one line, as Windows'
+desktop does; name that can break (spaces, CJK) get two lines.
+
+| File | Change |
+|---|---|
+| `plugins/rust-explorer/src/main.rs` | `desk_item()` / `desk_draw()` / `desk_lines()`: the desktop's items painted by hand, with the shadow; `LVS_EX_TRANSPARENTSHADOWTEXT` no longer requested. |
+| `plugins/rust-explorer/src/ui.rs` | `fill_alpha()` (a translucent rounded fill over the wallpaper), `text_width()`, and `ellipsized()` / `two_lines()` made visible to the desktop. |
+
 ## 2026-12-22 — 0.11.3: double-clicking the empty bar zooms and restores the window
 
 Under a macOS theme the bar takes over a maximised window's title, its three buttons and its drag area,

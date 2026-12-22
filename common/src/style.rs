@@ -920,6 +920,31 @@ fn mag_file(name: &str) -> Option<PathBuf> {
     std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("RustShell").join(name))
 }
 
+/// How deep the plate behind a chosen desktop icon is, as the alpha `fill_alpha` takes (0: no plate at all).
+/// %ProgramData%\RustShell\desk-plate.txt, 52 by default: the pale one Windows paints is 36 and reads too faint.
+pub fn desk_plate() -> u8 {
+    if now_ms().saturating_sub(PLATE_AT.load(Relaxed)) > 1000 {
+        let v = mag_file("desk-plate.txt").and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|s| s.trim().parse::<u8>().ok()).filter(|v| *v <= 255).unwrap_or(PLATE_DEFAULT);
+        PLATE.store(v, Relaxed);
+        PLATE_AT.store(now_ms(), Relaxed);
+    }
+    PLATE.load(Relaxed)
+}
+
+pub fn set_desk_plate(v: u8) {
+    PLATE.store(v, Relaxed);
+    PLATE_AT.store(now_ms(), Relaxed);
+    write_file(mag_file("desk-plate.txt"), &v.to_string());
+}
+
+pub const PLATE_DEFAULT: u8 = 52;
+/// The plates the Settings window offers: off, pale (what this had before), the default, deep.
+pub const PLATE_STEPS: [u8; 4] = [0, 36, PLATE_DEFAULT, 76];
+
+static PLATE: AtomicU8 = AtomicU8::new(PLATE_DEFAULT);
+static PLATE_AT: AtomicU64 = AtomicU64::new(0);
+
 static DOCK_MAG: AtomicU8 = AtomicU8::new(1);
 static DOCK_MAG_AT: AtomicU64 = AtomicU64::new(0);
 static DESK_MAG: AtomicU8 = AtomicU8::new(1);
