@@ -19,6 +19,9 @@ use std::{
 pub const INTERVALS: [(&str, u64); 7] = [("off", 0), ("1h", 3600), ("2h", 7200), ("6h", 21600), ("12h", 43200), ("1d", 86400), ("1w", 604800)];
 pub const DEFAULT_INTERVAL: usize = 5; // 1d
 const API: &str = "https://api.github.com/repos/lijinjie2022/rustshell/releases/latest";
+/// `api.github.com` does not always answer from mainland China; the same proxy the launcher uses for its assets
+/// (`src/update/mod.rs`) mirrors the API too.
+const MIRROR: &str = "https://gh-proxy.com/";
 const TASK: &str = "RustShell-update";
 
 fn dir() -> Option<PathBuf> {
@@ -179,19 +182,27 @@ fn tag_of(body: &str) -> Result<String, String> {
     Ok(v.to_string())
 }
 
+/// The API answer, from GitHub or from a mirror of it: this only decides whether to tell the user about a release, so
+/// either source will do. The install itself never trusts an unsiged answer (see the module comment).
 fn curl(url: &str) -> Result<String, String> {
     use std::os::windows::process::CommandExt;
     let exe = PathBuf::from(std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into())).join(r"System32\curl.exe");
-    let out = Command::new(&exe)
-        .args(["-fsSL", "--max-time", "25", "-H", "Accept: application/vnd.github+json", url])
-        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW: no console flash behind the bar
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| format!("{}: {e}", exe.display()))?;
-    if !out.status.success() {
-        return Err(format!("{}: {}", exe.display(), out.status));
+    let direct = url.to_string();
+    let mirrored = format!("{MIRROR}{url}");
+    let mut err = String::new();
+    for u in [&direct, &mirrored] {
+        let out = Command::new(&exe)
+            .args(["-fsSL", "--connect-timeout", "10", "--retry", "1", "--max-time", "25", "-H", "Accept: application/vnd.github+json", u])
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW: no console flash behind the bar
+            .stderr(Stdio::null())
+            .output()
+            .map_err(|e| format!("{}: {e}", exe.display()))?;
+        if out.status.success() {
+            return String::from_utf8(out.stdout).map_err(|e| e.to_string());
+        }
+        err = format!("{}: {}", exe.display(), out.status);
     }
-    String::from_utf8(out.stdout).map_err(|e| e.to_string())
+    Err(err)
 }
 
 #[cfg(test)]

@@ -44,7 +44,6 @@ fn targets(name: &str) -> Vec<PathBuf> {
 }
 
 /// curl.exe ships with Windows 10 1803+ and Windows 11 (schannel TLS, the system's certificates).
-/// shortcut: no proxy from the user's settings (the task runs as SYSTEM); switch to WinHTTP if someone needs one.
 ///
 /// The file grows while curl writes it, and Settings shows a bar from that growth: `update-progress.txt` gets the bytes
 /// written so far and the size the asset announced (a HEAD request; 0 when it does not say). The stage marks around the
@@ -55,41 +54,128 @@ fn fetch(url: &str, dst: &Path) -> Result<(), String> {
     let name = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     // the two manifest files are small and part of "looking": no progress line for them
     let report = !(name.ends_with(".txt") || name.ends_with(".sig"));
-    let total = size_of_asset(&curl, url);
-    let mut child = std::process::Command::new(&curl)
-        .args(["-fsSL", "--retry", "2", "--max-time", "600", "-o", &dst.to_string_lossy(), url])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| format!("{}: {e}", curl.display()))?;
-    let mut last = u64::MAX;
-    loop {
-        match child.try_wait() {
-            Ok(Some(st)) => {
-                if st.success() {
-                    if report {
-                        i18n::updatecheck::set_progress("get", &name, total, total);
-                    }
-                    return Ok(());
-                }
-                return Err(format!("{}: {st}", curl.display()));
-            }
-            Ok(None) => {}
-            Err(e) => return Err(e.to_string()),
-        }
-        let got = fs::metadata(dst).map(|m| m.len()).unwrap_or(0);
-        if report && got != last {
-            last = got;
-            i18n::updatecheck::set_progress("get", &name, got, total);
-        }
-        thread::sleep(Duration::from_millis(120));
+    let mut urls: Vec<String> = vec![url.to_string()];
+    urls.extend(MIRRORS.iter().map(|m| format!("{m}{url}")));
+    // start where the last file came from: the next one does not sit out the same timeout again
+    let start = source().min(urls.len() - 1);
+    // the size for the bar: GitHub may not answer HEAD when its download would not arrive either
+    let mut total = size_of_asset(&curl, url);
+    if total == 0 {
+        total = size_of_asset(&curl, &urls[start]);
     }
+    let mut errs: Vec<String> = vec![];
+    for i in (0..urls.len()).map(|i| (start + i) % urls.len()) {
+        let _ = fs::remove_file(dst);
+        let mut cmd = std::process::Command::new(&curl);
+        // 180 s is a ceiling on one source, not on the run: a source that stalls keeps the task from ever finishing
+        cmd.args(["-fsSL", "--connect-timeout", "12", "--speed-limit", "30000", "--speed-time", "20", "--retry", "1", "--max-time", "180", "-o", &dst.to_string_lossy(), &urls[i]]);
+        cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        if let Some(p) = proxy() {
+            cmd.args(["--proxy", &p]);
+        }
+        let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", curl.display()))?;
+        let mut last = u64::MAX;
+        loop {
+            match child.try_wait() {
+                Ok(Some(st)) => {
+                    if st.success() {
+                        remember(i);
+                        if report {
+                            i18n::updatecheck::set_progress("get", &name, total, total);
+                        }
+                        return Ok(());
+                    }
+                    errs.push(format!("{}: {}", host_of(&urls[i]), why(st.code())));
+                    break;
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    errs.push(e.to_string());
+                    break;
+                }
+            }
+            let got = fs::metadata(dst).map(|m| m.len()).unwrap_or(0);
+            if report && got != last {
+                last = got;
+                i18n::updatecheck::set_progress("get", &name, got, total);
+            }
+            thread::sleep(Duration::from_millis(120));
+        }
+    }
+    let _ = fs::remove_file(dst); // a half file must not be mistaken for the asset by a later step
+    Err(errs.join("; "))
+}
+
+/// Where a release file can be had when GitHub itself does not deliver: `<mirror><the same url>`. In mainland China a
+/// direct download of an 11 MB asset stalls after a few hundred kilobytes and then times out, which is what made
+/// updates fail here. Trust does not ride on the source: `manifest.sig` is checked with the owner's key and every file
+/// with the sha256 that signed manifest names, so a mirror that served anything else fails the check and is dropped.
+const MIRRORS: [&str; 2] = ["https://gh-proxy.com/", "https://ghproxy.net/"];
+
+/// The source that delivered last (0 = GitHub itself, then `MIRRORS`). Kept in `update-source.txt` so the daily run
+/// starts where the previous one ended instead of sitting out the same connect timeout against a source that does not
+/// answer here.
+static SOURCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+
+fn source_file() -> PathBuf {
+    program_data().join("RustShell").join("update-source.txt")
+}
+
+fn source() -> usize {
+    use std::sync::atomic::Ordering;
+    let i = SOURCE.load(Ordering::Relaxed);
+    if i <= MIRRORS.len() {
+        return i;
+    }
+    let saved = fs::read_to_string(source_file()).ok().and_then(|s| s.trim().parse::<usize>().ok()).filter(|i| *i <= MIRRORS.len()).unwrap_or(0);
+    SOURCE.store(saved, Ordering::Relaxed);
+    saved
+}
+
+fn remember(i: usize) {
+    use std::sync::atomic::Ordering;
+    if SOURCE.swap(i, Ordering::Relaxed) != i {
+        let _ = fs::write(source_file(), i.to_string());
+    }
+}
+
+/// `%ProgramData%\RustShell\update-proxy.txt`, one line like `http://127.0.0.1:7897`. The task runs as SYSTEM, which has
+/// no proxy from anyone's settings, so a machine that only reaches GitHub through one writes it down here.
+fn proxy() -> Option<String> {
+    let s = fs::read_to_string(program_data().join("RustShell").join("update-proxy.txt")).ok()?;
+    let s = s.trim().to_string();
+    (!s.is_empty() && !s.starts_with('#')).then_some(s)
+}
+
+/// `https://github.com/...` -> `github.com`: enough to tell the sources apart in a message.
+fn host_of(url: &str) -> &str {
+    url.split("//").nth(1).unwrap_or(url).split('/').next().unwrap_or(url)
+}
+
+/// curl's exit code as the reason a user can act on.
+fn why(code: Option<i32>) -> String {
+    let c = code.unwrap_or(-1);
+    let s = match c {
+        6 => tf!("хост не найден", "host not found", ja: "ホストが見つかりません", pt: "host não encontrado", zh: "域名解析失败"),
+        7 | 35 | 56 => tf!("соединение сброшено", "connection reset", ja: "接続がリセットされました", pt: "conexão redefinida", zh: "连接被重置"),
+        22 => tf!("нет такого файла в релизе", "no such file in the release", ja: "リリースにそのファイルがありません", pt: "arquivo não existe na versão", zh: "发行版里没有这个文件"),
+        28 => tf!("тайм-аут", "timeout", ja: "タイムアウト", pt: "tempo esgotado", zh: "超时"),
+        52 | 55 | 92 => tf!("сервер оборвал ответ", "server cut the reply", ja: "サーバーが応答を中断しました", pt: "o servidor cortou a resposta", zh: "服务器中断了响应"),
+        _ => tf!("curl {c}", "curl {c}", ja: "curl {c}", pt: "curl {c}", zh: "curl {c}"),
+    };
+    s.to_string()
+}
+
+/// One line, at most 120 characters, for `update-progress.txt`.
+fn short(s: &str) -> String {
+    let one = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= 120 { one } else { one.chars().take(117).collect::<String>() + "..." }
 }
 
 /// The `content-length` GitHub answers for `url` (the last one: a redirect has its own), or 0.
 fn size_of_asset(curl: &Path, url: &str) -> u64 {
     let out = std::process::Command::new(curl)
-        .args(["-fsSIL", "--max-time", "20", url])
+        .args(["-fsSIL", "--connect-timeout", "8", "--max-time", "20", url])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .output();
@@ -127,7 +213,8 @@ pub(crate) fn autoupdate() -> Result<String, String> {
     let _ = fs::remove_dir_all(&work);
     match (&r, &own) {
         (Ok(_), Ok(_)) => i18n::updatecheck::set_progress("done", "-", 0, 0),
-        _ => i18n::updatecheck::set_progress("fail", "-", 0, 0),
+        // the reason rides in the name field, so the About page can show it instead of a bare "failed"
+        (Err(e), _) | (_, Err(e)) => i18n::updatecheck::set_progress("fail", &short(e), 0, 0),
     }
     for r in [&r, &own] {
         match r {
@@ -243,7 +330,14 @@ fn check(work: &Path) -> Result<String, String> {
             Err(e) => errs.push(e),
         }
     }
-    let msg = if done.is_empty() { tf!("{}: всё актуально", "{}: up to date", ja: "{}: 最新です", pt: "{}: atualizado", zh: "{}：已是最新", m.version) } else { tf!("{}: обновлено {}", "{}: updated {}", ja: "{}: {} を更新しました", pt: "{}: atualizado {}", zh: "{}：已更新 {}", m.version, done.join(", ")) };
+    let msg = if done.is_empty() {
+        if errs.is_empty() {
+            tf!("{}: всё актуально", "{}: up to date", ja: "{}: 最新です", pt: "{}: atualizado", zh: "{}：已是最新", m.version)
+        } else {
+            // nothing was installed: saying "up to date" here is what made failed downloads look like a finished check
+            tf!("{}: не удалось скачать обновление", "{}: the update could not be downloaded", ja: "{}: 更新をダウンロードできませんでした", pt: "{}: não foi possível baixar a atualização", zh: "{}：更新文件下载失败", m.version)
+        }
+    } else { tf!("{}: обновлено {}", "{}: updated {}", ja: "{}: {} を更新しました", pt: "{}: atualizado {}", zh: "{}：已更新 {}", m.version, done.join(", ")) };
     if errs.is_empty() {
         let _ = fs::write(&vfile, &m.version); // failed files are retried: the version is recorded only when all went through
         Ok(msg)

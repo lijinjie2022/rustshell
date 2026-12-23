@@ -4,6 +4,45 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-23 — 0.11.7: an update that cannot reach GitHub takes a mirror, and a failed one says why
+
+**What the failures were.** The signed manifest is 116 bytes and usually arrives; the exe it names is 11.9 MB, and on a
+mainland-China line a direct download of it from `github.com` stalls after a couple of hundred kilobytes: measured here,
+226 KB in 300 s, then `curl (28)`, then `(52) Empty reply` on the retry, and a final 0-byte file. The scheduled task
+(`RustShell-update`, as SYSTEM) therefore reported failure every day — `Last Result 1`, `curl: (35) Connection was
+reset` and `exit code: 28` in `install.log` — while the check itself was working: it had already read the manifest and
+known that v0.11.6 existed. Nothing about this was reachable by a setting: the task runs as SYSTEM, so no user proxy
+applies to it either.
+
+**Mirrors, ordered by what worked last.** `fetch()` now walks the same URL through the sources in `MIRRORS`
+(`gh-proxy.com`, `ghproxy.net`) as `<mirror><url>` and starts with whichever source delivered the previous file
+(`update-source.txt`), so a daily run does not sit out the same timeout again. Each source is capped on its own —
+`--connect-timeout 12`, `--speed-limit 30000 --speed-time 20` (a stalled transfer is dropped after 20 s instead of
+hanging on), `--retry 1`, `--max-time 180` — and a half file is deleted before the next source starts, never left to be
+mistaken for the asset. Measured: 11.9 MB in 4.5 s (2.6 MB/s) through the mirror, sha256
+`7a9287e7344f6f89440d1a252cb22a2eae7efb9bd7d3364f2cc47527504cee92`, identical to the line in `manifest.txt`.
+
+**Trust does not ride on the source.** `manifest.sig` is still checked with the owner's ed25519 key and every file with
+the sha256 that signed manifest names, so a mirror that served anything else fails the check and is not installed.
+
+**And a failed update now says what happened.** The reason goes into `update-progress.txt` (`fail <reason>`) and the
+About page shows `更新失败：<reason>` instead of `更新失败：请查看更新日志`. A run where every file failed no longer
+prints `已是最新`: the log line is `v0.11.7：更新文件下载失败; github.com: 超时`.
+
+**A declared proxy is honoured.** `%ProgramData%\RustShell\update-proxy.txt` (one line, for example
+`http://127.0.0.1:7897`) is passed to curl as `--proxy`, which is the only way a SYSTEM task can use one.
+
+**Also in this release: 个性化 → Windows 字体平滑 (ClearType).** Three rows — on/off, ClearType (subpixel) or
+grayscale, and 调整 ClearType 文本… (which starts `cttune.exe`) — replacing the trip through the old Control Panel for
+a machine whose font smoothing had been turned off (`FontSmoothing` is a `REG_SZ` there, not a `DWORD`).
+
+| File | Change |
+|---|---|
+| `src/update/mod.rs` | `MIRRORS`, `SOURCE` / `source()` / `remember()` (`update-source.txt`), `proxy()` (`update-proxy.txt`), `host_of()` / `why()` / `short()`; `fetch()` walks the sources with per-source limits and reports progress from the growing file; `check()` distinguishes "up to date" from "could not be downloaded"; `autoupdate()` writes the failure reason into the progress line. |
+| `common/src/updatecheck.rs` | `MIRROR` and a second attempt for the release-API look, so the About page's "latest on Git" survives a blocked `api.github.com`. |
+| `plugins/rust-settings/src/main.rs` | the update row and the bar show the reason a run failed. |
+| `plugins/rust-settings/src/{main,sys,ext}.rs` | 个性化 → Windows 字体平滑: `Op::Smooth`, `Op::SmoothType`, `Cmd::CTune`, `sys::font_smoothing_changed()` / `announce_font()` with `SPIF_UPDATEINIFILE` only (a `SPIF_SENDCHANGE` broadcast blocks the caller), `ext::run()` for `cttune.exe`. |
+
 ## 2026-12-23 — 0.11.6: a rolled-up box hides its icons instead of moving them off screen
 
 A rolled-up box used to keep its members by walking them up past the screen's top edge, one row at a time, and the

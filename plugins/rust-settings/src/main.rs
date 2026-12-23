@@ -52,8 +52,9 @@ const STORAGE_SENSE: &str = r"Software\Microsoft\Windows\CurrentVersion\StorageS
 const NT: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
 
 enum Row {
-    /// On when the DWORD equals `on_when`; a missing value counts as `default`.
-    Toggle { label: String, key: &'static str, name: &'static str, on_when: u32, default: u32 },
+    /// On when the DWORD equals `on_when`; a missing value counts as `default`. Switched off it is written as `off`
+    /// (Windows' FontSmoothing is 2 for on and 0 for off, so "one less" is not always the off value).
+    Toggle { label: String, key: &'static str, name: &'static str, on_when: u32, default: u32, off: u32 },
     Info(String, String),
     /// A click does `Op`; the value shown is read live.
     Cycle(String, fn() -> String, Op),
@@ -115,6 +116,8 @@ enum Op {
     DeskPlate, // how deep the background of a chosen desktop icon is
     DeskFace,  // the family the desktop's icon names are drawn with
     DeskPt,    // their size, in points
+    Smooth,     // Windows' font smoothing on/off
+    SmoothType, // Windows' font smoothing: ClearType (subpixel) or plain grayscale
     Theme,    // the look of the bar and of every RustShell window
     Align,    // app buttons centered (Windows 11) or on the left (Windows 10)
     StartPos, // Start with the app buttons, or alone in the corner
@@ -149,6 +152,8 @@ enum Cmd {
     CheckShell,
     UpdateShell,
     Wallpaper,
+    /// Opens Windows' own ClearType tuning wizard (cttune.exe).
+    CTune,
     /// Opens a web page in the browser.
     Link(&'static str),
     /// The Windows colour dialog for one of the seven colours of the shared look.
@@ -409,6 +414,41 @@ fn desk_pt_text() -> String {
     format!("{} pt", rustshell_common::style::desk_pt())
 }
 
+/// Windows' font smoothing as it is in force: 2 = ClearType, 1 = grayscale, 0 = off (the third is not offered here; the
+/// switch above the row turns it off). The value is REG_SZ, hence `sys::num`.
+fn smooth_type() -> u32 {
+    let v = sys::num(HKEY_CURRENT_USER, SMOOTH_KEY, "FontSmoothingType").unwrap_or(2);
+    if v == 1 { 1 } else { 2 }
+}
+
+fn smooth_on() -> bool {
+    sys::num(HKEY_CURRENT_USER, SMOOTH_KEY, "FontSmoothing").unwrap_or(2) != 0
+}
+
+fn set_smooth_on(on: bool) {
+    sys::set_hkcu_string(SMOOTH_KEY, "FontSmoothing", if on { "2" } else { "0" });
+    sys::font_smoothing_changed();
+}
+
+fn smooth_type_names() -> [&'static str; 2] {
+    [t!("ClearType (субпиксельное)", "ClearType (subpixel)", ja: "ClearType (サブピクセル)", pt: "ClearType (subpixel)", zh: "ClearType（次像素）"), t!("Сглаженное, в оттенках серого", "Smoothed, in grayscale", ja: "グレースケールでスムージング", pt: "Suavizado, em tons de cinza", zh: "灰度平滑")]
+}
+
+fn set_smooth_type(t: u32) {
+    // choosing a method means wanting smoothing: a machine where it was off gets it back on with this click
+    sys::set_hkcu_dword(SMOOTH_KEY, "FontSmoothingType", t);
+    sys::set_hkcu_string(SMOOTH_KEY, "FontSmoothing", "2");
+    sys::font_smoothing_changed();
+}
+
+/// The method, or that there is none while the switch above is off.
+fn smooth_type_text() -> String {
+    if !smooth_on() {
+        return t!("Выключено", "Off", ja: "オフ", pt: "Desligado", zh: "已关闭").to_string();
+    }
+    smooth_type_names()[usize::from(smooth_type() != 2)].to_string()
+}
+
 fn opacity_text() -> String {    let v = rustshell_common::style::bar_opacity();
     if v == 100 { t!("100 %, без прозрачности", "100 %, solid", ja: "100 %、不透明", pt: "100 %, sólida", zh: "100 %，不透明").to_string() } else { format!("{v} %") }
 }
@@ -441,9 +481,12 @@ fn orient_names() -> [&'static str; 4] {
     [t!("Альбомная", "Landscape", ja: "横", pt: "Paisagem", zh: "横向"), t!("Книжная", "Portrait", ja: "縦", pt: "Retrato", zh: "纵向"), t!("Альбомная (перевёрнутая)", "Landscape (flipped)", ja: "横 (反転)", pt: "Paisagem (invertida)", zh: "横向（翻转）"), t!("Книжная (перевёрнутая)", "Portrait (flipped)", ja: "縦 (反転)", pt: "Retrato (invertido)", zh: "纵向（翻转）")]
 }
 
+/// Where Windows keeps the font-smoothing switch: `FontSmoothing` 2 = on, 0 = off (any non-zero counts as on).
+const SMOOTH_KEY: &str = r"Control Panel\Desktop";
+
 /// Rows whose value is picked from a list (the others act on a click). Screen modes need a second screen.
 fn listed(op: Op) -> bool {
-    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::BarSize | Op::IconSize | Op::BarSide | Op::DeskPlate | Op::DeskFace | Op::DeskPt)
+    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::BarSize | Op::IconSize | Op::BarSide | Op::DeskPlate | Op::DeskFace | Op::DeskPt | Op::SmoothType)
         || matches!(op, Op::Theme | Op::Align | Op::StartPos | Op::Opacity | Op::Look | Op::Every)
         || (matches!(op, Op::Topology) && display::connected() > 1)
 }
@@ -519,6 +562,7 @@ fn choices(op: Op) -> Option<(Vec<String>, Option<usize>)> {
             let cur = rustshell_common::style::desk_pt();
             (PT_STEPS.iter().map(|p| format!("{p} pt")).collect(), PT_STEPS.iter().position(|&p| p == cur))
         }
+        Op::SmoothType => (smooth_type_names().iter().map(|s| s.to_string()).collect(), Some(usize::from(smooth_type() != 2))),
         _ => return None,
     };
     (!list.0.is_empty()).then_some(list)
@@ -655,6 +699,7 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
         (Op::DeskPlate, _) => rustshell_common::style::set_desk_plate(*rustshell_common::style::PLATE_STEPS.get(i).unwrap_or(&rustshell_common::style::PLATE_DEFAULT)),
         (Op::DeskFace, _) => rustshell_common::style::set_desk_face(rustshell_common::style::FACES.get(i).copied().unwrap_or("")),
         (Op::DeskPt, _) => rustshell_common::style::set_desk_pt(*rustshell_common::style::PT_STEPS.get(i).unwrap_or(&rustshell_common::style::PT_DEFAULT)),
+        (Op::SmoothType, _) => set_smooth_type(if i == 0 { 2 } else { 1 }),
         _ => {}
     }
 }
@@ -856,7 +901,8 @@ fn network_rows() -> Vec<Row> {
 }
 
 fn toggle_row(label: &str, key: &'static str, name: &'static str, on_when: u32, default: u32) -> Row {
-    Row::Toggle { label: label.into(), key, name, on_when, default }
+    // off is 0 for every switch built this way, Windows' FontSmoothing (2/0) included
+    Row::Toggle { label: label.into(), key, name, on_when, default, off: 0 }
 }
 
 fn display_rows() -> Vec<Row> {
@@ -1085,6 +1131,14 @@ fn pages() -> Vec<Page> {
                 head(t!("Шрифт подписей на рабочем столе", "Desktop name font", ja: "デスクトップの名前のフォント", pt: "Fonte dos nomes da área de trabalho", zh: "桌面图标的字体")),
                 Row::Cycle(t!("Гарнитура", "Family", ja: "書体", pt: "Família", zh: "字体").into(), face_text, Op::DeskFace),
                 Row::Cycle(t!("Размер", "Size", ja: "サイズ", pt: "Tamanho", zh: "字号").into(), desk_pt_text, Op::DeskPt),
+                head(t!("Сглаживание шрифтов Windows (ClearType)", "Windows font smoothing (ClearType)", ja: "Windows のフォント スムージング (ClearType)", pt: "Suavização de fontes do Windows (ClearType)", zh: "Windows 字体平滑（ClearType）")),
+                Row::Switch(
+                    t!("Сглаживать края текста", "Smooth the edges of text", ja: "テキストの端をスムージング", pt: "Suavizar as bordas do texto", zh: "平滑屏幕字体边缘").into(),
+                    || Some(smooth_on()),
+                    Op::Smooth,
+                ),
+                Row::Cycle(t!("Способ", "Method", ja: "方法", pt: "Método", zh: "平滑方式").into(), smooth_type_text, Op::SmoothType),
+                Row::Item(t!("Настроить ClearType…", "Tune ClearType…", ja: "ClearType を調整…", pt: "Ajustar ClearType…", zh: "调整 ClearType 文本…").into(), String::new(), Cmd::CTune),
             ],
         },
         // what Windows' 任务栏和导航 opens in Settings, as a page of our own: every switch the bar's gear menu used to hold,
@@ -1487,7 +1541,7 @@ unsafe fn paint(hwnd: HWND) {
                 let inner = RECT { left: r.left + p(16), right: r.right - p(16), ..r };
                 match row {
                     Row::Header(_) => {}
-                    Row::Toggle { label, key, name, on_when, default } => {
+                    Row::Toggle { label, key, name, on_when, default, .. } => {
                         text(mem, body, label, inner, t.fg, DT_LEFT);
                         switch(inner, r, Some(is_on(sys::dword(HKEY_CURRENT_USER, key, name), *on_when, *default)));
                     }
@@ -1744,9 +1798,9 @@ fn click(x: i32, y: i32, cw: i32) -> Option<Act> {
             }
             Row::Item(_, _, cmd) | Row::Now(_, _, cmd) => Some(Act::Cmd(cmd.clone())),
             Row::Arrange(_) => Some(Act::Arr(x, y)),
-            Row::Toggle { key, name, on_when, default, .. } => {
+            Row::Toggle { key, name, on_when, default, off, .. } => {
                 let on = is_on(sys::dword(HKEY_CURRENT_USER, key, name), *on_when, *default);
-                Some(Act::Flip(key, name, if on { 1 - on_when } else { *on_when }))
+                Some(Act::Flip(key, name, if on { *off } else { *on_when }))
             }
             Row::Wifi(n, _) => Some(Act::Wifi(n.clone())),
             Row::Adapter(ad, _) => Some(Act::Adapter(ad.name.clone())),
@@ -1776,6 +1830,7 @@ unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
     match op {
         Op::Mute => audio::set_mute(false, !audio::muted(false).unwrap_or(false)),
         Op::MicMute => audio::set_mute(true, !audio::muted(true).unwrap_or(false)),
+        Op::Smooth => set_smooth_on(!smooth_on()),
         Op::Primary => drop(display::make_primary()),
         Op::Hdr => {
             if let Some(on) = display::hdr() {
@@ -2010,6 +2065,7 @@ fn upd_text() -> String {
         "get" => tf!("Загрузка {} ({})", "Downloading {} ({})", ja: "ダウンロード中 {} ({})", pt: "Baixando {} ({})", zh: "正在下载 {}（{}）", u.name, mb(u.bytes)),
         "swap" => t!("Установка…", "Installing…", ja: "インストール中…", pt: "Instalando…", zh: "正在安装…").to_string(),
         "done" => t!("Готово", "Done", ja: "完了", pt: "Concluído", zh: "完成").to_string(),
+        "fail" if !u.name.is_empty() => format!("{}: {}", t!("Ошибка", "Failed", ja: "失敗", pt: "Falhou", zh: "失败"), u.name),
         "fail" => t!("Ошибка", "Failed", ja: "失敗", pt: "Falhou", zh: "失败").to_string(),
         _ => t!("Проверка…", "Checking…", ja: "確認中…", pt: "Verificando…", zh: "正在检查…").to_string(),
     }
@@ -2108,13 +2164,28 @@ fn start_update() {
                         zh: "已更新到 {now}：RustShell 各程序下次启动时生效。"
                     ),
                     "done" => tf!("Обновление {now} завершено: менять нечего.", "The update to {now} finished: nothing needed replacing.", ja: "更新 {now} が完了しました。置き換えるものはありませんでした。", pt: "A atualização para {now} terminou: nada precisou ser substituído.", zh: "更新到 {now} 已完成：没有需要替换的文件。"),
-                    _ => t!(
-                        "Обновление не удалось: см. журнал обновления.",
-                        "The update failed: see the update log.",
-                        ja: "更新に失敗しました。更新ログを参照してください。",
-                        pt: "A atualização falhou: veja o log de atualização.",
-                        zh: "更新失败：请查看更新日志。"
-                    ).to_string(),
+                    _ => {
+                        // the updater puts the reason into the progress line's name field, so the user is not left with
+                        // "failed, see the log" while the log is somewhere in ProgramData
+                        let why = UPD.lock().ok().and_then(|u| u.as_ref().map(|u| u.name.clone())).unwrap_or_default();
+                        if why.is_empty() {
+                            t!(
+                                "Обновление не удалось: см. журнал обновления.",
+                                "The update failed: see the update log.",
+                                ja: "更新に失敗しました。更新ログを参照してください。",
+                                pt: "A atualização falhou: veja o log de atualização.",
+                                zh: "更新失败：请查看更新日志。"
+                            ).to_string()
+                        } else {
+                            tf!(
+                                "Обновление не удалось: {why}",
+                                "The update failed: {why}",
+                                ja: "更新に失敗しました: {why}",
+                                pt: "A atualização falhou: {why}",
+                                zh: "更新失败：{why}"
+                            )
+                        }
+                    }
                 });
                 rustshell_common::updatecheck::clear_progress();
                 std::thread::sleep(std::time::Duration::from_secs(4));
@@ -2221,6 +2292,11 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                     Cmd::Wallpaper => {
                         if sys::pick_wallpaper(hwnd).is_ok() {
                             say(t!("Обои изменены", "Wallpaper changed", ja: "壁紙を変更しました", pt: "Plano de fundo alterado").into());
+                        }
+                    }
+                    Cmd::CTune => {
+                        if ext::run("cttune.exe", &[]).is_err() {
+                            say(t!("Не удалось открыть настройку ClearType (cttune.exe).", "Could not start the ClearType tuner (cttune.exe).", ja: "ClearType の調整 (cttune.exe) を開始できませんでした。", pt: "Não foi possível abrir o ajuste do ClearType (cttune.exe).", zh: "无法打开 ClearType 调节程序（cttune.exe）。").into());
                         }
                     }
                     Cmd::EmptyBin => {
@@ -2862,6 +2938,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                                 sys::announce_theme();
                             } else if k == ext::INET {
                                 ext::proxy_changed();
+                            } else if k == SMOOTH_KEY {
+                                sys::font_smoothing_changed();
                             }
                         }
                     }

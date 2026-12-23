@@ -104,3 +104,33 @@ pub fn pick_wallpaper(owner: HWND) -> Result<(), ()> {
     let ok = unsafe { SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, file.as_mut_ptr() as _, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) };
     if ok != 0 { Ok(()) } else { Err(()) }
 }
+
+/// A number that Windows may keep either as a DWORD or as text: `FontSmoothing` is REG_SZ ("2"/"0") on every Windows
+/// since Vista, and reading it with `RRF_RT_REG_DWORD` alone is how a switch ends up showing a state nobody set.
+pub fn num(root: HKEY, key: &str, name: &str) -> Option<u32> {
+    dword(root, key, name).or_else(|| string(root, key, name)?.trim().parse().ok())
+}
+
+/// Puts Windows' font smoothing into force after its two values were written: the switch (2/0) and the method (2 =
+/// ClearType, 1 = grayscale). `SPIF_SENDCHANGE` is left out on purpose - it broadcasts synchronously from inside the
+/// call, and one window that does not pump (a hung program, our own shell mid-paint) hangs the settings window with it.
+/// The notification goes out afterwards from a thread, with a timeout per window, exactly like `announce_theme`.
+pub fn font_smoothing_changed() {
+    let on = num(HKEY_CURRENT_USER, r"Control Panel\Desktop", "FontSmoothing").unwrap_or(2) != 0;
+    let mut kind = num(HKEY_CURRENT_USER, r"Control Panel\Desktop", "FontSmoothingType").unwrap_or(2).clamp(1, 2);
+    unsafe {
+        // SPI_SETFONTSMOOTHING = 0x004B takes on/off in wParam; SPI_SETFONTSMOOTHINGTYPE = 0x200B takes the type (1 or 2,
+        // see FE_FONTSMOOTHINGSTANDARD / FE_FONTSMOOTHINGCLEARTYPE) through a pointer, like its getter does
+        SystemParametersInfoW(0x004B, u32::from(on), std::ptr::null_mut(), SPIF_UPDATEINIFILE);
+        SystemParametersInfoW(0x200B, 0, &mut kind as *mut u32 as _, SPIF_UPDATEINIFILE);
+    }
+    announce_font();
+}
+
+/// Tells running programs their text metrics changed. In a thread: a hung window can hold the broadcast for seconds.
+pub fn announce_font() {
+    std::thread::spawn(|| {
+        let what = wide("WindowMetrics");
+        unsafe { SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, what.as_ptr() as isize, SMTO_ABORTIFHUNG, 5000, null_mut()) };
+    });
+}

@@ -398,6 +398,23 @@ pub fn uninstall(cmd: &str) -> bool {
     }
 }
 
+/// Starts an executable from PATH (Windows' own ClearType tuner, say). Err is the Win32 code when it will not start.
+pub fn run(exe: &str, args: &[&str]) -> Result<(), u32> {
+    use windows_sys::Win32::System::Threading::*;
+    unsafe {
+        let mut si: STARTUPINFOW = std::mem::zeroed();
+        si.cb = size_of::<STARTUPINFOW>() as u32;
+        let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+        let mut line = wide(&format!("{exe} {}", args.join(" ")));
+        if CreateProcessW(null(), line.as_mut_ptr(), null(), null(), 0, 0, null(), null(), &si, &mut pi) == 0 {
+            return Err(windows_sys::Win32::Foundation::GetLastError());
+        }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
