@@ -86,12 +86,34 @@ pub(crate) unsafe fn read_wifi() {
     }
     WIFI.set(q);
     // Windows' own verdict (the same one its tray icon shows): a connection without internet is not "online"
-    use windows_sys::Win32::{NetworkManagement::IpHelper::GetNetworkConnectivityHint, Networking::WinSock::{NL_NETWORK_CONNECTIVITY_HINT, NetworkConnectivityLevelHintConstrainedInternetAccess, NetworkConnectivityLevelHintInternetAccess}};
+    use windows_sys::Win32::{
+        Networking::WinSock::{NetworkConnectivityLevelHintConstrainedInternetAccess, NetworkConnectivityLevelHintInternetAccess, NL_NETWORK_CONNECTIVITY_HINT},
+        System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW},
+    };
+    // `GetNetworkConnectivityHint` only exists from Windows 10 2004 on. Naming it in the import table made the whole bar
+    // fail to load on older builds -- "无法定位程序输入点 GetNetworkConnectivityHint 于动态链接库 ...topbar.exe 上" -- so it is
+    // looked up at run time, and a build without it is treated as online.
+    let hint_fn: Option<unsafe extern "system" fn(*mut NL_NETWORK_CONNECTIVITY_HINT) -> u32> = {
+        let dll = super::wide("iphlpapi.dll");
+        // nothing else in the bar imports iphlpapi, so it has to be loaded here (GetModuleHandleW only asks for loaded ones)
+        let mut lib = GetModuleHandleW(dll.as_ptr());
+        if lib.is_null() {
+            lib = LoadLibraryW(dll.as_ptr());
+        }
+        if lib.is_null() {
+            None
+        } else {
+            GetProcAddress(lib, b"GetNetworkConnectivityHint\0".as_ptr().cast()).map(|p| std::mem::transmute(p))
+        }
+    };
     let mut hint: NL_NETWORK_CONNECTIVITY_HINT = zeroed();
-    // a failed call (old Windows) counts as online: never show "no internet" on a guess
-    INET.set(GetNetworkConnectivityHint(&mut hint) != 0 || {
-        let lvl = hint.ConnectivityLevel;
-        lvl == NetworkConnectivityLevelHintInternetAccess || lvl == NetworkConnectivityLevelHintConstrainedInternetAccess
+    // a missing entry point or a failed call (old Windows) counts as online: never show "no internet" on a guess
+    INET.set(match hint_fn {
+        Some(f) => f(&mut hint) != 0 || {
+            let lvl = hint.ConnectivityLevel;
+            lvl == NetworkConnectivityLevelHintInternetAccess || lvl == NetworkConnectivityLevelHintConstrainedInternetAccess
+        },
+        None => true,
     });
 }
 

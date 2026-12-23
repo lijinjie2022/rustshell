@@ -4,6 +4,36 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-23 — 0.11.10: the bar starts on Windows 10 builds older than 2004
+
+**What a user saw.** Installing the 0.11.9 build and letting it start the bar produced
+"topbar.exe - 无法找到入口 / 无法定位程序输入点 GetNetworkConnectivityHint 于动态链接库 C:\Program Files\topbar\topbar.exe 上".
+No window, no bar: the loader refused the whole image, because the import table named a function that machine's Windows
+does not have.
+
+**Why it was in the import table.** `read_wifi()` asks `GetNetworkConnectivityHint` for Windows' own verdict on whether a
+connection actually reaches the internet (the same answer the tray icon shows: connected but no internet is not "online").
+That function is Windows 10 2004 only; a static import makes every older build refuse to start the bar, not just lose the
+verdict.
+
+**The fix.** The function is resolved at run time instead: `GetModuleHandleW("iphlpapi.dll")`, `LoadLibraryW` when nothing
+else has loaded it (the bar imports nothing else from it), then `GetProcAddress`. Missing entry point or a failed call
+keeps the old "assume online" rule, so the icon never claims "no internet" on a guess — it only loses the refinement that
+a Wi-Fi link without a route out is drawn with the exclamation mark. `dumpbin /imports` on the new `topbar.exe` no longer
+lists the symbol.
+
+**Checked at the same time.** The import tables of `plugin-launcher.exe`, `topbar.exe`, `rs-shell.exe`,
+`rust-explorer.exe` and `rust-settings.exe` were walked for anything newer than Windows 10 1809: `DwmSetWindowAttribute`,
+`DwmGetWindowAttribute`, `SetProcessDPIAware`, `GetDpiForSystem` (1607), `SetThreadDpiAwarenessContext` (1607),
+`DisplayConfig*`, `QueryDisplayConfig`, `SHQueryUserNotificationState`, `SHQueryRecycleBinW`,
+`GetPackagesByPackageFamily`, `GetPackagePathByFullName` — all present there, so this was the only entry point that could
+stop the shell from loading. `rust-explorer` already looks `GetDpiForWindow` and `SetProcessDpiAwarenessContext` up at run
+time for the same reason.
+
+| File | Change |
+| --- | --- |
+| `plugins/topbar/src/status.rs` | `GetNetworkConnectivityHint` no longer imported statically: `GetModuleHandleW`/`LoadLibraryW` + `GetProcAddress`, a missing entry point counts as online |
+
 ## 2026-12-23 — 0.11.9: PrtSc opens a Windows 11 style snipper with a toolbar
 
 **What PrtSc did.** It took a full-screen shot at once and said so with a tooltip: no way to pick a region first, no modes,
