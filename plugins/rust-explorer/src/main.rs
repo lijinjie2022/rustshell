@@ -1142,6 +1142,17 @@ unsafe fn desktop_icon(system_index: i32) -> i32 {
     if index >= 0 { DESK_ICON_MAP.with_borrow_mut(|map| { map.insert(system_index, index); }); }
     index
 }
+/// The face the desktop's names are drawn with: the one picked in Settings, else the shell's own.
+fn desk_face() -> String {
+    let f = rustshell_common::style::desk_face();
+    if f.is_empty() { ui::ui_face().to_string() } else { f }
+}
+
+/// The pixel height that `pt` points come to at the current scale: 96 dpi is the pixel the sizes are written against.
+fn desk_pt_px(pt: i32, scale: i32) -> i32 {
+    ui::sc(((pt * 4 + 1) / 3 * scale + 50) / 100).max(1)
+}
+
 /// Change desktop icons, labels, and grid spacing together. The regular file manager keeps its own scale.
 #[allow(unsafe_op_in_unsafe_fn)]
 unsafe fn apply_icon_size(list: HWND) {
@@ -1154,10 +1165,25 @@ unsafe fn apply_icon_size(list: HWND) {
     put(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, il as isize);
     if old != 0 { ImageList_Destroy(old as _); }
     set_desktop_spacing(list);
-    let font = windows_sys::Win32::Graphics::Gdi::CreateFontW(-ui::sc((13 * scale + 50) / 100), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 4, 0, w(ui::ui_face()).as_ptr());
+    let face = desk_face();
+    // quality 5 is ClearType: subpixel antialiasing off whatever the system font smoothing is set to, which is what makes
+    // a 10 pt name on a wallpaper readable — the grayscale quality this used before it left the strokes hard-edged
+    let font = windows_sys::Win32::Graphics::Gdi::CreateFontW(-desk_pt_px(rustshell_common::style::desk_pt(), scale), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, w(&face).as_ptr());
     put(list, WM_SETFONT, font as usize, 1);
     let old_font = DESK_FONT.replace(font as isize);
     if old_font != 0 { windows_sys::Win32::Graphics::Gdi::DeleteObject(old_font as _); }
+    FACE_ON.with_borrow_mut(|c| *c = face);
+    PT_ON.with(|c| c.set(rustshell_common::style::desk_pt()));
+}
+
+thread_local! {
+    static FACE_ON: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    static PT_ON: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+}
+
+/// True when Settings holds a face or a size the desktop has not taken on yet.
+fn desk_font_stale() -> bool {
+    (FACE_ON.with_borrow(|f| *f != desk_face())) || PT_ON.with(|c| c.get() != rustshell_common::style::desk_pt())
 }
 fn icons_hidden() -> bool { icons_marker().exists() }
 fn set_icons_hidden(hide: bool) {
@@ -5106,15 +5132,10 @@ unsafe fn desk_item(cd: &NMLVCUSTOMDRAW) -> LRESULT {
             ui::fill_alpha(dc, plate, ui::pal().accent, a, ui::sc(4));
         }
     }
-    let d = (ui::sc(1)).max(1);
     for (k, line) in lines.iter().enumerate() {
         let ty = lr.top + k as i32 * lh;
-        let mut sh = RECT { left: lr.left + d, top: ty + d, right: lr.right + d, bottom: ty + lh + d };
-        SetTextColor(dc, 0);
-        DrawTextW(dc, w(line).as_ptr(), -1, &mut sh, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
-        let mut tr = RECT { left: lr.left, top: ty, right: lr.right, bottom: ty + lh };
-        SetTextColor(dc, 0x00FF_FFFF);
-        DrawTextW(dc, w(line).as_ptr(), -1, &mut tr, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
+        let tr = RECT { left: lr.left, top: ty, right: lr.right, bottom: ty + lh };
+        ui::name_text(dc, line, tr, 0x00FF_FFFF);
     }
     // the icon: the control's own picture for this row, in the box it reserved for it (a row the control has not asked
     // about yet has no system index: take it here, as the medium view does)
@@ -5864,10 +5885,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             WM_TIMER if desk() && wp == 7 => {
                 follow_wallpaper(h);
                 let list = ST.with_borrow(|st| st.list);
+                // the face and the size of the desktop's names are Settings' to change: taken on here, two seconds at
+                // most after the click, because a font may only be swapped between paints, never inside one
+                let refont = !list.is_null() && desk_font_stale();
+                if refont { apply_icon_size(list); }
                 let spaced = set_desktop_spacing(list);
                 desk::check_live(list);
                 follow_bin(list);
-                if spaced { reload(h); }
+                if spaced || refont { reload(h); }
                 0
             }
             // Alt+F4 on the desktop or its icon list (Windows passes it up to us) ends up here. Like Explorer's desktop it

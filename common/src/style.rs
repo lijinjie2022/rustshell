@@ -50,10 +50,12 @@ impl Style {
             Style::MacosDark => "macos-dark",
         }
     }
-    /// Unknown or empty text (no file yet, a hand edit) is the normal style.
+    /// Unknown or empty text (a hand edit, a template line that lost its style) is the normal style.
     pub fn parse(s: &str) -> Style {
         ALL.into_iter().find(|v| v.name().eq_ignore_ascii_case(s.trim())).unwrap_or(Style::Normal)
     }
+    /// The style a machine without a style.txt starts in: macOS, the look RustShell ships as its own.
+    pub const DEFAULT: Style = Style::Macos;
     /// Square corners everywhere.
     // only the terminal keeps the monospace, square look; tiling uses the same sans and rounded shapes as the rest
     pub fn square(self) -> bool {
@@ -93,7 +95,7 @@ pub fn reload() {
     crate::reload_lang(); // the same broadcast also announces a language switch
     // RUSTSHELL_STYLE overrides the file for this process only (to look at a style without switching every window)
     let name = std::env::var("RUSTSHELL_STYLE").ok().or_else(|| file().and_then(|f| std::fs::read_to_string(f).ok()));
-    store(Style::parse(&name.unwrap_or_default()));
+    store(name.as_deref().map_or(Style::DEFAULT, Style::parse));
 }
 
 /// The current style. The file is read again at most once a second, so a program that missed the broadcast still follows.
@@ -143,13 +145,13 @@ fn left_file() -> Option<PathBuf> {
     std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("RustShell").join("align-left.txt"))
 }
 
-static LEFT: AtomicU8 = AtomicU8::new(0);
+static LEFT: AtomicU8 = AtomicU8::new(1);
 static LEFT_AT: AtomicU64 = AtomicU64::new(0);
 
-/// Start and the pinned apps sit at the bar's left end, like Windows 10 (off unless the file says 1). Re-read once a second.
+/// Start and the pinned apps sit at the bar's left end, like Windows 10 (on unless the file says 0). Re-read once a second.
 pub fn align_left() -> bool {
     if now_ms().saturating_sub(LEFT_AT.load(Relaxed)) > 1000 {
-        LEFT.store(left_file().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|s| s.trim() == "1") as u8, Relaxed);
+        LEFT.store(on_unless_zero(left_file()) as u8, Relaxed);
         LEFT_AT.store(now_ms(), Relaxed);
     }
     LEFT.load(Relaxed) == 1
@@ -168,13 +170,13 @@ fn start_left_file() -> Option<PathBuf> {
     std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("RustShell").join("start-left.txt"))
 }
 
-static START_LEFT: AtomicU8 = AtomicU8::new(0);
+static START_LEFT: AtomicU8 = AtomicU8::new(1);
 static START_LEFT_AT: AtomicU64 = AtomicU64::new(0);
 
-/// Start (Windows) button sits at the bar's far left end next to the gear, even when app buttons stay centered. Re-read once a second.
+/// Start (Windows) button sits at the bar's far left end next to the gear, even when app buttons stay centered (on unless\n/// the file says 0). Re-read once a second.
 pub fn start_left() -> bool {
     if now_ms().saturating_sub(START_LEFT_AT.load(Relaxed)) > 1000 {
-        START_LEFT.store(start_left_file().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|s| s.trim() == "1") as u8, Relaxed);
+        START_LEFT.store(on_unless_zero(start_left_file()) as u8, Relaxed);
         START_LEFT_AT.store(now_ms(), Relaxed);
     }
     START_LEFT.load(Relaxed) == 1
@@ -817,18 +819,21 @@ fn icon_size_file() -> Option<PathBuf> {
     std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("RustShell").join("icon-size.txt"))
 }
 
-static ICON_SIZE: AtomicU8 = AtomicU8::new(60);
+static ICON_SIZE: AtomicU8 = AtomicU8::new(ICON_SIZE_DEFAULT);
 static ICON_SIZE_AT: AtomicU64 = AtomicU64::new(0);
+
+/// What a machine without an icon-size.txt draws icons at: 100 %, the size Windows itself uses.
+pub const ICON_SIZE_DEFAULT: u8 = 100;
 
 fn valid_icon_size(v: u8) -> Option<u8> {
     (50..=100).contains(&v).then_some(v).filter(|v| v % 10 == 0)
 }
 
-/// Icon size as a percentage of the original, 60 by default. Re-read once a second.
+/// Icon size as a percentage of the original: ICON_SIZE_DEFAULT unless the file says another step. Re-read once a second.
 pub fn icon_size() -> u8 {
     if now_ms().saturating_sub(ICON_SIZE_AT.load(Relaxed)) > 1000 {
         let v = icon_size_file().and_then(|f| std::fs::read_to_string(f).ok())
-            .and_then(|s| s.trim().parse::<u8>().ok()).and_then(valid_icon_size).unwrap_or(60);
+            .and_then(|s| s.trim().parse::<u8>().ok()).and_then(valid_icon_size).unwrap_or(ICON_SIZE_DEFAULT);
         ICON_SIZE.store(v, Relaxed);
         ICON_SIZE_AT.store(now_ms(), Relaxed);
     }
@@ -836,7 +841,7 @@ pub fn icon_size() -> u8 {
 }
 
 pub fn set_icon_size(v: u8) {
-    let v = valid_icon_size(v).unwrap_or(60);
+    let v = valid_icon_size(v).unwrap_or(ICON_SIZE_DEFAULT);
     ICON_SIZE.store(v, Relaxed);
     ICON_SIZE_AT.store(now_ms(), Relaxed);
     if let Some(f) = icon_size_file() {
@@ -901,10 +906,10 @@ pub fn set_dock_magnify(on: bool) {
     write_file(mag_file("dock-magnify.txt"), if on { "1" } else { "0" });
 }
 
-/// The same for the icons of the desktop. On unless %ProgramData%\RustShell\desk-magnify.txt says 0.
+/// The same for the icons of the desktop. Off unless %ProgramData%\RustShell\desk-magnify.txt says 1.
 pub fn desk_magnify() -> bool {
     if now_ms().saturating_sub(DESK_MAG_AT.load(Relaxed)) > 1000 {
-        DESK_MAG.store(on_unless_zero(mag_file("desk-magnify.txt")) as u8, Relaxed);
+        DESK_MAG.store(mag_file("desk-magnify.txt").and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|s| s.trim() == "1") as u8, Relaxed);
         DESK_MAG_AT.store(now_ms(), Relaxed);
     }
     DESK_MAG.load(Relaxed) == 1
@@ -921,7 +926,7 @@ fn mag_file(name: &str) -> Option<PathBuf> {
 }
 
 /// How deep the plate behind a chosen desktop icon is, as the alpha `fill_alpha` takes (0: no plate at all).
-/// %ProgramData%\RustShell\desk-plate.txt, 52 by default: the pale one Windows paints is 36 and reads too faint.
+/// %ProgramData%\RustShell\desk-plate.txt, PLATE_DEFAULT by default (the deepest step): the pale one Windows paints is 36\n/// and reads too faint on a pale wallpaper.
 pub fn desk_plate() -> u8 {
     if now_ms().saturating_sub(PLATE_AT.load(Relaxed)) > 1000 {
         let v = mag_file("desk-plate.txt").and_then(|f| std::fs::read_to_string(f).ok())
@@ -938,16 +943,65 @@ pub fn set_desk_plate(v: u8) {
     write_file(mag_file("desk-plate.txt"), &v.to_string());
 }
 
-pub const PLATE_DEFAULT: u8 = 52;
-/// The plates the Settings window offers: off, pale (what this had before), the default, deep.
-pub const PLATE_STEPS: [u8; 4] = [0, 36, PLATE_DEFAULT, 76];
+pub const PLATE_DEFAULT: u8 = 76;
+/// The plates the Settings window offers: off, pale (what this had before), the old default, the default (deep).
+pub const PLATE_STEPS: [u8; 4] = [0, 36, 52, PLATE_DEFAULT];
+
+/// The family the desktop draws its icon names with. %ProgramData%\RustShell\desk-font.txt, empty by default: the face
+/// the rest of the shell uses. Kept as the family's own name (Microsoft YaHei, SimSun…), which resolves in every
+/// language, so one value works on a Chinese, Japanese or English Windows alike. Re-read once a second.
+pub fn desk_face() -> String {
+    if now_ms().saturating_sub(FACE_AT.load(Relaxed)) > 1000 {
+        let v = mag_file("desk-font.txt").and_then(|f| std::fs::read_to_string(f).ok())
+            .map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_default();
+        if let Ok(mut g) = FACE.lock() { *g = Some(v); }
+        FACE_AT.store(now_ms(), Relaxed);
+    }
+    FACE.lock().ok().and_then(|g| g.clone()).unwrap_or_default()
+}
+
+pub fn set_desk_face(name: &str) {
+    if let Ok(mut g) = FACE.lock() { *g = Some(name.trim().to_string()); }
+    FACE_AT.store(now_ms(), Relaxed);
+    write_file(mag_file("desk-font.txt"), name.trim());
+}
+
+/// The size of the desktop's icon names, in points. %ProgramData%\RustShell\desk-size.txt, 10 by default (13 pixels at
+/// 96 dpi: what the desktop has always used).
+pub fn desk_pt() -> i32 {
+    if now_ms().saturating_sub(PT_AT.load(Relaxed)) > 1000 {
+        let v = mag_file("desk-size.txt").and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|s| s.trim().parse::<i32>().ok()).filter(|v| (6..=32).contains(v)).unwrap_or(PT_DEFAULT);
+        PT.store(v, Relaxed);
+        PT_AT.store(now_ms(), Relaxed);
+    }
+    PT.load(Relaxed)
+}
+
+pub fn set_desk_pt(v: i32) {
+    let v = v.clamp(6, 32);
+    PT.store(v, Relaxed);
+    PT_AT.store(now_ms(), Relaxed);
+    write_file(mag_file("desk-size.txt"), &v.to_string());
+}
+
+pub const PT_DEFAULT: i32 = 10;
+/// The sizes the Settings window offers, in points.
+pub const PT_STEPS: [i32; 7] = [8, 9, 10, 11, 12, 14, 16];
+/// The families the Settings window offers (the first entry, empty, means "the shell's own face"). English family names
+/// on purpose: they resolve on every localized Windows.
+pub const FACES: [&str; 9] = ["", "Microsoft YaHei", "DengXian", "SimSun", "SimHei", "KaiTi", "FangSong", "Segoe UI", "Arial"];
 
 static PLATE: AtomicU8 = AtomicU8::new(PLATE_DEFAULT);
 static PLATE_AT: AtomicU64 = AtomicU64::new(0);
+static FACE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static FACE_AT: AtomicU64 = AtomicU64::new(0);
+static PT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(PT_DEFAULT);
+static PT_AT: AtomicU64 = AtomicU64::new(0);
 
 static DOCK_MAG: AtomicU8 = AtomicU8::new(1);
 static DOCK_MAG_AT: AtomicU64 = AtomicU64::new(0);
-static DESK_MAG: AtomicU8 = AtomicU8::new(1);
+static DESK_MAG: AtomicU8 = AtomicU8::new(0);
 static DESK_MAG_AT: AtomicU64 = AtomicU64::new(0);
 
 static STICK: AtomicU8 = AtomicU8::new(0);

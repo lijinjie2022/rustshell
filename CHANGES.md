@@ -4,6 +4,45 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-23 — 0.11.5: the desktop's names get a face, a size and a shadow that is a blur
+
+Three things about the one piece of text the shell draws under every icon, and one about what a new machine starts in.
+
+**The names have a face and a size of their own.** 个性化 carries a new group, 桌面图标的字体, with two rows: 字体
+(跟随系统 / Microsoft YaHei / DengXian / SimSun / SimHei / KaiTi / FangSong / Segoe UI / Arial — family names in English,
+which every Windows resolves whatever its display language) and 字号 (8 / 9 / 10 / 11 / 12 / 14 / 16 pt). They live in
+`%ProgramData%\RustShell\desk-font.txt` and `desk-size.txt`, empty and 10 by default. The desktop keeps the font it handed
+the list (`FACE_ON` / `PT_ON`), and the two second timer compares it with the setting: a change re-creates the list font
+and reloads, which is the only place a font may be swapped — not in the middle of painting a name.
+
+**The shadow is a blur, and it is measured off the glyphs.** Copies of the line, a few of them offset, were what this had
+before; they read as a soft edge under a 10 pt name and as repeated letters under a 16 pt one, and they were drawn by
+GDI+, which centres a line in its box while `DrawTextW` starts it at the top — so the shadow sat off the glyphs, and a
+shadow that is not under its letters is why it also looked faint. The whole thing is GDI now: the line goes once into a
+32 bpp `CreateDIBSection` mask with the same font, colour and flags, its coverage is read back out of the colour (GDI
+never writes the alpha byte of a DIB), two box passes each axis blur it into what the eye reads as a gaussian, the peak is
+brought back to 232 (less as the glyphs grow, `232/k^0.2`) and gamma-corrected to 0.75 so the part under a stroke stays
+dark while the falloff stays soft, and it is `AlphaBlend`ed one pixel under the line. Both passes start from the same
+rect, so the shadow tracks the glyphs exactly, and it scales: 8 pt gets a 1 px blur tight to the stroke, 16 pt a 4 px one.
+
+**The letters are antialiased.** The list font is created with quality 5 (ClearType) instead of 4 (grayscale): the names
+on the wallpaper get subpixel antialiasing, which is what makes a 10 pt white name readable, and the mask above is drawn
+with ClearType too so the shadow follows the same edges. Without a graphics DLL the mask call falls back to the old hard
+copy, one pixel down.
+
+**The defaults are now this look.** A machine with no files in `%ProgramData%\RustShell` starts in macOS, at the bar's
+bottom, apps and Start at the left end (Start alone in its corner), icons at 100 %, the desktop's hover zoom off, the
+Dock's on, and the chosen name's plate at its deepest step. `Style::DEFAULT` is the new constant the empty case falls
+back to; every other default is the fallback a missing file already had, now written down as the value this shell is
+shipped with. Nothing on an existing machine moves: files still win.
+
+| File | Change |
+|---|---|
+| `common/src/style.rs` | `desk_face()` / `set_desk_face()` / `desk_pt()` / `set_desk_pt()` / `FACES` / `PT_STEPS`; `Style::DEFAULT` (macOS) used when there is no `style.txt`; `align_left()` and `start_left()` on unless the file says 0; `ICON_SIZE_DEFAULT` (100); `desk_magnify()` off unless 1; `PLATE_DEFAULT` (76) with `PLATE_STEPS` = 无 / 淡 / 标准 / 深. |
+| `plugins/rust-explorer/src/ui.rs` | `name_text()` rewritten: `soft_shadow()` builds the DIB mask, `blur_alpha()` blurs it, `AlphaBlend` lays it under the name; the hard copy stays as the fallback. |
+| `plugins/rust-explorer/src/main.rs` | `desk_face()` / `desk_pt_px()` / `FACE_ON` / `PT_ON` / `desk_font_stale()`; `apply_icon_size()` creates the font Settings picked, quality 5; the two second timer swaps it and reflows the cells. |
+| `plugins/rust-settings/src/main.rs` | `Op::DeskFace` / `Op::DeskPt` and the two rows of 桌面图标的字体, with their lists and their write-back. |
+
 ## 2026-12-22 — 0.11.4: the desktop's rename box, the boxes that roll up, and a visible update
 
 Five things the desktop was due, all of them in the shell's own chrome rather than in a window.

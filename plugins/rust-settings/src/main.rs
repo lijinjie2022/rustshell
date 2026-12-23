@@ -113,6 +113,8 @@ enum Op {
     DockMag,  // the hovered Dock icon grows to twice its size
     DeskMag,  // the same for the icons of the desktop
     DeskPlate, // how deep the background of a chosen desktop icon is
+    DeskFace,  // the family the desktop's icon names are drawn with
+    DeskPt,    // their size, in points
     Theme,    // the look of the bar and of every RustShell window
     Align,    // app buttons centered (Windows 11) or on the left (Windows 10)
     StartPos, // Start with the app buttons, or alone in the corner
@@ -392,6 +394,21 @@ fn plate_text() -> String {
     plate_names()[i].to_string()
 }
 
+/// The face of the desktop's names: "the shell's own" when the setting is empty, else the family itself (a face typed
+/// into desk-font.txt by hand shows as it is, even when the list does not offer it).
+fn face_text() -> String {
+    let f = rustshell_common::style::desk_face();
+    if f.is_empty() { t!("Как в оболочке", "Same as the shell", ja: "シェルと同じ", pt: "Como o shell", zh: "跟随系统").to_string() } else { f }
+}
+
+fn face_names() -> Vec<String> {
+    rustshell_common::style::FACES.iter().map(|f| if f.is_empty() { t!("Как в оболочке", "Same as the shell", ja: "シェルと同じ", pt: "Como o shell", zh: "跟随系统").to_string() } else { (*f).to_string() }).collect()
+}
+
+fn desk_pt_text() -> String {
+    format!("{} pt", rustshell_common::style::desk_pt())
+}
+
 fn opacity_text() -> String {    let v = rustshell_common::style::bar_opacity();
     if v == 100 { t!("100 %, без прозрачности", "100 %, solid", ja: "100 %、不透明", pt: "100 %, sólida", zh: "100 %，不透明").to_string() } else { format!("{v} %") }
 }
@@ -426,7 +443,7 @@ fn orient_names() -> [&'static str; 4] {
 
 /// Rows whose value is picked from a list (the others act on a click). Screen modes need a second screen.
 fn listed(op: Op) -> bool {
-    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::BarSize | Op::IconSize | Op::BarSide | Op::DeskPlate)
+    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::BarSize | Op::IconSize | Op::BarSide | Op::DeskPlate | Op::DeskFace | Op::DeskPt)
         || matches!(op, Op::Theme | Op::Align | Op::StartPos | Op::Opacity | Op::Look | Op::Every)
         || (matches!(op, Op::Topology) && display::connected() > 1)
 }
@@ -492,6 +509,15 @@ fn choices(op: Op) -> Option<(Vec<String>, Option<usize>)> {
             use rustshell_common::style::PLATE_STEPS;
             let cur = rustshell_common::style::desk_plate();
             (plate_names().iter().map(|s| s.to_string()).collect(), PLATE_STEPS.iter().position(|&s| s == cur))
+        }
+        Op::DeskFace => {
+            let cur = rustshell_common::style::desk_face();
+            (face_names(), rustshell_common::style::FACES.iter().position(|f| *f == cur))
+        }
+        Op::DeskPt => {
+            use rustshell_common::style::PT_STEPS;
+            let cur = rustshell_common::style::desk_pt();
+            (PT_STEPS.iter().map(|p| format!("{p} pt")).collect(), PT_STEPS.iter().position(|&p| p == cur))
         }
         _ => return None,
     };
@@ -627,6 +653,8 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
         (Op::Sleep, _) => power::set_timeout(power::Timeout::Sleep, i),
         (Op::Every, _) => rustshell_common::updatecheck::set_interval(i),
         (Op::DeskPlate, _) => rustshell_common::style::set_desk_plate(*rustshell_common::style::PLATE_STEPS.get(i).unwrap_or(&rustshell_common::style::PLATE_DEFAULT)),
+        (Op::DeskFace, _) => rustshell_common::style::set_desk_face(rustshell_common::style::FACES.get(i).copied().unwrap_or("")),
+        (Op::DeskPt, _) => rustshell_common::style::set_desk_pt(*rustshell_common::style::PT_STEPS.get(i).unwrap_or(&rustshell_common::style::PT_DEFAULT)),
         _ => {}
     }
 }
@@ -1054,6 +1082,9 @@ fn pages() -> Vec<Page> {
                     Op::DeskMag,
                 ),
                 Row::Cycle(t!("Подсветка выбранного значка", "Selected icon background", ja: "選択したアイコンの背景", pt: "Fundo do ícone selecionado", zh: "选中图标的底色").into(), plate_text, Op::DeskPlate),
+                head(t!("Шрифт подписей на рабочем столе", "Desktop name font", ja: "デスクトップの名前のフォント", pt: "Fonte dos nomes da área de trabalho", zh: "桌面图标的字体")),
+                Row::Cycle(t!("Гарнитура", "Family", ja: "書体", pt: "Família", zh: "字体").into(), face_text, Op::DeskFace),
+                Row::Cycle(t!("Размер", "Size", ja: "サイズ", pt: "Tamanho", zh: "字号").into(), desk_pt_text, Op::DeskPt),
             ],
         },
         // what Windows' 任务栏和导航 opens in Settings, as a page of our own: every switch the bar's gear menu used to hold,

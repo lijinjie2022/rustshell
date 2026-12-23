@@ -933,6 +933,120 @@ pub(crate) unsafe fn text(dc: HDC, s: &str, mut r: RECT, c: u32, flags: u32) {
     DrawTextW(dc, w(s).as_ptr(), -1, &mut r, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 
+/// One line of a desktop icon's name: the light text with the soft shadow Windows puts under it. The shadow is the very
+/// same line drawn once into a 32 bpp mask with the same font, colour and flags, blurred (two box passes over both axes,
+/// which the eye reads as a gaussian), forced to black and alpha blended one pixel under where the name goes. A blur is
+/// what Explorer's own shadow is, and it is the one shape that keeps its look from 8 pt to 16 pt alike — a handful of
+/// offset copies starts to show as repeated letters once the glyphs grow. The name itself stays GDI, so the ClearType
+/// antialiasing the list's font asks for reaches the screen. `c` is the text colour, a COLORREF.
+pub(crate) unsafe fn name_text(dc: HDC, s: &str, r: RECT, c: u32) {
+    // the glyph height the list was given is what the shadow is measured off, so it grows and softens with the font
+    // Settings picks (a 16 pt name needs a wider halo than a 9 pt one); 13 px is the 10 pt default it was tuned on
+    let mut lf: LOGFONTW = std::mem::zeroed();
+    let obj = GetCurrentObject(dc, OBJ_FONT as u32);
+    let h = if !obj.is_null() && GetObjectW(obj, size_of::<LOGFONTW>() as i32, &mut lf as *mut _ as *mut _) != 0 && lf.lfHeight != 0 {
+        lf.lfHeight.unsigned_abs() as f32
+    } else {
+        13.0
+    };
+    let st = (h * 0.09).max(0.8);
+    if !soft_shadow(dc, s, r, st, (h / 13.0).clamp(0.75, 2.5)) {
+        // no mask to be had: the hard copy the control used to ask comctl32 for
+        let d = st.round().max(1.0) as i32;
+        let mut sh = RECT { left: r.left + d, top: r.top + d, right: r.right + d, bottom: r.bottom + d };
+        SetTextColor(dc, 0);
+        DrawTextW(dc, w(s).as_ptr(), -1, &mut sh, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+    // the name on top of its own shadow, in the colour it was asked for
+    let mut tr = r;
+    SetTextColor(dc, c);
+    DrawTextW(dc, w(s).as_ptr(), -1, &mut tr, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
+}
+
+/// The blur under one name, laid down before the name is drawn. False when Windows will not give a DIB section for the
+/// mask, which leaves the caller its hard copy.
+unsafe fn soft_shadow(dc: HDC, s: &str, r: RECT, st: f32, k: f32) -> bool {
+    let (wl, ht) = ((r.right - r.left).max(1), (r.bottom - r.top).max(1));
+    // room for the blur to spread into, or the halo would be cut off at the edge of the label
+    let pad = (st * 2.5).ceil() as i32 + 2;
+    let (bw, bh) = (wl + pad * 2, ht + pad * 2);
+    let mut bi: BITMAPINFO = std::mem::zeroed();
+    bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+    bi.bmiHeader.biWidth = bw;
+    bi.bmiHeader.biHeight = -bh; // top down, so row 0 is the top the label's rect counts from
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    let mut bits: *mut core::ffi::c_void = ptr::null_mut();
+    let bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
+    if bmp.is_null() || bits.is_null() { return false; }
+    let mdc = CreateCompatibleDC(dc);
+    let old = SelectObject(mdc, bmp);
+    let px = std::slice::from_raw_parts_mut(bits as *mut u32, (bw * bh) as usize);
+    px.fill(0);
+    // the same font, colour and flags the name itself will be drawn with, so the mask lands exactly under it
+    let f = GetCurrentObject(dc, OBJ_FONT as u32);
+    let of = if f.is_null() { ptr::null_mut() } else { SelectObject(mdc, f) };
+    SetBkMode(mdc, TRANSPARENT as i32);
+    SetTextColor(mdc, 0x00FF_FFFF);
+    let mut rc = RECT { left: pad, top: pad, right: pad + wl, bottom: pad + ht };
+    DrawTextW(mdc, w(s).as_ptr(), -1, &mut rc, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
+    // GDI leaves the alpha byte of a DIB alone, so the coverage is read back out of the colour it did write
+    for p in px.iter_mut() {
+        let v = (*p & 0xFF).max((*p >> 8) & 0xFF).max((*p >> 16) & 0xFF);
+        *p = v << 24;
+    }
+    blur_alpha(px, bw as usize, bh as usize, ((st * 1.3).round() as i32).clamp(1, 4));
+    // the blur spreads every stroke over its neighbours, so the darkness comes back up afterwards: `232` is what reads
+    // like Explorer's, a little less as the glyphs grow so that long names do not end up outlined
+    let peak = px.iter().map(|p| (*p >> 24) & 0xFF).max().unwrap_or(0) as f32;
+    let want = (232.0f32 / k.powf(0.20)).min(255.0);
+    let gain = if peak > 1.0 { want / peak } else { 0.0 };
+    for p in px.iter_mut() {
+        let a = ((((*p >> 24) & 0xFF) as f32 * gain).min(255.0) / 255.0).powf(0.75);
+        *p = ((a * 255.0) as u32) << 24;
+    }
+    // Windows puts the shadow just under the line rather than around it
+    let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+    AlphaBlend(dc, r.left - pad, r.top - pad + st.round() as i32, bw, bh, mdc, 0, 0, bw, bh, bf);
+    if !of.is_null() { SelectObject(mdc, of); }
+    SelectObject(mdc, old);
+    DeleteDC(mdc);
+    DeleteObject(bmp);
+    true
+}
+
+/// Two passes of a box blur over the alpha channel, horizontal then vertical each time: a gaussian as far as the eye is
+/// concerned, and cheap enough to run for every name on the desktop on every paint.
+fn blur_alpha(px: &mut [u32], w: usize, h: usize, rad: i32) {
+    let r = rad.max(1) as isize;
+    let mut a: Vec<u8> = px.iter().map(|p| (p >> 24) as u8).collect();
+    let mut t = vec![0u8; a.len()];
+    for _ in 0..2 {
+        for y in 0..h {
+            for x in 0..w {
+                let (mut sum, mut n) = (0u32, 0u32);
+                for d in -r..=r {
+                    let xx = x as isize + d;
+                    if xx >= 0 && (xx as usize) < w { sum += a[y * w + xx as usize] as u32; n += 1; }
+                }
+                t[y * w + x] = (sum / n.max(1)) as u8;
+            }
+        }
+        for y in 0..h {
+            for x in 0..w {
+                let (mut sum, mut n) = (0u32, 0u32);
+                for d in -r..=r {
+                    let yy = y as isize + d;
+                    if yy >= 0 && (yy as usize) < h { sum += t[yy as usize * w + x] as u32; n += 1; }
+                }
+                a[y * w + x] = (sum / n.max(1)) as u8;
+            }
+        }
+    }
+    for (p, v) in px.iter_mut().zip(a.iter()) { *p = (*v as u32) << 24; }
+}
+
 /// A rounded highlight that eases in on hover and flashes in the accent colour on click; `base` is what it sits on.
 unsafe fn glow(dc: HDC, key: i32, r: RECT, base: u32, to: u32, rad: i32, on: bool) {
     let (t, p) = (hv(key, on), press_t(key));
