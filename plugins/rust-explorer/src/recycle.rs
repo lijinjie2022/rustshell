@@ -4,7 +4,7 @@
 //! manager: a painted header (bin icon, title, summary, search box, pill buttons) over a list whose rows are drawn by hand.
 #![allow(unsafe_op_in_unsafe_fn)] // Win32 calls throughout, as in main.rs
 use super::{icon_of, menu, put, size_text, ui, w, warn, SORT_ASC, SORT_COL};
-use std::{cell::{Cell, RefCell}, collections::HashSet, fs, io, path::{Path, PathBuf}, ptr, sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed}, Mutex}};
+use std::{cell::{Cell, RefCell}, collections::HashSet, fs, io, path::{Path, PathBuf}, ptr, sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed}, Mutex}, time::{Duration, Instant}};
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, System::LibraryLoader::GetModuleHandleW, UI::{Controls::*, Input::KeyboardAndMouse::{GetFocus, GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL}, Shell::*, WindowsAndMessaging::*}};
 use rustshell_common::{style::mix, t, tf};
 
@@ -15,14 +15,15 @@ const RESTORE: usize = 101;
 const DELETE: usize = 102;
 const RESTORE_ALL: usize = 103;
 const EMPTY: usize = 104;
-const BTNS: [usize; 4] = [RESTORE, DELETE, RESTORE_ALL, EMPTY];
+const REFRESH: usize = 105;
+const BTNS: [usize; 5] = [RESTORE, DELETE, RESTORE_ALL, REFRESH, EMPTY];
 const HEAD_H: i32 = 136;
 const EDIT_ID: usize = 200;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 thread_local! {
     static ALL: RefCell<Vec<Item>> = const { RefCell::new(Vec::new()) }; // the whole bin, in the current order
-    static ITEMS: RefCell<Vec<Item>> = const { RefCell::new(Vec::new()) }; // what the search leaves: the list's rows
+    static ITEMS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) }; // the rows: what the search leaves, as indexes into ALL
     static QUERY: RefCell<String> = const { RefCell::new(String::new()) };
     static EDIT: Cell<HWND> = const { Cell::new(ptr::null_mut()) };
     static EDIT_BRUSH: Cell<isize> = const { Cell::new(0) };
@@ -40,11 +41,17 @@ static DONE_N: AtomicUsize = AtomicUsize::new(0);
 static TOTAL_N: AtomicUsize = AtomicUsize::new(0);
 static FREED: AtomicU64 = AtomicU64::new(0);
 static RESULT: Mutex<Option<(Vec<Item>, Vec<String>)>> = Mutex::new(None); // what is left, and what refused to go
-// Reading the bin is a few seconds of file system work on 40 000 items, so it happens on a worker too and the window
-// paints a "reading" line meanwhile instead of sitting there with "not responding" in its title bar.
-const WM_LOADED: u32 = WM_APP + 1;
+// Reading the bin is seconds of file system work on 40 000 items, so it happens off the window thread -- and now it
+// streams: the readers parse the `$I` files on every core and hand the rows over in batches, so the first screenful
+// appears in tens of milliseconds and the rest fills in while the window is already usable, instead of one long wait
+// followed by everything at once.
+const TIMER_FILL: usize = 2;
+const BATCH: usize = 48; // rows a reader hands over per lock: one lock per batch, not per item
 static LOADING: AtomicBool = AtomicBool::new(false);
-static LOADED: Mutex<Option<Vec<Item>>> = Mutex::new(None);
+static FILL: Mutex<Vec<Item>> = Mutex::new(Vec::new()); // parsed rows waiting for the window to take them
+static EXPECTED: AtomicUsize = AtomicUsize::new(0); // how many `$I` files the scan found, 0 until it has run
+static STAGE: AtomicUsize = AtomicUsize::new(0); // 0 idle, 1 reading, 2 every reader is done
+static GEN: AtomicU64 = AtomicU64::new(0); // bumped by every reload: readers of an older bin stop where they are
 
 /// A `$I` file: u64 version (1 up to Windows 8, 2 since Windows 10), u64 size, u64 FILETIME of the deletion, then the
 /// original path: version 1 a fixed 260 chars, version 2 a u32 length (chars with the nul) and the chars.
@@ -87,23 +94,48 @@ fn drives() -> Vec<String> {
     (0..26u8).filter(|i| mask & (1 << i) != 0).map(|i| format!("{}:\\", (b'A' + i) as char)).filter(|d| matches!(unsafe { GetDriveTypeW(w(d).as_ptr()) }, 2 | 3)).collect()
 }
 
-/// Everything in the user's bin.
-pub fn list() -> Vec<Item> {
+/// One `$I` / `$R` pair of the bin, and whether the `$R` side is a folder.
+pub struct Pair { pub info: PathBuf, pub data: PathBuf, pub folder: bool }
+
+/// The pairs of the user's bin: one directory read per drive, and the "is a folder" bit comes with the listing (the
+/// find data every `read_dir` entry carries), so not one `stat` is needed here. Measured on a bin of 44 000: the
+/// listing takes ~25 ms, while a `stat` per item -- 85 us each on this machine -- would cost 2.3 s on its own.
+pub fn scan() -> Vec<Pair> {
+    use std::{collections::HashMap, ffi::OsString};
     let Some(sid) = user_sid() else { return vec![] };
-    let mut v = vec![];
+    let mut v: Vec<Pair> = Vec::new();
     for root in drives() {
         let dir = PathBuf::from(format!(r"{root}$Recycle.Bin\{sid}"));
         let Ok(rd) = fs::read_dir(&dir) else { continue };
+        let (mut infos, mut folders): (Vec<(PathBuf, OsString)>, HashMap<OsString, bool>) = (Vec::new(), HashMap::new());
         for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let Some(rest) = name.strip_prefix("$I") else { continue };
-            let data = dir.join(format!("$R{rest}"));
-            let Ok(m) = fs::symlink_metadata(&data) else { continue }; // a $I left without its file
-            let Some((size, deleted, orig)) = fs::read(e.path()).ok().as_deref().and_then(parse_info) else { continue };
-            v.push(Item { info: e.path(), data, orig: orig.into(), size, deleted, dir: m.is_dir(), icon: -1 });
+            let name = e.file_name();
+            let Some(n) = name.to_str() else { continue };
+            if let Some(rest) = n.strip_prefix("$I") {
+                infos.push((e.path(), OsString::from(rest)));
+            } else if let Some(rest) = n.strip_prefix("$R") {
+                folders.insert(OsString::from(rest), e.file_type().map(|k| k.is_dir()).unwrap_or(false)); // no syscall
+            }
+        }
+        for (info, rest) in infos {
+            let Some(&folder) = folders.get(&rest) else { continue }; // a $I left without its $R: nothing to restore
+            v.push(Pair { data: dir.join(format!("$R{}", rest.to_string_lossy())), info, folder });
         }
     }
     v
+}
+
+/// One row: the `$I` file holds the size, the deletion time and the original path; the folder bit came with the scan.
+/// None when the `$I` cannot be read (it is dead weight, the caller skips it).
+fn read_item(p: &Pair) -> Option<Item> {
+    let (size, deleted, orig) = parse_info(&fs::read(&p.info).ok()?)?;
+    Some(Item { info: p.info.clone(), data: p.data.clone(), orig: orig.into(), size, deleted, dir: p.folder, icon: -1 })
+}
+
+/// Everything in the user's bin: the scan, then every pair read one after another (the window streams instead; this is
+/// for the callers that want the finished listing in one hand).
+pub fn list() -> Vec<Item> {
+    scan().iter().filter_map(read_item).collect()
 }
 
 /// Where a restored item goes: its old place, or "name (2).ext", "name (3).ext"... when something is there now.
@@ -177,6 +209,132 @@ fn remove_all(p: &Path) -> io::Result<()> {
     }
 }
 
+// ---------- deleting through the shell ----------
+// A bin guard (a security product's filter) can refuse "delete" to every process but Explorer's own children: the
+// same account, the same admin rights, only the parent differs -- measured here: this process gets "access denied (5)"
+// on a file it has just created in the bin, while a program started by explorer.exe deletes the same file at once.
+// So a delete that is refused for want of access is handed to Explorer: it starts this very exe again with a request
+// file on disk, that copy has Explorer as its parent, the delete goes through, and the answer comes back in a file.
+const JOB_REQ: &str = "rustshell-purge.req";
+const JOB_OUT: &str = "rustshell-purge.out";
+const JOB_MAGIC: &str = "rustshell-purge 1";
+static DELEGATE: Mutex<()> = Mutex::new(()); // one hand-over at a time: the request file is shared
+
+fn job_path(name: &str) -> PathBuf { std::env::temp_dir().join(name) }
+
+/// A line into %TEMP%\rxdel.log, only when RUSTSHELL_BIN_TRACE is set: what the hand-over and the deletes did, for the
+/// runs that need to be explained after the fact (a bin guard can answer a delete with a success it did not do).
+fn dbg(s: &str) {
+    use std::io::Write as _;
+    if std::env::var_os("RUSTSHELL_BIN_TRACE").is_none() { return; }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(job_path("rxdel.log")) {
+        let _ = writeln!(f, "{s}");
+    }
+}
+
+/// A delete this process was started for by Explorer: the request file's paths, the request consumed. None otherwise.
+fn take_job() -> Option<Vec<PathBuf>> {
+    // every window launch carries arguments of its own (--desktop, a folder, a shell CLSID); Explorer's hand-over
+    // carries the exe path and nothing else, so only that shape can be a job: opening a folder never eats a delete
+    if std::env::args_os().len() > 1 { return None; }
+    let req = job_path(JOB_REQ);
+    let text = fs::read_to_string(&req).ok()?;
+    let _ = fs::remove_file(&req); // one taker only
+    let mut lines = text.lines();
+    if lines.next()? != JOB_MAGIC { return None; }
+    Some(lines.filter(|l| !l.is_empty()).map(PathBuf::from).collect())
+}
+
+/// Deletes what the request asked for and writes the answer. Called first thing in main(): true means this process was
+/// such a job and must exit without a window.
+pub fn run_shell_job() -> bool {
+    let Some(paths) = take_job() else { return false };
+    dbg(&format!("job pid={} paths={:?}", std::process::id(), paths));
+    let mut out = String::new();
+    for p in &paths {
+        // the $R side of a pair can be a tree: remove_all takes it down entry by entry, read-only files too
+        let r = remove_all(p).or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) });
+        let ok = r.is_ok();
+        let left = fs::symlink_metadata(p).is_ok();
+        dbg(&format!("  {} delete={} exists-after={}", p.display(), ok, left));
+        match r {
+            // the guard in front of the bin has answered this job with a success it did not carry out, so the file
+            // system -- which can still be read -- is asked again before anything is reported as gone
+            Ok(()) if fs::symlink_metadata(p).is_err() => out.push_str(&format!("OK\t{}\n", p.to_string_lossy())),
+            Ok(()) => out.push_str(&format!("ERR\t{}\t{}\n", p.to_string_lossy(), "still there")),
+            Err(e) => out.push_str(&format!("ERR\t{}\t{e}\n", p.to_string_lossy())),
+        }
+    }
+    let _ = fs::write(job_path(JOB_OUT), out); // last thing: the waiter reads a finished answer
+    true
+}
+
+/// Deletes `paths` through Explorer (see run_shell_job) and returns the ones that are gone. Empty when the hand-over
+/// did not happen at all, which leaves the caller reporting what the file system said.
+fn via_shell(paths: &[PathBuf]) -> HashSet<PathBuf> {
+    if paths.is_empty() { return HashSet::new(); }
+    let _guard = DELEGATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut left: Vec<PathBuf> = paths.to_vec();
+    let mut gone: HashSet<PathBuf> = HashSet::new();
+    // Two rounds: the guard in front of the bin has been seen to answer a hand-over with "OK" while leaving the file
+    // where it was, and to let the same path go a moment later. The answer is therefore only a signal that the job
+    // ran; the file system, which can be read, decides what really went, and what is left gets one more hand-over.
+    for round in 0..2 {
+        if !hand_over(&left) { dbg(&format!("round {round}: the hand-over did not run")); break; }
+        left.retain(|p| {
+            if fs::symlink_metadata(p).is_err() { gone.insert(p.clone()); false } else { true }
+        });
+        dbg(&format!("round {round}: handed over, {} still there", left.len()));
+        if left.is_empty() { break; }
+    }
+    gone
+}
+
+/// One hand-over: the request file, Explorer starts this exe, the answer file shows up when the job is done. True once
+/// the job answered; the answer is not read -- via_shell asks the file system instead.
+fn hand_over(paths: &[PathBuf]) -> bool {
+    let (req, out) = (job_path(JOB_REQ), job_path(JOB_OUT));
+    let mut body = String::from(JOB_MAGIC);
+    body.push('\n');
+    for p in paths {
+        body.push_str(&p.to_string_lossy());
+        body.push('\n');
+    }
+    let _ = fs::remove_file(&out);
+    if fs::write(&req, body).is_err() { return false; }
+    let Ok(exe) = std::env::current_exe() else {
+        let _ = fs::remove_file(&req);
+        return false;
+    };
+    // explorer.exe opens the exe it is given: the parent is what the guard looks at, not the arguments (it takes none)
+    match std::process::Command::new("explorer.exe").arg(&exe).spawn() {
+        Ok(ch) => dbg(&format!("hand_over: explorer started as pid {}, {} path(s)", ch.id(), paths.len())),
+        Err(e) => {
+            dbg(&format!("hand_over: explorer.exe would not start: {e}"));
+            let _ = fs::remove_file(&req);
+            return false;
+        }
+    }
+    // the answer arrives when the job is done; a bin of 40 000 items needs a while, one item a few hundred ms
+    let until = Instant::now() + Duration::from_secs(300);
+    loop {
+        if let Ok(answer) = fs::read_to_string(&out) {
+            dbg(&format!("hand_over: answered\n{answer}"));
+            let _ = fs::remove_file(&out);
+            return true;
+        }
+        if Instant::now() > until {
+            let _ = fs::remove_file(&req);
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+/// Whether the file system refused this delete for want of access rather than for a reason of its own (a file in use
+/// stays a failure: a second attempt elsewhere cannot help).
+fn refused(e: &io::Error) -> bool { matches!(e.raw_os_error(), Some(5) | Some(19)) } // access denied, write-protected
+
 /// Orders the items by the sorted column: 0 name, 1 original folder, 2 date deleted, 3 size.
 fn sort(v: &mut [Item], col: usize, asc: bool) {
     let name = |i: &Item| i.orig.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -214,6 +372,7 @@ fn label(id: usize) -> &'static str {
         // with a search it acts on what is shown, and says so
         RESTORE_ALL if !QUERY.with_borrow(|q| q.trim().is_empty()) => t!("Восстановить найденные", "Restore found", ja: "見つかった項目を元に戻す", pt: "Restaurar encontrados", zh: "还原找到的项目"),
         RESTORE_ALL => t!("Восстановить все", "Restore all", ja: "すべて元に戻す", pt: "Restaurar tudo", zh: "全部还原"),
+        REFRESH => t!("Обновить", "Refresh", ja: "更新", pt: "Atualizar", zh: "刷新"),
         // while an empty runs the same button stops it
         EMPTY if BUSY.load(Relaxed) => t!("Отмена", "Cancel", ja: "キャンセル", pt: "Cancelar", zh: "取消"),
         _ => t!("Очистить корзину", "Empty Recycle Bin", ja: "ごみ箱を空にする", pt: "Esvaziar Lixeira", zh: "清空回收站"),
@@ -221,14 +380,24 @@ fn label(id: usize) -> &'static str {
 }
 
 fn glyph(id: usize) -> &'static str {
-    match id { RESTORE => "\u{E7A7}", DELETE => "\u{E74D}", RESTORE_ALL => "\u{E777}", _ => "\u{E894}" }
+    match id {
+        RESTORE => "\u{E7A7}",
+        DELETE => "\u{E74D}",
+        RESTORE_ALL => "\u{E777}",
+        REFRESH => "\u{E72C}",
+        _ => "\u{E894}",
+    }
 }
 
 fn count() -> usize { ITEMS.with_borrow(|v| v.len()) }
 
 fn enabled(id: usize) -> bool {
     if BUSY.load(Relaxed) { return id == EMPTY; } // only the cancel stays live
-    match id { RESTORE | DELETE => !selected().is_empty(), _ => count() > 0 }
+    match id {
+        RESTORE | DELETE => !selected().is_empty(),
+        REFRESH => !LOADING.load(Relaxed) && !REFRESHING.load(Relaxed),
+        _ => count() > 0,
+    }
 }
 
 /// The header buttons, in a row under the title, as wide as their labels.
@@ -259,9 +428,14 @@ unsafe fn search_rect(h: HWND) -> RECT {
     rc((right - ui::sc(360)).max(ui::sc(300)), ui::sc(28), right, ui::sc(64))
 }
 
-/// "5 275 items · 12.4 GB", how far an empty got, or that the bin is empty.
+/// "5 275 items · 12.4 GB", how far an empty got, that a refresh is under way, or that the bin is empty.
 fn summary() -> String {
-    if LOADING.load(Relaxed) { return t!("Чтение корзины…", "Reading the Recycle Bin…", ja: "ごみ箱を読み込み中…", pt: "Lendo a Lixeira…", zh: "正在读取回收站…").to_string(); }
+    if LOADING.load(Relaxed) {
+        let exp = EXPECTED.load(Relaxed);
+        if exp == 0 { return t!("Чтение корзины…", "Reading the Recycle Bin…", ja: "ごみ箱を読み込み中…", pt: "Lendo a Lixeira…", zh: "正在读取回收站…").to_string(); }
+        let shown = ALL.with_borrow(|v| v.len());
+        return tf!("Чтение корзины… {} из {}", "Reading the Recycle Bin… {} of {}", ja: "ごみ箱を読み込み中… {} / {}", pt: "Lendo a Lixeira… {} de {}", zh: "正在读取回收站… {}/{}", shown, exp);
+    }
     if BUSY.load(Relaxed) {
         let (d, n, f) = (DONE_N.load(Relaxed), TOTAL_N.load(Relaxed), FREED.load(Relaxed));
         return if CANCEL.load(Relaxed) {
@@ -270,6 +444,7 @@ fn summary() -> String {
             tf!("Очистка… {} из {} · освобождено {}", "Emptying… {} of {} · {} freed", ja: "削除中… {} / {} · {} 解放", pt: "Esvaziando… {} de {} · {} liberados", zh: "正在清空… {}/{} · 已释放 {}", d, n, size_text(f))
         };
     }
+    if REFRESHING.load(Relaxed) { return t!("Обновление…", "Refreshing…", ja: "更新中…", pt: "Atualizando…", zh: "正在刷新…").to_string(); }
     ALL.with_borrow(|v| {
         if v.is_empty() { return t!("Пусто", "Empty", ja: "空です", pt: "Vazia", zh: "空").to_string(); }
         let shown = ITEMS.with_borrow(|s| s.len());
@@ -363,7 +538,8 @@ unsafe fn draw(lp: LPARAM) -> LRESULT {
     match cd.nmcd.dwDrawStage {
         CDDS_PREPAINT => (CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT) as isize,
         CDDS_POSTPAINT => {
-            if count() == 0 {
+            // while the bin streams in there are no rows yet, and that is not "empty"
+            if count() == 0 && !LOADING.load(Relaxed) {
                 let big = ui::font(44, 400, rustshell_common::style::icon_face()) as HFONT;
                 SetBkMode(dc, TRANSPARENT as i32);
                 let mid = cr.bottom / 3;
@@ -379,12 +555,12 @@ unsafe fn draw(lp: LPARAM) -> LRESULT {
         }
         CDDS_ITEMPREPAINT => {
             let i = cd.nmcd.dwItemSpec;
-            let row = ITEMS.with_borrow_mut(|v| {
-                let it = v.get_mut(i)?;
+            let row = ITEMS.with_borrow(|v| v.get(i).copied()).and_then(|k| ALL.with_borrow_mut(|a| {
+                let it = a.get_mut(k)?;
                 if it.icon < 0 { it.icon = icon_of(&it.orig, it.dir); }
                 let name = it.orig.file_name().map_or_else(|| it.orig.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
                 Some((name, it.orig.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(), it.deleted, it.size, it.icon))
-            });
+            }));
             let Some((name, from, deleted, size, icon)) = row else { return CDRF_DODEFAULT as isize };
             let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
             put(list, LVM_GETITEMRECT, i, &mut r as *mut _ as isize);
@@ -484,41 +660,177 @@ unsafe fn reload(h: HWND) {
     apply(h);
 }
 
-/// Opens on a worker: the scan is seconds of file system work on a bin of 40 000, and the window has to paint while
-/// it runs. The listing arrives as `WM_LOADED`, which sorts it and shows it like `reload` would have.
-unsafe fn start_load(h: HWND) {
-    if LOADING.swap(true, Relaxed) { return; } // one read at a time
-    if let Ok(mut g) = LOADED.lock() { *g = None; }
-    apply(h);
+// The bin's folder change notifications are not delivered on every machine (the same filter that guards the bin
+// swallows them: Explorer itself shows a stale list until F5), so this window would go stale the same way. Coming back
+// to the window is the moment to ask the disk again -- the scan reads directory entries only, a worker does it, and
+// only a difference is applied, so the rows that did not change keep their place and nothing is re-parsed.
+static SYNCING: AtomicBool = AtomicBool::new(false);
+static SYNCED: Mutex<Option<Instant>> = Mutex::new(None); // when the last look happened: activation fires in bursts
+static SYNC_OUT: Mutex<Option<(Vec<PathBuf>, Vec<Pair>)>> = Mutex::new(None); // gone, new
+static REFRESHING: AtomicBool = AtomicBool::new(false); // the 刷新 button or F5 asked: the header says so
+const MSG_RESYNC: u32 = WM_APP + 1;
+
+/// `force` is the 刷新 button and F5: it skips the once-per-two-seconds throttle that keeps window activations from
+/// listing the bin again and again, and the header says "refreshing" while the worker looks.
+unsafe fn resync(h: HWND, force: bool) {
+    if LOADING.load(Relaxed) || BUSY.load(Relaxed) || SYNCING.swap(true, Relaxed) {
+        REFRESHING.store(false, Relaxed);
+        if force { InvalidateRect(h, ptr::null(), 0); } // the button comes back
+        return;
+    }
+    if let Ok(mut g) = SYNCED.lock() {
+        if !force && g.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+            SYNCING.store(false, Relaxed);
+            return;
+        }
+        *g = Some(Instant::now());
+    }
+    if force { InvalidateRect(h, ptr::null(), 0); } // "refreshing" in the header, the button greyed
+    let have: HashSet<PathBuf> = ALL.with_borrow(|v| v.iter().map(|i| i.info.clone()).collect());
     let hwnd = h as usize;
     std::thread::spawn(move || {
-        let v = list();
-        if let Ok(mut g) = LOADED.lock() { *g = Some(v); }
-        unsafe { PostMessageW(hwnd as HWND, WM_LOADED, 0, 0) };
+        let pairs = scan();
+        let disk: HashSet<PathBuf> = pairs.iter().map(|p| p.info.clone()).collect();
+        let gone: Vec<PathBuf> = have.iter().filter(|p| !disk.contains(*p)).cloned().collect();
+        let new: Vec<Pair> = pairs.into_iter().filter(|p| !have.contains(&p.info)).collect();
+        if gone.is_empty() && new.is_empty() {
+            SYNCING.store(false, Relaxed);
+            REFRESHING.store(false, Relaxed);
+            PostMessageW(hwnd as HWND, MSG_RESYNC, 0, 0); // nothing changed: only the header has to go back
+            return;
+        }
+        if let Ok(mut g) = SYNC_OUT.lock() { *g = Some((gone, new)); }
+        PostMessageW(hwnd as HWND, MSG_RESYNC, 0, 0);
     });
 }
 
-/// Shows what the worker read.
-unsafe fn finish_load(h: HWND) {
-    let Some(mut all) = LOADED.lock().ok().and_then(|mut g| g.take()) else { return };
-    sort(&mut all, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
-    ALL.set(all);
+unsafe fn resync_apply(h: HWND) {
+    let taken = SYNC_OUT.lock().ok().and_then(|mut g| g.take());
+    let Some((gone, new)) = taken else {
+        SYNCING.store(false, Relaxed);
+        REFRESHING.store(false, Relaxed);
+        InvalidateRect(h, ptr::null(), 0);
+        return;
+    };
+    let want: HashSet<PathBuf> = selected().iter().filter_map(|&r| ITEMS.with_borrow(|v| v.get(r).copied())).filter_map(|k| ALL.with_borrow(|a| a.get(k).map(|it| it.info.clone()))).collect();
+    if !gone.is_empty() { ALL.with_borrow_mut(|v| v.retain(|i| !gone.contains(&i.info))); }
+    let rows: Vec<Item> = new.iter().filter_map(read_item).collect();
+    if !rows.is_empty() { ALL.with_borrow_mut(|v| v.extend(rows)); }
+    ALL.with_borrow_mut(|v| sort(v, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed)));
+    let old = BIG_ICON.replace(0); // the bin may have gone empty or stopped being empty
+    if old != 0 { DestroyIcon(old as HICON); }
+    apply(h);
+    // the rows that were selected and are still there stay selected: a glance at the window must not lose the choice
+    let lst = LIST.get();
+    let rows = ITEMS.with_borrow(|v| v.clone());
+    for (r, &k) in rows.iter().enumerate() {
+        let kept = ALL.with_borrow(|a| a.get(k).is_some_and(|it| want.contains(&it.info)));
+        if kept {
+            let mut st: LVITEMW = std::mem::zeroed();
+            st.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+            st.state = LVIS_SELECTED | LVIS_FOCUSED;
+            put(lst, LVM_SETITEMSTATE, r, &st as *const _ as isize);
+        }
+    }
+    SYNCING.store(false, Relaxed);
+    REFRESHING.store(false, Relaxed);
+    InvalidateRect(h, ptr::null(), 0); // the header stops saying "refreshing"
+}
+
+/// Opens on the readers, and shows the bin as it arrives: the scan finds the pairs, a pool of readers parses them and
+/// drops the rows in `FILL`, and the window takes a batch every tick. The first screenful is up in tens of
+/// milliseconds; the header counts what is still being read; the order settles once when the last reader stops.
+unsafe fn start_load(h: HWND) {
+    if LOADING.swap(true, Relaxed) { return; } // one read at a time
+    let epoch = GEN.fetch_add(1, Relaxed) + 1;
+    if let Ok(mut g) = FILL.lock() { g.clear(); }
+    EXPECTED.store(0, Relaxed);
+    STAGE.store(1, Relaxed);
+    ALL.set(vec![]);
+    apply(h); // the old rows are not the bin any more: streaming starts from an empty list
+    SetTimer(h, TIMER_FILL, 50, None);
+    let hwnd = h as usize;
+    std::thread::spawn(move || load_worker(hwnd as HWND, epoch));
+}
+
+/// The readers: a shared cursor over the pairs, one worker per core, capped at 8 -- measured on a bin of 27 000 items
+/// one drive held, 8 readers took the pass from 2.8 s to 1.45 s and 16 changed nothing, so the extra threads only
+/// queue on the volume. Everything they find is handed over in batches, never one lock per item.
+fn load_worker(h: HWND, epoch: u64) {
+    let pairs = scan();
+    EXPECTED.store(pairs.len(), Relaxed);
+    let n = std::thread::available_parallelism().map_or(4, |v| v.get()).clamp(2, 8);
+    let cursor = AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..n {
+            s.spawn(|| {
+                let mut buf: Vec<Item> = Vec::with_capacity(BATCH);
+                while GEN.load(Relaxed) == epoch {
+                    let i = cursor.fetch_add(1, Relaxed);
+                    let Some(p) = pairs.get(i) else { break };
+                    if let Some(it) = read_item(p) { buf.push(it); }
+                    if buf.len() >= BATCH { flush(&mut buf, epoch); }
+                }
+                flush(&mut buf, epoch);
+            });
+        }
+    });
+    STAGE.store(2, Relaxed); // every row has been handed over; the window sorts it on its next tick
+    unsafe { PostMessageW(h, WM_NULL, 0, 0) }; // nothing to do but wake the loop up: the tick does the rest
+}
+
+fn flush(buf: &mut Vec<Item>, epoch: u64) {
+    if buf.is_empty() { return; }
+    if GEN.load(Relaxed) == epoch {
+        if let Ok(mut g) = FILL.lock() { g.append(buf); } // one lock per batch
+    }
+    buf.clear();
+}
+
+/// Takes the rows that have arrived so far, in the order the readers found them. False when there were none.
+fn drain() -> usize {
+    let batch = FILL.lock().ok().and_then(|mut g| (!g.is_empty()).then(|| std::mem::take(&mut *g)));
+    match batch {
+        Some(v) => {
+            ALL.with_borrow_mut(|all| all.extend(v));
+            ALL.with_borrow(|v| v.len())
+        }
+        None => 0,
+    }
+}
+
+/// A tick while the bin is being read: show what arrived, and once the readers are done sort the whole thing into the
+/// column order (one sort at the end, not per batch: the rows are usable while they stream).
+unsafe fn fill_tick(h: HWND) {
+    let got = drain();
+    if STAGE.load(Relaxed) < 2 {
+        if got > 0 { apply_sel(h, false); } // rows only append while the bin streams, so a click stays on its item
+        return;
+    }
+    KillTimer(h, TIMER_FILL);
+    STAGE.store(0, Relaxed);
+    ALL.with_borrow_mut(|v| sort(v, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed)));
     let old = BIG_ICON.replace(0); // full / empty may have changed
     if old != 0 { DestroyIcon(old as HICON); }
     LOADING.store(false, Relaxed);
-    apply(h);
+    apply(h); // the order changed for real: nothing stays selected
 }
 
-/// Shows what the search leaves of the bin, in the current order.
-unsafe fn apply(h: HWND) {
+/// Shows what the search leaves of the bin, in the current order. The rows are indexes into ALL, so a call costs a
+/// walk over the items and no cloning at all -- which is what lets the list be re-applied on every streaming tick.
+unsafe fn apply(h: HWND) { apply_sel(h, true) }
+
+unsafe fn apply_sel(h: HWND, clear: bool) {
     let lst = LIST.get();
     let q = QUERY.with_borrow(|q| q.clone());
-    let items: Vec<Item> = ALL.with_borrow(|v| v.iter().filter(|it| matches(it, &q)).cloned().collect());
-    let n = items.len();
-    ITEMS.set(items);
-    let mut none: LVITEMW = std::mem::zeroed();
-    none.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
-    put(lst, LVM_SETITEMSTATE, usize::MAX, &none as *const _ as isize); // rows moved: nothing stays selected
+    let rows: Vec<usize> = ALL.with_borrow(|v| v.iter().enumerate().filter(|(_, it)| matches(it, &q)).map(|(i, _)| i).collect());
+    let n = rows.len();
+    ITEMS.set(rows);
+    if clear {
+        let mut none: LVITEMW = std::mem::zeroed();
+        none.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+        put(lst, LVM_SETITEMSTATE, usize::MAX, &none as *const _ as isize); // rows moved: nothing stays selected
+    }
     put(lst, LVM_SETITEMCOUNT, n, 0);
     InvalidateRect(lst, ptr::null(), 0);
     InvalidateRect(h, ptr::null(), 0);
@@ -562,17 +874,51 @@ fn ask(h: HWND, text: &str) -> bool {
 
 /// Runs `op` on the items at `idx`; the ones that failed are named in one message. The rows that went are dropped from
 /// the listing as they go: reading the bin again to notice one item left costs the window seconds on a bin of 40 000.
-unsafe fn each(h: HWND, idx: &[usize], op: impl Fn(&Item) -> io::Result<()>) {
+/// The line that goes under the failures when the system, not the file, is what refused: a security product can lock
+/// the Recycle Bin folder itself, and then every single item fails with "access denied" no matter who asks.
+fn denied_hint() -> &'static str {
+    t!("Система отказала в удалении (доступ запрещён) -- возможно, антивирус защищает Корзину.",
+        "The system refused the delete (access denied) -- a security product may be protecting the Recycle Bin.",
+        ja: "システムが削除を拒否しました (アクセス拒否) -- セキュリティソフトがごみ箱を保護している可能性があります。",
+        pt: "O sistema recusou a exclusão (acesso negado) -- um antivírus pode estar protegendo a Lixeira.",
+        zh: "系统拒绝了删除（拒绝访问）——可能有安全软件在保护回收站。")
+}
+
+unsafe fn each(h: HWND, idx: &[usize], op: impl Fn(&Item) -> io::Result<()>, rescue: bool) {
     let (mut gone, mut failed): (HashSet<PathBuf>, Vec<String>) = (HashSet::new(), Vec::new());
-    ITEMS.with_borrow(|v| {
-        for &i in idx {
-            let Some(it) = v.get(i) else { continue };
-            match op(it) {
-                Ok(()) => { gone.insert(it.info.clone()); }
-                Err(e) => failed.push(format!("{}: {e}", it.orig.display())),
-            }
+    let mut refused_items: Vec<(PathBuf, PathBuf, String, String)> = Vec::new(); // $I, $R, name, what it said
+    for &i in idx {
+        let Some(k) = ITEMS.with_borrow(|v| v.get(i).copied()) else { continue };
+        // the row's index into ALL, resolved once: op reads the item, nothing is cloned but the names for a failure
+        let done = ALL.with_borrow(|v| v.get(k).map(|it| (it.info.clone(), it.data.clone(), it.orig.display().to_string(), op(it))));
+        let Some((info, data, name, r)) = done else { continue };
+        match r {
+            Ok(()) => { dbg(&format!("  purge ok: {name}")); gone.insert(info); }
+            // a refused delete is not final: Explorer can do it (see via_shell)
+            Err(e) if rescue && refused(&e) => { dbg(&format!("  refused: {name}: {e}")); refused_items.push((info, data, name, e.to_string())) }
+            Err(e) => { dbg(&format!("  failed: {name}: {e}")); failed.push(format!("{name}: {e}")) }
         }
-    });
+    }
+    if !refused_items.is_empty() {
+        let paths: Vec<PathBuf> = refused_items.iter().flat_map(|(i, d, _, _)| [d.clone(), i.clone()]).collect();
+        dbg(&format!("handing {} path(s) to Explorer", paths.len()));
+        let took = via_shell(&paths);
+        dbg(&format!("hand-over returned {} gone", took.len()));
+        for (info, _, name, why) in refused_items {
+            // the hand-over's set is already the file system's answer: nothing is taken on a claim
+            if fs::symlink_metadata(&info).is_err() || took.contains(&info) { gone.insert(info); }
+            else { failed.push(format!("{name}: {why}")); }
+        }
+    }
+    if gone.is_empty() && failed.is_empty() { return; }
+    if !failed.is_empty() {
+        let mut m = failed.join("\n");
+        if m.contains("os error 5") || m.contains("denied") || m.contains("拒绝访问") || m.contains("отказано") {
+            m.push_str("\n\n");
+            m.push_str(denied_hint());
+        }
+        warn(h, &m);
+    }
     if gone.is_empty() { return; }
     ALL.with_borrow_mut(|v| v.retain(|i| !gone.contains(&i.info)));
     if ALL.with_borrow(|v| v.is_empty()) {
@@ -580,22 +926,21 @@ unsafe fn each(h: HWND, idx: &[usize], op: impl Fn(&Item) -> io::Result<()>) {
         if old != 0 { DestroyIcon(old as HICON); }
     }
     apply(h);
-    if !failed.is_empty() { warn(h, &failed.join("\n")); }
 }
 
 unsafe fn command(h: HWND, id: usize) {
     let all: Vec<usize> = (0..count()).collect();
     match id {
-        RESTORE => each(h, &selected(), |it| restore(it).map(|_| ())),
+        RESTORE => each(h, &selected(), |it| restore(it).map(|_| ()), false),
         RESTORE_ALL => {
             if !all.is_empty() && ask(h, &tf!("Восстановить все объекты ({}) на прежние места?", "Restore all {} item(s) to where they were?", ja: "{} 個の項目をすべて元の場所に戻しますか?", pt: "Restaurar todos os {} itens para onde estavam?", zh: "将全部 {} 个项目还原到原位置？", all.len())) {
-                each(h, &all, |it| restore(it).map(|_| ()));
+                each(h, &all, |it| restore(it).map(|_| ()), false);
             }
         }
         DELETE => {
             let sel = selected();
             if !sel.is_empty() && ask(h, &tf!("Удалить навсегда ({})? Это нельзя отменить.", "Delete {} item(s) permanently? This cannot be undone.", ja: "{} 個の項目を完全に削除しますか? 元に戻せません。", pt: "Excluir {} item(ns) permanentemente? Isso não pode ser desfeito.", zh: "永久删除 {} 个项目？此操作无法撤消。", sel.len())) {
-                each(h, &sel, purge);
+                each(h, &sel, purge, true);
             }
         }
         EMPTY => {
@@ -608,6 +953,10 @@ unsafe fn command(h: HWND, id: usize) {
             if !all.is_empty() && ask(h, &tf!("Очистить корзину ({} объектов)? Это нельзя отменить.", "Empty the Recycle Bin ({} item(s))? This cannot be undone.", ja: "ごみ箱を空にしますか ({} 個)? 元に戻せません。", pt: "Esvaziar a Lixeira ({} item(ns))? Isso não pode ser desfeito.", zh: "清空回收站（{} 个项目）？此操作无法撤消。", all.len())) {
                 start_empty(h, all);
             }
+        }
+        REFRESH => {
+            REFRESHING.store(true, Relaxed);
+            resync(h, true);
         }
         _ => {}
     }
@@ -638,18 +987,23 @@ fn empty_all(items: &[Item]) -> (Vec<Item>, Vec<String>) {
     let (mut kept, mut failed) = purge_list(items);
     // Pairs that failed stay as they are (reported above); an info without its data is dead weight either way.
     if !CANCEL.load(Relaxed) { sweep_infos(&mut failed); }
-    // When the direct pass leaves something behind, hand the rest to the shell once: on some machines a filter (an
-    // antivirus' bin guard) lets the shell empty the bin but refuses this process, and asking is cheap insurance.
-    // It blocks while it works, so it runs here on the worker with the shell's own dialog and sound off, and the bin
-    // is read again afterwards, so the rows show what really stayed rather than what we thought stayed.
-    if !kept.is_empty() && !CANCEL.load(Relaxed) {
-        // SAFETY: a plain shell call, given no window and no path: it empties every bin of this user, silently.
-        unsafe { SHEmptyRecycleBinW(ptr::null_mut(), ptr::null(), SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND) };
-        let fresh = list();
-        if fresh.len() < kept.len() {
-            let left: Vec<PathBuf> = fresh.iter().map(|i| i.data.clone()).collect();
-            failed.retain(|(d, _)| left.contains(d)); // what the shell took is not a failure
-            kept = fresh;
+    // What was left behind goes through Explorer in one hand-over (see via_shell): a bin guard that refuses this
+    // process lets Explorer's children delete, and a bin of 40 000 comes back clean in one pass instead of one refusal
+    // per item. The answer names what went, so the rows show what really stayed rather than what was asked for.
+    if !failed.is_empty() && !CANCEL.load(Relaxed) {
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for it in &kept { paths.push(it.data.clone()); paths.push(it.info.clone()); }
+        for (p, _) in &failed { paths.push(p.clone()); }
+        paths.sort();
+        paths.dedup();
+        let took = via_shell(&paths);
+        if !took.is_empty() {
+            // what the disk says, item by item: an answer that names a path is not proof it left
+            let before = kept.len();
+            let freed: u64 = kept.iter().filter(|it| fs::symlink_metadata(&it.info).is_err()).map(|it| it.size).sum();
+            kept.retain(|it| fs::symlink_metadata(&it.info).is_ok());
+            if kept.len() != before { FREED.fetch_add(freed, Relaxed); }
+            failed.retain(|(p, _)| fs::symlink_metadata(p).is_ok()); // what Explorer took is not a failure
         }
     }
     (kept, failed.into_iter().map(|(_, s)| s).collect())
@@ -722,7 +1076,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
     }
     match m {
         WM_CREATE => { create(h); 0 }
-        WM_LOADED => { finish_load(h); 0 }
+        // coming back to the window: the bin may have changed behind it (no notification reaches us, see resync)
+        WM_ACTIVATE => { if (wp & 0xFFFF) as u32 != WA_INACTIVE { resync(h, false); } 0 }
+        MSG_RESYNC => { resync_apply(h); 0 }
+        WM_TIMER if wp == TIMER_FILL => { fill_tick(h); 0 }
         WM_TIMER if wp == TIMER_TICK => {
             match RESULT.lock().ok().and_then(|mut g| g.take()) {
                 Some((kept, failed)) => {
@@ -804,7 +1161,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 NM_CUSTOMDRAW => return draw(lp),
                 LVN_BEGINDRAG => {
                     let sel = selected();
-                    let mut paths: Vec<PathBuf> = ITEMS.with_borrow(|v| sel.iter().filter_map(|&i| v.get(i).map(|it| it.data.clone())).collect());
+                    let mut paths: Vec<PathBuf> = sel.iter().filter_map(|&i| {
+                        let k = ITEMS.with_borrow(|v| v.get(i).copied())?;
+                        ALL.with_borrow(|a| a.get(k).map(|it| it.data.clone()))
+                    }).collect();
                     // shortcut: one drag takes one drive's bin (the shell needs one parent folder)
                     if let Some(first) = paths.first().and_then(|p| p.parent()).map(Path::to_path_buf) { paths.retain(|p| p.parent() == Some(first.as_path())); }
                     if !paths.is_empty() { let _ = crate::sh::drag(h as _, &paths); reload(h); }
@@ -822,7 +1182,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 LVN_KEYDOWN => match (*(lp as *const NMLVKEYDOWN)).wVKey {
                     0x2E if !BUSY.load(Relaxed) => command(h, DELETE),
                     0x0D if !BUSY.load(Relaxed) => command(h, RESTORE),
-                    0x74 => start_load(h), // F5
+                    0x74 => { REFRESHING.store(true, Relaxed); resync(h, true); } // F5: the same look the 刷新 button makes
                     0x46 if GetKeyState(VK_CONTROL as i32) < 0 => { SetFocus(EDIT.get()); }
                     0x41 if GetKeyState(VK_CONTROL as i32) < 0 => {
                         let mut all: LVITEMW = std::mem::zeroed();

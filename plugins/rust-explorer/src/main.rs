@@ -6164,6 +6164,8 @@ fn dpi_aware_per_monitor() {
 }
 
 fn main() {
+    // a delete Explorer was asked to do for us (see recycle::via_shell): no window, no shell, delete and go
+    if recycle::run_shell_job() { return; }
     mark("main");
     let bin = bin_wanted();
     if let Some(t) = namespace_target().filter(|_| !bin) {

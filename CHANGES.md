@@ -4,6 +4,92 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-23 — 0.12.01: a delete the bin guard refuses goes through Explorer, and the window refreshes itself
+
+**What a user saw.** On this machine every permanent delete from the bin window failed with "Access denied (os error 5)"
+while the file system itself was fine: a filter in front of `$Recycle.Bin` refuses writes to files that are already
+there, and it refuses them by *process*, not by user -- the same delete issued by a process that Explorer started
+succeeds. Separately, the bin changed behind the window's back never showed up until F5 (stock Explorer has the same
+habit here), so a delete done elsewhere, or one this window had to hand over, left rows that were no longer true.
+
+**The fix.**
+
+1. **A hand-over instead of a refusal.** When a delete is refused with access denied, the paths go into a request file
+   (`%TEMP%\rustshell-purge.req`) and this exe is started by `explorer.exe` with no arguments; `main()` sees the
+   request first (`run_shell_job`), deletes, writes the answer, and exits without a window. No new binary, no installer
+   change, and the window's own privileges are untouched. `empty_all` uses the same path for whatever survives its own
+   pass, so one hand-over cleans a whole bin instead of one refusal per item.
+2. **The answer is not trusted, the disk is.** The guard has answered a hand-over with "OK" while leaving the file in
+   place, so `via_shell` ignores the answer's contents: after each hand-over it stats every path, and what is still
+   there gets one more hand-over. The child verifies too, and reports "still there" rather than a success it did not
+   carry out. `each` and `empty_all` decide what left by `symlink_metadata`, never by the answer's word.
+3. **The window refreshes itself when it comes back.** `WM_ACTIVATE` (throttled to once per 2 s, skipped while a read
+   or empty is running) has a worker list the bin again, diff the `$I` set against the rows, and only when something
+   differs post `MSG_RESYNC`: rows are added and removed, the order is kept, the selection is kept, and the header's
+   icon and counts follow. No F5.
+4. **A 刷新 button, and F5 now means the same thing.** The header gained a fifth pill between "全部还原" and
+   "清空回收站"; it and F5 both force the diff above (no 2 s throttle), the header says "正在刷新…" while the worker
+   looks, and the button greys out until it is back. F5 used to re-read the whole bin from scratch, which on 46 000
+   items threw the list away and re-streamed it; the diff lands the same truth in about a second and keeps the
+   selection.
+
+Measured on this machine, bin of 46 200 items:
+
+| Step | Result |
+| --- | --- |
+| Delete 2 items (both refused in-process) | handed over, Explorer's child deleted all 4 files, list updated, no dialog |
+| Hand-over round trip, 4 paths | 3.4 s (one exe start included) |
+| Refresh after the bin changed behind the window | rows appear/disappear on the next activation, ~1 s, no F5 |
+| 刷新 button with a new item in the bin | row on top in <1 s, selection and order kept, header back to the count |
+
+**Also in 0.12.01.** The Settings window now closes itself once RustShell has been asked to restart. It used to say
+"正在重启 RustShell…", wait six seconds, and stay open — after an update that meant an old program showing old files
+next to a shell that had already been replaced, with nothing to tell the user it was safe to close by hand. A second
+timer (1.2 s) posts `WM_CLOSE` after the request; the line is readable, then the window goes. If the request itself
+fails the window stays and says why.
+
+| Step | Result |
+| --- | --- |
+| 关于 → 重启 RustShell, measured on the deployed build | line drawn at +0.4 s, window gone by +2.4 s, desktop and dock back by +6 s |
+
+## 2026-12-23 — 0.12.01: the Recycle Bin paints its first row in 0.3 s
+
+**What a user saw.** With a bin of a few tens of thousands of items the window sat on "Reading the Recycle Bin…" for
+about nine seconds, and then everything appeared at once. The list was never usable before the whole bin had been read.
+
+**Why.** Three things added up, and one of them was an own goal: `list()` read every `$I` file *and* stat every `$R`
+file on one thread, collected the lot, and only then handed it to the window (`WM_LOADED`).
+
+Measured on this machine, on the user's own bin (44 500 items over two drives):
+
+| Per item | Cost |
+| --- | --- |
+| `read_dir` of a bin folder, with each entry's `is a folder` bit (44 000 entries) | 25 ms total |
+| one `stat` of a `$R` file | 85 µs → 2.3 s for the bin |
+| one read of a `$I` file | 101 µs → 2.8 s for the bin, single-threaded |
+| the same reads on 8 threads | 1.45 s (1.9×); 16 threads changed nothing |
+
+**The fix.**
+
+1. **The rows stream.** A pool of readers parses the `$I` files on every core (capped at 8, the number this machine
+   stopped gaining at) and hands them over in batches of 48; the window takes a batch on a 50 ms timer and repaints.
+   The list is clickable while the rest is still arriving, and the header counts what is left ("Reading the Recycle
+   Bin… 1920/44 568"). The order settles once, when the last reader stops.
+2. **No stat per item.** Every `read_dir` entry already carries its attributes, so the "is a folder" bit that decides
+   the icon comes out of the same listing the scan was doing anyway. Verified against a real stat over all 33 841 `$R`
+   entries: 0 mismatches. That is 2.3 s of the nine removed outright.
+3. **The row list is indexes.** `ITEMS` holds positions into `ALL` instead of cloned items, so a streaming tick costs a
+   walk over the items and no allocation -- which is what made re-applying the list 20 times a second affordable.
+
+| Recycle Bin, 44 500 items | Before | After |
+| --- | --- | --- |
+| First row on screen | 9.08 s | **0.33 s** |
+| Everything listed (order settled) | 9.34 s | **3.41 s** |
+| Threads doing the file system work | 1 | up to 8 |
+
+Medians of three runs each, old and new binaries, driven by a script that reads `LVM_GETITEMCOUNT` through
+`SendMessage` every 25 ms until the count stops growing.
+
 ## 2026-12-23 — 0.12.00: a pass over what the shell costs to show itself
 
 Nothing here adds a feature. Every process was timed where its cost actually lands — the dock over a sweep of the

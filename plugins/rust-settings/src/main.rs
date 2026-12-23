@@ -2356,11 +2356,14 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                         ping();
                     }
                     Cmd::RestartShell => {
-                        // rs-shell owns the bar and the desktop: it ends and starts them, this window stays as it is
+                        // rs-shell owns the bar and the desktop: it ends and starts them
                         let out = match rustshell_common::updatecheck::request_restart() {
                             Ok(()) => {
                                 // the bar and the desktop are back in a couple of seconds: the line goes with them, not stay forever
-                                unsafe { SetTimer(hwnd, 5, 6000, None) };
+                                SetTimer(hwnd, 5, 6000, None);
+                                // and this window goes too: after an update it is an old program showing old files, and the
+                                // user asked for a restart, not for a Settings window left behind by it
+                                SetTimer(hwnd, 6, 1200, None);
                                 t!("Перезапуск RustShell…", "Restarting RustShell…", ja: "RustShell を再起動しています…", pt: "Reiniciando o RustShell…", zh: "正在重启 RustShell…").to_string()
                             }
                             Err(e) => tf!("Не удалось перезапустить: {e}", "Could not restart: {e}", ja: "再起動できませんでした: {e}", pt: "Não foi possível reiniciar: {e}", zh: "无法重启：{e}"),
@@ -2770,6 +2773,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 let done = t!("Перезапуск RustShell…", "Restarting RustShell…", ja: "RustShell を再起動しています…", pt: "Reiniciando o RustShell…", zh: "正在重启 RustShell…").to_string();
                 APP.with_borrow_mut(|a| if a.msg.as_deref() == Some(done.as_str()) { a.msg = None });
                 InvalidateRect(hwnd, null(), 0);
+                0
+            }
+            WM_TIMER if wp == 6 => {
+                // RustShell was asked to restart: the line has been read, the window closes itself
+                KillTimer(hwnd, 6);
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
                 0
             }
             WM_TIMER => {
