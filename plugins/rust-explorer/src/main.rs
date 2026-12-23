@@ -473,7 +473,7 @@ fn follow_bin(list: HWND) {
     let i = ST.with_borrow_mut(|st| st.rows.iter_mut().position(|r| r.name == BIN).inspect(|&i| st.rows[i].icon = -1));
     if let Some(i) = i { put(list, LVM_REDRAWITEMS, i, i as isize); }
 }
-struct Row { name: String, dir: bool, size: u64, time: u64, icon: i32, thumb: i32, hdr: bool } // time: FILETIME ticks; thumb: -2 not asked, -1 asked, >=0 image-list index
+struct Row { name: String, dir: bool, size: u64, sized: bool, time: u64, icon: i32, thumb: i32, hdr: bool } // time: FILETIME ticks; sized: the size is known (folders: only once walked); thumb: -2 not asked, -1 asked, >=0 image-list index
 
 /// Back / forward trail of visited folders (one for the whole window, not per tab).
 #[derive(Default)]
@@ -520,7 +520,8 @@ const WM_JOB: u32 = WM_APP + 5; // jobs.rs worker finished: wp = Box<Option<Stri
 const WM_REPAINT: u32 = WM_APP + 10; // repaint the list once the work that asked for it is done (the rows' images are resolved lazily)
 
 fn row(name: String, m: Option<&fs::Metadata>) -> Row {
-    Row { name, dir: m.is_some_and(|m| m.is_dir()), size: m.map_or(0, |m| m.len()), time: m.map_or(0, |m| m.last_write_time()), icon: -1, thumb: -2, hdr: false }
+    // a folder's size is the bytes below it, which the listing does not say: that walk happens later, when it is shown
+    Row { name, dir: m.is_some_and(|m| m.is_dir()), size: m.map_or(0, |m| m.len()), sized: m.is_some_and(|m| !m.is_dir()), time: m.map_or(0, |m| m.last_write_time()), icon: -1, thumb: -2, hdr: false }
 }
 
 /// Folders first (unless "Folders first" is off in the folder's menu, #162); inside each group by the column (0 name, 1 modified, 2 type, 3 size), ties by name.
@@ -625,7 +626,7 @@ fn add_headers(rows: &mut Vec<Row>) {
         let b = bucket(r.time);
         if b != last {
             last = b;
-            out.push(Row { name: format!("?{}", bucket_name(b as usize)), dir: false, size: 0, time: 0, icon: -1, thumb: -1, hdr: true });
+            out.push(Row { name: format!("?{}", bucket_name(b as usize)), dir: false, size: 0, sized: false, time: 0, icon: -1, thumb: -1, hdr: true });
         }
         out.push(r);
     }
@@ -1784,29 +1785,29 @@ fn label(dir: &std::path::Path) -> String {
 /// None = `dir` itself is unreadable.
 fn rows_of(dir: &PathBuf) -> Option<Vec<Row>> {
     if sh::is_portable(dir) {
-        let mut rows: Vec<Row> = sh::portable_rows(dir)?.into_iter().map(|(name, folder)| Row { name, dir: folder, size: 0, time: 0, icon: -1, thumb: -2, hdr: false }).collect();
+        let mut rows: Vec<Row> = sh::portable_rows(dir)?.into_iter().map(|(name, folder)| Row { name, dir: folder, size: 0, sized: false, time: 0, icon: -1, thumb: -2, hdr: false }).collect();
         sort_rows(&mut rows, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
         return Some(rows);
     }
     if !desk() {
         if is_this_pc(dir) { // the shell namespace, shown the way Explorer's This PC does it: the drives as rows
-            let mut rows: Vec<Row> = drive_roots().into_iter().map(|root| Row { name: root, dir: true, size: 0, time: 0, icon: -1, thumb: -2, hdr: false }).collect();
+            let mut rows: Vec<Row> = drive_roots().into_iter().map(|root| Row { name: root, dir: true, size: 0, sized: false, time: 0, icon: -1, thumb: -2, hdr: false }).collect();
             sort_rows(&mut rows, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
             return Some(rows);
         }
         if is_net(dir) { // Network: the shell's own discovery, as its last answer left it (a worker keeps that fresh)
-            let mut rows: Vec<Row> = NET_ROWS.with_borrow(|m| m.iter().map(|(name, _, icon)| Row { name: name.clone(), dir: true, size: 0, time: 0, icon: *icon, thumb: -2, hdr: false }).collect());
+            let mut rows: Vec<Row> = NET_ROWS.with_borrow(|m| m.iter().map(|(name, _, icon)| Row { name: name.clone(), dir: true, size: 0, sized: false, time: 0, icon: *icon, thumb: -2, hdr: false }).collect());
             sort_rows(&mut rows, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
             return Some(rows);
         }
         if addr_view(dir) { // Control Panel, and every namespace inside it: the shell's items, as its last answer left them
             let a = dir.to_string_lossy().into_owned();
-            let mut rows: Vec<Row> = NS_ROWS.with_borrow(|(k, _, v)| if *k == a { v.iter().map(|(name, _, icon, folder, _)| Row { name: name.clone(), dir: *folder, size: 0, time: 0, icon: *icon, thumb: -2, hdr: false }).collect() } else { vec![] });
+            let mut rows: Vec<Row> = NS_ROWS.with_borrow(|(k, _, v)| if *k == a { v.iter().map(|(name, _, icon, folder, _)| Row { name: name.clone(), dir: *folder, size: 0, sized: false, time: 0, icon: *icon, thumb: -2, hdr: false }).collect() } else { vec![] });
             sort_rows(&mut rows, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
             return Some(rows);
         }
         if let Some((arc, inner)) = zipx::split_zip(dir) { // inside a .zip: its entries are the rows
-            let mut rows: Vec<Row> = zipx::list_dir(&arc, &inner).ok()?.into_iter().map(|i| Row { name: i.name, dir: i.dir, size: i.size, time: zipx::dos_to_filetime(i.time), icon: -1, thumb: -2, hdr: false }).collect();
+            let mut rows: Vec<Row> = zipx::list_dir(&arc, &inner).ok()?.into_iter().map(|i| Row { name: i.name, dir: i.dir, size: i.size, sized: !i.dir, time: zipx::dos_to_filetime(i.time), icon: -1, thumb: -2, hdr: false }).collect();
             sort_rows(&mut rows, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
             add_headers(&mut rows);
             return Some(rows);
@@ -1816,7 +1817,7 @@ fn rows_of(dir: &PathBuf) -> Option<Vec<Row>> {
     if desk() { dirs.extend(sh::desktop_dirs().into_iter().skip(1)); }
     // the desktop shows the Recycle Bin, This PC, Network and Control Panel like Explorer's (#219): rows named by their
     // shell addresses
-    let mut rows = if desk() { [BIN, THIS_PC, NET, CP].into_iter().map(|n| Row { name: n.into(), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: false }).collect() } else { vec![] };
+    let mut rows = if desk() { [BIN, THIS_PC, NET, CP].into_iter().map(|n| Row { name: n.into(), dir: false, size: 0, sized: false, time: 0, icon: -1, thumb: -2, hdr: false }).collect() } else { vec![] };
     for (n, d) in dirs.iter().enumerate() {
         let Ok(rd) = fs::read_dir(d) else { if n == 0 { return None } else { continue } };
         for e in rd.flatten() {
@@ -2015,6 +2016,7 @@ fn load(h: HWND, dir: PathBuf) {
     let (list, tab, edit, active, n) = ST.with_borrow_mut(|st| {
         if let Some(t) = st.tabs.get_mut(st.active) { *t = dir.clone(); }
         st.dir = dir.clone(); st.rows = rows;
+        size_prefill(&dir, &mut st.rows); // folders an earlier visit measured: no walk needed
         if !NAV.load(Relaxed) { st.hist.visit(dir.clone()); }
         (st.list, st.tab, st.edit, st.active, st.rows.len())
     });
@@ -2040,9 +2042,9 @@ fn load(h: HWND, dir: PathBuf) {
     if !desk() && view() != V_DETAILS { unsafe { InvalidateRect(list, ptr::null(), 1) }; }
     // small icons: the columns are as wide as the longest name of this folder, now that its rows are known
     if !desk() && view() == V_SMALL { unsafe { ui::small_spacing(list) }; }
-    // This PC: its rows are whole drives, asking the service for their size would walk a disk. Network's rows are no
-    // files at all.
-    if !is_this_pc(&dir) && !is_net(&dir) && !addr_view(&dir) { folder_sizes(h, dir, ST.with_borrow(|st| st.rows.iter().filter(|r| r.dir && !r.hdr).map(|r| r.name.clone()).collect())); }
+    // a folder inside a folder is not walked here any more: opening a folder costs its names, nothing else. The sizes
+    // come later, for the rows the details list shows and for the row that is picked (timer 13, size_pick).
+    if !is_this_pc(&dir) && !is_net(&dir) && !addr_view(&dir) { size_visible(h); }
     if !desk() { unsafe { ui::status_dirty(h) }; } // the strip counts this folder's rows, not a search's hits
     if !desk() { unsafe { thispc::sync() }; } // This PC: its own page instead of the list, in the tile views
 }
@@ -2161,19 +2163,97 @@ fn tree_size(p: &std::path::Path, stale: &dyn Fn() -> bool) -> u64 {
     n
 }
 
-/// Fills the Size column of the folders in `dir` in the background, one folder at a time; a new listing stops it.
-/// shortcut: walks with read_dir (no MFT, no cache); a drive root is skipped because that walk is the whole disk.
-fn folder_sizes(h: HWND, dir: PathBuf, names: Vec<String>) {
-    if desk() || dir.parent().is_none() || names.is_empty() { return; }
+/// Sizes already walked, kept across listings: full path -> (the folder's last write time, the bytes under it). The time
+/// is the key's freshness: a folder written to is walked again, one left alone is answered from here.
+static DIRSIZES: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, (u64, u64)>>> = std::sync::Mutex::new(None);
+/// Folders waiting for their walk: (era, window, dir, name, the folder's last write time). One thread works through it.
+static SIZE_QUEUE: std::sync::Mutex<Option<std::collections::VecDeque<(u32, usize, PathBuf, String, u64)>>> = std::sync::Mutex::new(None);
+static SIZING: AtomicBool = AtomicBool::new(false);
+
+fn size_cached(p: &std::path::Path, time: u64) -> Option<u64> {
+    let g = DIRSIZES.lock().unwrap_or_else(|e| e.into_inner());
+    g.as_ref()?.get(p).filter(|(t, _)| *t == time).map(|(_, n)| *n)
+}
+
+fn size_store(p: &std::path::Path, time: u64, n: u64) {
+    let mut g = DIRSIZES.lock().unwrap_or_else(|e| e.into_inner());
+    let m = g.get_or_insert_with(Default::default);
+    if m.len() > 4096 { m.clear(); } // a session's worth is plenty: keep it from growing without end
+    m.insert(p.to_path_buf(), (time, n));
+}
+
+/// Asks for the bytes under the folders of the listing (a folder's own listing never waits for this). The walk runs in
+/// the background, one folder at a time, and answers rows through WM_DIRSIZE.
+fn size_ask(h: HWND, dir: &PathBuf, names: Vec<String>, times: Vec<u64>) {
+    if desk() || dir.parent().is_none() || names.is_empty() { return; } // a drive root's walk is the whole disk
     let (era, hw) = (GEN.load(Relaxed), h as usize);
+    {
+        let mut q = SIZE_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        let q = q.get_or_insert_with(Default::default);
+        for (name, time) in names.into_iter().zip(times) {
+            if q.iter().any(|(_, _, d, n, _)| *n == name && *d == *dir) { continue; }
+            q.push_back((era, hw, dir.clone(), name, time));
+        }
+    }
+    if SIZING.swap(true, Relaxed) { return; } // a walker is already going through the queue
+    size_walk();
+}
+
+/// Works through SIZE_QUEUE until it is empty. Caller holds SIZING (or has just set it).
+fn size_walk() {
     std::thread::spawn(move || {
-        let stale = || GEN.load(Relaxed) != era;
-        for name in names {
-            let n = tree_size(&dir.join(&name), &stale);
-            if stale() { return; }
+        loop {
+            let job = SIZE_QUEUE.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|q| q.pop_front());
+            let Some((era, hw, dir, name, time)) = job else { break };
+            if GEN.load(Relaxed) != era { continue; } // that listing is gone: nothing needs the number
+            let p = dir.join(&name);
+            if size_cached(&p, time).is_some() { continue; }
+            let n = tree_size(&p, &|| GEN.load(Relaxed) != era);
+            if GEN.load(Relaxed) != era { continue; }
+            size_store(&p, time, n);
             unsafe { PostMessageW(hw as HWND, WM_DIRSIZE, Box::into_raw(Box::new((era, name, n))) as usize, 0) };
         }
+        SIZING.store(false, Relaxed);
+        // a row asked while the thread was finishing would otherwise wait for the next listing
+        let more = SIZE_QUEUE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|q| !q.is_empty());
+        if more && !SIZING.swap(true, Relaxed) { size_walk(); }
     });
+}
+
+/// Fills the folders a listing already measured: no walk, just what an earlier visit left.
+fn size_prefill(dir: &Path, rows: &mut [Row]) {
+    for r in rows.iter_mut() {
+        if !r.dir || r.hdr || r.sized { continue; }
+        if let Some(n) = size_cached(&dir.join(&r.name), r.time) { r.size = n; r.sized = true; }
+    }
+}
+
+/// Asks for the sizes of the folders the details list is showing, and only those: a folder scrolled into view gets its
+/// number then. The icon views show no folder size, so they cost nothing.
+fn size_visible(h: HWND) {
+    if desk() || !matches!(view(), V_DETAILS | V_TILES) { return; }
+    let (list, dir) = ST.with_borrow(|st| (st.list, st.dir.clone()));
+    if list.is_null() { return; }
+    let (top, per) = (put(list, LVM_GETTOPINDEX, 0, 0).max(0), put(list, LVM_GETCOUNTPERPAGE, 0, 0).max(0));
+    let mut names = vec![];
+    let mut times = vec![];
+    ST.with_borrow(|st| {
+        for i in top..top + per + 1 {
+            let Some(r) = st.rows.get(i as usize) else { break };
+            if r.dir && !r.hdr && !r.sized { names.push(r.name.clone()); times.push(r.time); }
+        }
+    });
+    if !names.is_empty() { size_ask(h, &dir, names, times); }
+}
+
+/// A row was just picked: if it is a folder whose size is not known yet, ask for it now (Explorer reads the size when
+/// the folder is selected). Sizes in the icon views come this way, since those views ask for nothing by themselves.
+fn size_pick(lp: LPARAM) {
+    let nm = unsafe { &*(lp as *const NMLISTVIEW) };
+    if nm.hdr.code != LVN_ITEMCHANGED || nm.uChanged & LVIF_STATE == 0 || nm.uNewState & LVIS_SELECTED == 0 { return; }
+    let h = unsafe { GetParent(nm.hdr.hwndFrom) };
+    let ask = ST.with_borrow(|st| st.rows.get(usize::try_from(nm.iItem).unwrap_or(usize::MAX)).filter(|r| r.dir && !r.hdr && !r.sized).map(|r| (st.dir.clone(), r.name.clone(), r.time)));
+    if let Some((dir, name, time)) = ask { size_ask(h, &dir, vec![name], vec![time]); }
 }
 
 fn reload(h: HWND) { load(h, cur_dir()); }
@@ -5646,7 +5726,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 match nm.code {
                     NM_CUSTOMDRAW if nm.hwndFrom == list && desk() => return desk_draw(lp), // the desktop's items are painted by hand
                     NM_CUSTOMDRAW if nm.hwndFrom == list && !desk() && matches!(view(), V_DETAILS | V_MEDIUM | V_SMALL) => return ui::list_draw(lp), // the rows are painted by hand
-                    LVN_ITEMCHANGED | LVN_ODSTATECHANGED => { ui::status_dirty(h); if is_net(&cur_dir()) { ui::ribbon_dirty(); } } // selection count in the status line
+                    LVN_ITEMCHANGED | LVN_ODSTATECHANGED => { ui::status_dirty(h); if is_net(&cur_dir()) { ui::ribbon_dirty(); } size_pick(lp); } // selection count in the status line; a picked folder asks for its size
                     // typing a letter jumps to the next row that starts with it (#81): a virtual list asks us to search
                     LVN_ODFINDITEMW if nm.hwndFrom == list => {
                         let f = &*(lp as *const NMLVFINDITEMW);
@@ -5675,7 +5755,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                             if it.mask & LVIF_TEXT != 0 && it.cchTextMax > 0 {
                                 let tiles = view() == V_TILES; // tiles show the type and the size, like Explorer
                                 let device = if cp { t!("Элемент панели управления", "Control Panel item", ja: "コントロール パネル項目", pt: "Item do Painel de Controle", zh: "控制面板项").to_string() } else if addr { t!("Элемент", "Item", ja: "項目", pt: "Item", zh: "项目").to_string() } else { t!("Сетевое устройство", "Network device", ja: "ネットワーク デバイス", pt: "Dispositivo de rede", zh: "网络设备").to_string() };
-                                let s = if r.hdr { if it.iSubItem == 0 { r.name[1..].to_string() } else { String::new() } } else if ns && !tiles { match it.iSubItem { 0 => r.name.clone(), 2 => device, _ => String::new() } } else if ns { match it.iSubItem { 0 => r.name.clone(), 1 => device, _ => String::new() } } else if tiles { match it.iSubItem { 0 => shown_name(&r.name, desk()), 1 => type_text(&r.name, r.dir), 2 if !r.dir => size_text(r.size), _ => String::new() } } else { match it.iSubItem { 0 => shown_name(&r.name, desk()), 1 => date_text(r.time), 2 => type_text(&r.name, r.dir), _ if r.dir && r.size == 0 => String::new(), _ => size_text(r.size) } };
+                                let s = if r.hdr { if it.iSubItem == 0 { r.name[1..].to_string() } else { String::new() } } else if ns && !tiles { match it.iSubItem { 0 => r.name.clone(), 2 => device, _ => String::new() } } else if ns { match it.iSubItem { 0 => r.name.clone(), 1 => device, _ => String::new() } } else if tiles { match it.iSubItem { 0 => shown_name(&r.name, desk()), 1 => type_text(&r.name, r.dir), 2 if !r.dir => size_text(r.size), _ => String::new() } } else { match it.iSubItem { 0 => shown_name(&r.name, desk()), 1 => date_text(r.time), 2 => type_text(&r.name, r.dir), _ if r.dir && !r.sized => String::new(), _ => size_text(r.size) } };
                                 let u: Vec<u16> = s.encode_utf16().take(it.cchTextMax as usize - 1).collect();
                                 ptr::copy_nonoverlapping(u.as_ptr(), it.pszText, u.len());
                                 *it.pszText.add(u.len()) = 0;
@@ -5868,6 +5948,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             }
             // while Network is open the shell is asked again now and then: the devices come and go
             WM_TIMER if !desk() && wp == 11 => { if is_net(&cur_dir()) { net_ask(h, "") } 0 }
+            // the details list shows sizes: the folders it is showing that are still unmeasured are asked for here, so a
+            // folder's walk never blocks the listing itself and scrolling into view is what starts it
+            WM_TIMER if !desk() && wp == 13 => { size_visible(h); 0 }
             // the safety net for a window laid out before the shell settled the monitor's scaling: one more layout
             WM_TIMER if !desk() && wp == 12 => {
                 KillTimer(h, 12);
@@ -5908,7 +5991,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             WM_DIRSIZE => {
                 let (era, name, n) = *Box::from_raw(wp as *mut (u32, String, u64));
                 if era == GEN.load(Relaxed) {
-                    let (list, row) = ST.with_borrow_mut(|st| (st.list, st.rows.iter_mut().position(|r| r.dir && r.name == name).inspect(|&i| st.rows[i].size = n)));
+                    let (list, row) = ST.with_borrow_mut(|st| (st.list, st.rows.iter_mut().position(|r| r.dir && r.name == name).inspect(|&i| { st.rows[i].size = n; st.rows[i].sized = true; })));
                     if let Some(i) = row { put(list, LVM_REDRAWITEMS, i, i as isize); }
                 }
                 0
@@ -6142,6 +6225,7 @@ fn main() {
             GetClientRect(win, &mut cr);
             ui::layout_children(cr.right, cr.bottom);
             SetTimer(win, 12, 4000, None);
+            SetTimer(win, 13, 700, None); // the details list: sizes of the folders it shows, asked as they come into view
         }
         let mut msg = std::mem::zeroed();
         while GetMessageW(&mut msg, 0 as _, 0, 0) > 0 {
@@ -6270,7 +6354,7 @@ mod tests {
 
     use super::*;
 
-    fn r(name: &str, dir: bool, size: u64, time: u64) -> Row { Row { name: name.into(), dir, size, time, icon: -1, thumb: -2 , hdr: false } }
+    fn r(name: &str, dir: bool, size: u64, time: u64) -> Row { Row { name: name.into(), dir, size, sized: !dir, time, icon: -1, thumb: -2 , hdr: false } }
     fn names(v: &[Row]) -> Vec<&str> { v.iter().map(|r| r.name.as_str()).collect() }
 
     #[test]

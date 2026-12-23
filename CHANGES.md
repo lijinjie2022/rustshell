@@ -4,6 +4,71 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-23 — 0.11.11: a folder opens at the speed of its names, and the calendar reads in Chinese
+
+### A folder's size comes when it is looked at
+
+**What a user saw.** Opening a folder that holds many subfolders (a package folder, `C:\Windows\System32`, a drive with
+dozens of project folders) took seconds, and the disk lit up while the window was already usable: the listing walked every
+subfolder recursively as soon as the rows existed.
+
+**Why it was there.** `load()` called `folder_sizes()` with every folder row: a background thread then did a full
+`read_dir` walk of each one and posted each total back. The number was only ever painted in the details list — the icon
+views showed nothing — so most of that walking was spent on numbers nobody was looking at.
+
+**What it does now.** Sizes are asked for, not assumed:
+
+- the listing itself walks nothing: `load()` only pre-fills the folders an earlier visit already measured (the cache is
+  keyed by the folder's last write time, so a folder that changed is measured again);
+- the details view asks for the folders it is *showing* (timer 13, the visible range from `LVM_GETTOPINDEX` /
+  `LVM_GETCOUNTPERPAGE`), so scrolling into view is what starts a walk, one folder at a time;
+- picking a folder (`LVN_ITEMCHANGED`, newly selected) asks for that folder at once — this is what fills sizes in the
+  icon views, which show no size column of their own;
+- a single walker thread works through a queue (`SIZE_QUEUE`), drops jobs whose listing is gone (`GEN` era), and keeps a
+  folder that was asked twice out of it twice;
+- the details list now draws a folder's size once it is known (`ui.rs` used to paint files only), and leaves the cell
+  empty until then.
+
+**Measured here.** Window visible, sizes not yet walked: `C:\Windows\System32` 597 ms, `target\release` 634 ms,
+`G:\BaiduNetdiskDownload` 605 ms (start to a visible window, process cold). In the details list the visible folders get
+their numbers a moment later; the rest only when they are scrolled to or picked. `cargo test -p rust-explorer`: 46 passed.
+
+| File | Change |
+| --- | --- |
+| `plugins/rust-explorer/src/main.rs` | `Row.sized`; `row()`/every row literal; `load()` pre-fills from the cache and only calls `size_visible()`; `folder_sizes()` replaced by `DIRSIZES` cache + `SIZE_QUEUE` + one walker; `size_visible()`, `size_pick()`, `size_prefill()`; timer 13; `WM_DIRSIZE` marks the row sized; `GETDISPINFOW` shows a folder's size only once known |
+| `plugins/rust-explorer/src/ui.rs` | `list_draw` carries `sized` and paints a folder's size when it is known |
+
+### 农历 and festivals under the calendar's days, in Chinese
+
+**What a user saw.** The calendar was Gregorian in every language: numbers only. Windows' own calendar in Chinese prints
+the lunar date under each number and, on the days that have one, the festival in its place (元旦, 春节, 平安夜 …), which is
+what a Chinese user reads the month with.
+
+**What it does now.** `plugins/topbar/src/lunar.rs` computes the calendar instead of carrying a table of it. New moons and
+solar terms come from Meeus' low-precision series (ch. 25 and 49: about a minute of accuracy, far finer than the day the
+grid asks about) and the rules are the ones in force since 1645 — the month begins on the day of the new moon in China
+Standard Time, the month holding the December solstice is month 11, and the first month in that span without a 中气 is the
+leap one and repeats its predecessor's number. Festivals are the solar ones on their fixed days, 清明 by the Sun's
+longitude (15°), the lunar ones by month and day, and 除夕 as the day before the first day of the first month — the
+twelfth month's own length decides which day that is.
+
+The grid draws the number a little higher and the lunar line under it, in a new 11 px font; festival days print the
+festival in a brighter ink, a lunar month's first day prints its name (冬月, 闰六月 …), and everything else prints the day
+(初二 … 廿三 … 三十). Today's pill keeps both lines in the pill's ink. The panel is 24 px taller for it (six rows of 44 px
+instead of 40), which the notifications below simply follow.
+
+**Checked.** `cargo test -p topbar` runs the module's own tests: the Julian-day round trip, the Spring Festival of
+2021–2030, 中秋 and 端午 of 2024–2026, the leap months of 2020, 2023, 2025, 2028, 2031 and 2033 (闰十一月, the case that
+breaks table-free implementations less careful than this one), the Qingming day of 2024–2027, and the cell texts
+themselves. The 2026-12-23 grid was read back against 中国科学院紫金山天文台's 2026 calendar: the day is 十一月十五 and the
+twelfth month opens on 9 December (冬月), as printed.
+
+| File | Change |
+| --- | --- |
+| `plugins/topbar/src/lunar.rs` | new: the lunar calendar (new moons, solar terms, leap months, lunar dates) and the festival table; unit tests |
+| `plugins/topbar/src/fly.rs` | the calendar grid draws the lunar line under each number in Chinese; `CAL_H` 340 → 364, rows 40 → 44; a tenth painter font (11 px) |
+| `plugins/topbar/src/main.rs` | `mod lunar;` |
+
 ## 2026-12-23 — 0.11.10: the bar starts on Windows 10 builds older than 2004
 
 **What a user saw.** Installing the 0.11.9 build and letting it start the bar produced

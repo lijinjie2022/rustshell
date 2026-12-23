@@ -554,9 +554,9 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
                 let State { dir, rows, .. } = &mut *st;
                 let r = rows.get_mut(i)?;
                 if r.icon < 0 && !r.hdr { r.icon = icon_of(&dir.join(&r.name), r.dir); }
-                Some((r.name.clone(), r.dir, r.time, r.size, r.icon, r.hdr, crate::is_net(&*dir)))
+                Some((r.name.clone(), r.dir, r.time, r.size, r.sized, r.icon, r.hdr, crate::is_net(&*dir)))
             });
-            let Some((name, is_dir, time, size, icon, hdr, net)) = row else { return CDRF_DODEFAULT as isize };
+            let Some((name, is_dir, time, size, sized, icon, hdr, net)) = row else { return CDRF_DODEFAULT as isize };
             let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
             SendMessageW(list, LVM_GETITEMRECT, i, &mut r as *mut _ as isize);
             let row_r = rc(0, r.top, cr.right, r.bottom);
@@ -607,7 +607,8 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             // a row of Network is a device the shell found: no date, and "network device" in place of a file type
             let kind = if net { t!("Сетевое устройство", "Network device", ja: "ネットワーク デバイス", pt: "Dispositivo de rede", zh: "网络设备").to_string() } else if hit_of_search { p.parent().map_or(String::new(), |d| d.to_string_lossy().into_owned()) } else { type_text(&name, is_dir) };
             text(dc, &kind, rc(x[2] + sc(10), r.top, x[3] - sc(8), r.bottom), dim, DT_LEFT | DT_PATH_ELLIPSIS);
-            if !is_dir { text(dc, &size_text(size), rc(x[3], r.top, x[3] + cw[3] - sc(14), r.bottom), dim, DT_RIGHT); }
+            // a folder's size is walked only once it is asked for (picked, or shown here): until then the cell is empty
+            if !is_dir || sized { text(dc, &size_text(size), rc(x[3], r.top, x[3] + cw[3] - sc(14), r.bottom), dim, DT_RIGHT); }
             SelectObject(dc, of);
             CDRF_SKIPDEFAULT as isize
         }

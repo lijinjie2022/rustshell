@@ -690,7 +690,8 @@ unsafe fn wifi_join(n: &Net, pass: &str) {
 
 // ---------- geometry ----------
 
-const CAL_H: i32 = 340; // the month
+const CAL_H: i32 = 364; // the month: six rows of CAL_ROW, the last leaving the margin the notes' rule sits in
+const CAL_ROW: i32 = 44; // a day's cell is 40 high; the fourth pixel is the gap between rows
 const NOTES_H: i32 = 40 + 56 * crate::notif::ROWS as i32 + 8; // the notifications below it (#126)
 
 /// The dismiss button of notification row `i`.
@@ -1562,7 +1563,7 @@ struct Painter {
     dc: HDC,
     bmp: HBITMAP,
     old: HGDIOBJ,
-    fonts: [HFONT; 9], // f_txt, f_small, f_glyph, f_title, f_big, f_semi, f_head, f_gs, f_label
+    fonts: [HFONT; 10], // f_txt, f_small, f_glyph, f_title, f_big, f_semi, f_head, f_gs, f_label, f_tiny
 }
 
 impl Painter {
@@ -1587,6 +1588,7 @@ impl Painter {
                 font(&face, 18, 700),
                 font(&gface, 11, 400),
                 font(&face, 12, 600),
+                font(&face, 11, 400), // the lunar line under a calendar day
             ],
         }
     }
@@ -1628,7 +1630,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
     fill(dc, inset(cr, 1), pal().bg, sc(16));
     rustshell_common::style::backdrop(dc, inset(cr, 1), sc(100) as f32 / 100.0);
     SetBkMode(dc, TRANSPARENT as i32);
-    let [f_txt, f_small, f_glyph, f_title, f_big, f_semi, f_head, f_gs, f_label] = fonts;
+    let [f_txt, f_small, f_glyph, f_title, f_big, f_semi, f_head, f_gs, f_label, f_tiny] = fonts;
     let card = card();
     let of = SelectObject(dc, f_txt);
     let (w, h) = size(k);
@@ -1784,15 +1786,30 @@ unsafe fn paint(hw: HWND, k: Kind) {
             };
             let mut now: SYSTEMTIME = zeroed();
             GetLocalTime(&mut now);
+            // Chinese reads the calendar with its lunar day under each number, and the festival where there is one
+            let zh = matches!(rustshell_common::lang!(), rustshell_common::Lang::Zh);
+            let cell_of = |d: i32| {
+                let (col, row) = ((first + d - 1) % 7, (first + d - 1) / 7);
+                r(18 + 42 * col, 84 + CAL_ROW * row, 60 + 42 * col, 84 + CAL_ROW * row + 40)
+            };
+            let today = |d: i32| now.wYear as i32 == y && now.wMonth as i32 == m && now.wDay as i32 == d;
+            for d in 1..=dim {
+                if today(d) { fill(dc, cell_of(d), pal().accent, sc(18)); }
+            }
             SelectObject(dc, f_txt);
             for d in 1..=dim {
-                let (col, row) = ((first + d - 1) % 7, (first + d - 1) / 7);
-                let cell = r(18 + 42 * col, 84 + 40 * row, 60 + 42 * col, 120 + 40 * row);
-                let today = now.wYear as i32 == y && now.wMonth as i32 == m && now.wDay as i32 == d;
-                if today {
-                    fill(dc, cell, pal().accent, sc(18));
+                let cell = cell_of(d);
+                let num = if zh { r(cell.left, cell.top + 3, cell.right, cell.top + 22) } else { cell };
+                text(dc, &d.to_string(), num, if today(d) { pal().bg } else { pal().text }, DT_CENTER);
+            }
+            if zh {
+                SelectObject(dc, f_tiny);
+                for d in 1..=dim {
+                    let cell = cell_of(d);
+                    let (s, fest) = crate::lunar::cell(y, m as u32, d as u32);
+                    let ink = if today(d) { pal().bg } else if fest { mix(pal().dim, pal().text, 0.75) } else { pal().dim };
+                    text(dc, &s, r(cell.left - 2, cell.top + 20, cell.right + 2, cell.top + 39), ink, DT_CENTER);
                 }
-                text(dc, &d.to_string(), cell, if today { pal().bg } else { pal().text }, DT_CENTER);
             }
             // notifications
             fill(dc, r(16, CAL_H - 2, w - 16, CAL_H - 1), pal().line, 0);

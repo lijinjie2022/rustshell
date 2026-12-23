@@ -36,6 +36,7 @@ mod dockbar; // the macOS dock: the app buttons, floating at the bottom
 mod menubar; // the macOS menu bar: File / Edit / View / Go / Window / Help right of Start
 mod appmenu; // a maximized window's title bar and menus, taken over by the bar above it
 mod notif; // notifications under the calendar
+mod lunar; // 农历 and the festivals: the second line of the calendar's days, in Chinese
 mod thumbs;
 mod wmi;
 mod update; // the periodic look for a newer release, and its prompt
