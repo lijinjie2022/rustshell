@@ -498,6 +498,7 @@ static SORT_ASC: AtomicBool = AtomicBool::new(true);
 static SHOW_HIDDEN: AtomicBool = AtomicBool::new(false); // Ctrl+H
 static NAV: AtomicBool = AtomicBool::new(false); // loading from the back / forward trail: do not record it again
 const WM_NAV: u32 = WM_APP + 3; // wp: 1 back, 2 forward, 3 properties, 4 up (sent from the message loop for Alt+key)
+const WM_NAVBUILD: u32 = WM_APP + 13; // the left pane's tree, built after the window is on screen (its icons cost ~330 ms of shell start-up)
 const WM_DESKCHANGED: u32 = WM_APP + 9; // something appeared or vanished on the desktop
 /// The desktop follows its folders without F5 (#286).
 fn watch_desktop(hw: isize) {
@@ -2007,6 +2008,7 @@ fn load(h: HWND, dir: PathBuf) {
     }
     if !desk() { unsafe { ui::ribbon_show(is_net(&dir)) }; } // the 网络 band stands over the devices, and nowhere else
     let Some(rows) = rows_of(&dir) else { return };
+    mark("dir read");
     // the search is over: the view the folder had before it comes back (the hits used the details list meanwhile)
     let back = SEARCH_VIEW.swap(-1, Relaxed);
     if back >= 0 { VIEW.store(back as u8, Relaxed); }
@@ -2047,6 +2049,7 @@ fn load(h: HWND, dir: PathBuf) {
     if !is_this_pc(&dir) && !is_net(&dir) && !addr_view(&dir) { size_visible(h); }
     if !desk() { unsafe { ui::status_dirty(h) }; } // the strip counts this folder's rows, not a search's hits
     if !desk() { unsafe { thispc::sync() }; } // This PC: its own page instead of the list, in the tile views
+    mark("load done");
 }
 
 /// Asks the rust-search service of drive `d` (see plugins/rust-search): terms in, one path per line out.
@@ -2435,14 +2438,22 @@ mod sh {
         }).collect()
     }
 
-    /// A known folder where Windows says it is (it may be moved to another drive).
+    /// A known folder where Windows says it is (it may be moved to another drive). Kept once asked: the answer is the
+    /// same for the life of the process, and the left pane asks for all seven of them every time it is rebuilt.
     pub fn known_dir(id: &GUID) -> Option<PathBuf> {
-        unsafe {
+        thread_local! {
+            static KNOWN: std::cell::RefCell<std::collections::HashMap<String, PathBuf>> = std::cell::RefCell::new(std::collections::HashMap::new());
+        }
+        let key = format!("{id:?}");
+        if let Some(p) = KNOWN.with_borrow(|m| m.get(&key).cloned()) { return Some(p); }
+        let p = unsafe {
             let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
             let s = p.to_string().ok();
             CoTaskMemFree(Some(p.0 as *const c_void));
             s.map(PathBuf::from)
-        }
+        };
+        if let Some(p) = &p { KNOWN.with_borrow_mut(|m| { m.insert(key, p.clone()); }); }
+        p
     }
 
     pub fn init() { unsafe { let _ = OleInitialize(None); } }
@@ -2481,8 +2492,17 @@ mod sh {
     } }
 
     /// The devices under This PC that are not drives (no file-system path): phones, cameras, media players.
+    /// The shell's own enumeration of This PC is one of the slowest things in the program (~100 ms, and the left pane asks
+    /// on every rebuild): the answer is kept for a few seconds, which is far shorter than it takes to plug a phone in and
+    /// look for it.
     pub fn portable_devices() -> Vec<String> {
-        unsafe {
+        thread_local! {
+            static DEV: std::cell::RefCell<Option<(std::time::Instant, Vec<String>)>> = const { std::cell::RefCell::new(None) };
+        }
+        if let Some((at, v)) = DEV.with_borrow(|c| c.clone()) {
+            if at.elapsed().as_secs() < 3 { return v; }
+        }
+        let v: Vec<String> = unsafe {
             let Ok(pc) = SHGetKnownFolderItem::<IShellItem>(&FOLDERID_ComputerFolder, KF_FLAG_DEFAULT, None) else { return vec![] };
             children(&pc).iter().filter_map(|it| {
                 use windows::Win32::System::SystemServices::{SFGAO_FILESYSANCESTOR, SFGAO_FILESYSTEM, SFGAO_FOLDER};
@@ -2495,7 +2515,9 @@ mod sh {
                 PARSE.with_borrow_mut(|m| m.insert(PathBuf::from(PORTABLE).join(&shown), parse));
                 Some(shown)
             }).collect()
-        }
+        };
+        DEV.with_borrow_mut(|c| *c = Some((std::time::Instant::now(), v.clone())));
+        v
     }
 
     /// The rows of a portable-device folder: (name, is folder). None when the device is gone.
@@ -5489,15 +5511,22 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 let (mut tab, mut edit) = (0 as HWND, 0 as HWND);
                 if !desk() {
                     ui::dark_title(h);
+                    mark("dark title");
                     // the chrome (tabs, toolbar, address pill) is one painted window; the address box is a real edit inside its pill
                     tab = CreateWindowExW(0, w("RxChrome").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
-                    ui::nav_init(CreateWindowExW(0, w("RxNav").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, h, 0 as _, inst, ptr::null()));
+                    mark("chrome");
+                    ui::nav_attach(CreateWindowExW(0, w("RxNav").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, h, 0 as _, inst, ptr::null()));
+                    // the tree itself is built once the window is on screen (WM_NAVBUILD): its shell icons cost ~330 ms of
+                    // shell start-up, and a window that waits for them is a window that is not there yet
+                    PostMessageW(h, WM_NAVBUILD, 0, 0);
+                    mark("nav pane");
                     // the 网络 ribbon: hidden until Network is open (it takes its height from the list then)
                     ui::ribbon_init(CreateWindowExW(0, w("RxRibbon").as_ptr(), ptr::null(), WS_CHILD, 0, 0, 0, 0, h, 0 as _, inst, ptr::null()));
                     edit = CreateWindowExW(0, w("EDIT").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32, 0, 0, 0, 0, tab, 0 as _, inst, ptr::null());
                     put(edit, WM_SETFONT, ui::font(14, 400, ui::ui_face()) as usize, 1);
                     EDIT_OLD.store(SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const () as isize), std::sync::atomic::Ordering::Relaxed);
                     thispc::create(h, inst); // This PC's own page: hidden until This PC is open in an icon view
+                    mark("this pc page");
                 }
                 let view = if desk() { LVS_ICON } else { LVS_REPORT };
                 // the desktop never scrolls: it is the whole virtual screen, and a scrolling list would move the icons
@@ -5509,6 +5538,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 let style = if bare { WS_CHILD | WS_VISIBLE | view | extra } else { WS_CHILD | WS_VISIBLE | view | extra | WS_CLIPCHILDREN | LVS_EDITLABELS | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS };
                 let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), style, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
                 if !bare { put(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize); }
+                mark("list window");
+                mark("list window");
                 let mut fi: SHFILEINFOW = std::mem::zeroed();
                 let il = SHGetFileInfoW(w("C:\\").as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON);
                 put(list, LVM_SETIMAGELIST, LVSIL_SMALL as usize, il as isize);
@@ -5541,6 +5572,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     col(list, 3, t!("Размер", "Size", ja: "サイズ", pt: "Tamanho", zh: "大小"), ui::sc(96), true);
                     if !bare {
                     ui::style_list(list);
+                    mark("list styled");
                     if single_click() { put(list, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_ONECLICKACTIVATE as usize, LVS_EX_ONECLICKACTIVATE as isize); }
                     preview::attach(list);
                     }
@@ -5555,6 +5587,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     }
                 apply_view(h, false); // the saved view; the rows are listed once, by load() below
                 if !desk() { ui::place_edit(tab); }
+                mark("view applied");
                 let _ = sh::register_drop(list as _, h as isize);
                 if !desk() { let _ = sh::register_drop(ui::nav_window() as _, h as isize); } // drops onto the left pane's folders
                 if desk() && icons_hidden() { ShowWindow(list, SW_HIDE); }
@@ -5562,7 +5595,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 // and walks up from there to the desktop window: it must accept the drop too
                 if desk() { let _ = sh::register_drop(h as _, h as isize); }
                 let (start, pick) = if desk() { (sh::desktop_dirs().into_iter().next().unwrap_or_default(), None) } else { start_target() };
+                mark("window built (classes, chrome, columns)");
                 load(h, start);
+                mark("first folder listed");
 
                 // the list is still 0x0 here, so scrolling to the row now is lost: select it once the window is shown and sized
                 if let Some(name) = pick { PostMessageW(h, WM_SELECT, Box::into_raw(Box::new(name)) as usize, 0); }
@@ -5934,6 +5969,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             WM_SETFOCUS => { SetFocus(ST.with_borrow(|st| st.list)); 0 }
             WM_APP => { reload(h); 0 }
             WM_SELECT => { select_row(&Box::from_raw(wp as *mut String)); 0 }
+            // the left pane's rows, once the window is on screen: the shell's icons for its folders are the slowest part of a
+            // start, and nothing in the window waits for them any more
+            WM_NAVBUILD => {
+                ui::nav_init(ui::nav_wnd());
+                ui::nav_dirty();
+                mark("nav tree built");
+                0
+            }
             shellwin::WM_SHELL_SELECT => { shell_select(h as isize, *Box::from_raw(lp as *mut PathBuf)); 0 }
             // the shell's answer for the Network folder: the devices it found just now
             WM_NET => {
@@ -6094,6 +6137,18 @@ fn bin_wanted() -> bool {
     env::args().any(|a| a == "--bin") || namespace_target().is_some_and(|t| { let l = t.to_lowercase(); l.contains("645ff040-5081-101b-9f08-00aa002f954e") || l.ends_with("recyclebinfolder") })
 }
 
+/// Startup tracing, off unless RS_START=1 is in the environment: each mark appends the milliseconds since the first one to
+/// %TEMP%\rust-explorer-start.log. It is how a start that feels slow is cut into phases worth looking at, instead of guessed at.
+pub(crate) fn mark(what: &str) {
+    use std::{io::Write, sync::OnceLock};
+    static T0: OnceLock<std::time::Instant> = OnceLock::new();
+    if env::var_os("RS_START").is_none() { return; }
+    let ms = T0.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0;
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(env::temp_dir().join("rust-explorer-start.log")) {
+        let _ = writeln!(f, "{ms:8.1} ms  {what}");
+    }
+}
+
 /// Per-monitor DPI awareness v2 (SetProcessDpiAwarenessContext(-4)), looked up at run time because the Win32 feature that
 /// would declare it is not enabled. Falls back to the old system awareness on a Windows without it.
 fn dpi_aware_per_monitor() {
@@ -6109,6 +6164,7 @@ fn dpi_aware_per_monitor() {
 }
 
 fn main() {
+    mark("main");
     let bin = bin_wanted();
     if let Some(t) = namespace_target().filter(|_| !bin) {
         // a panel item that draws a page of its own (Windows Defender Firewall, 电源选项, 网络和共享中心, the entries of
@@ -6141,6 +6197,7 @@ fn main() {
         // fall through: start_target hands the address on, load() reads it as This PC and lists the drives
     }
     sh::init();
+    mark("shell + COM ready");
     unsafe {
         let desktop = env::args().nth(1).as_deref() == Some("--desktop");
         // A folder window is per-monitor DPI aware, so 150 % draws 9 pt text at 18 px, exactly like Explorer, instead of a
@@ -6151,6 +6208,7 @@ fn main() {
         ui::gdiplus_start();
         ui::dark_mode();
         InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES });
+        mark("dpi + gdiplus + theme + common controls");
         if bin { sh::init(); return recycle::run(); } // OLE: for dragging out
         let inst = GetModuleHandleW(ptr::null());
         let cls = w("RustExplorer");
@@ -6221,11 +6279,15 @@ fn main() {
             // A window opened at login is sized while the scaling is still the login screen's, and the pane was once laid
             // out from that width and stayed 0 px wide until the window was resized by hand: lay the children out from the
             // size the window really has now, then once more after the shell has settled (the timer below).
+            mark("shown");
             let mut cr: RECT = std::mem::zeroed();
             GetClientRect(win, &mut cr);
+            mark("client rect");
             ui::layout_children(cr.right, cr.bottom);
+            mark("children laid out");
             SetTimer(win, 12, 4000, None);
             SetTimer(win, 13, 700, None); // the details list: sizes of the folders it shows, asked as they come into view
+            mark("window shown, children laid out");
         }
         let mut msg = std::mem::zeroed();
         while GetMessageW(&mut msg, 0 as _, 0, 0) > 0 {

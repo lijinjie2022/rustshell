@@ -866,11 +866,45 @@ fn ext_layout(n: i32, g: i32) -> Vec<i32> {
     (0..n + 1).map(|j| if j == g { 0 } else if j < g { j + 1 } else { j }).collect()
 }
 
+thread_local! {
+    /// The off-screen frame the pill is composed on: (memory dc, bitmap, its size). Kept between frames, since a hover moves
+    /// from cell to cell and every move repaints the pill.
+    static BACK: RefCell<(usize, usize, i32, i32)> = const { RefCell::new((0, 0, 0, 0)) };
+}
+
+/// A memory DC the size of the pill, its bitmap already selected: the frame is drawn there and blitted in one go.
+unsafe fn back_buffer(wdc: HDC, w: i32, h: i32) -> (HDC, HBITMAP) {
+    let (mem, bmp, bw, bh) = BACK.with(|b| *b.borrow());
+    if mem != 0 && bw == w && bh == h {
+        return (mem as HDC, bmp as HBITMAP);
+    }
+    if mem != 0 {
+        DeleteDC(mem as HDC);
+        DeleteObject(bmp as HGDIOBJ);
+    }
+    let m = CreateCompatibleDC(wdc);
+    let b = CreateCompatibleBitmap(wdc, w.max(1), h.max(1));
+    if m.is_null() || b.is_null() {
+        if !m.is_null() { DeleteDC(m); }
+        if !b.is_null() { DeleteObject(b as HGDIOBJ); }
+        BACK.with(|x| *x.borrow_mut() = (0, 0, 0, 0));
+        return (null_mut(), null_mut());
+    }
+    SelectObject(m, b as HGDIOBJ);
+    BACK.with(|x| *x.borrow_mut() = (m as usize, b as usize, w, h));
+    (m, b)
+}
+
 unsafe fn paint(hwnd: HWND) {
     let mut ps: PAINTSTRUCT = zeroed();
-    let dc = BeginPaint(hwnd, &mut ps);
+    let wdc = BeginPaint(hwnd, &mut ps);
     let mut cr: RECT = zeroed();
     GetClientRect(hwnd, &mut cr);
+    // Composed off screen and blitted once. Painted straight to the window, the pill blinked as a whole on every hover: the
+    // panel's fill reached the screen before the icons did, and that half frame was what the eye caught while moving along
+    // the row.
+    let (mem, _bmp) = back_buffer(wdc, cr.right, cr.bottom);
+    let dc = if mem.is_null() { wdc } else { mem };
     SetBkMode(dc, TRANSPARENT as i32);
     let light = matches!(style(), Style::Macos);
     // the frosted panel: a white sheet on the light theme, smoked glass on the dark one -- a pane a little lighter than the
@@ -998,6 +1032,7 @@ unsafe fn paint(hwnd: HWND) {
         let e = sc(4);
         fill(dc, rect(e, 0, cr.right - e, hh), mix(pal().bg, pal().text, 0.26), hh / 2);
     }
+    if mem.is_null() == false { BitBlt(wdc, 0, 0, cr.right, cr.bottom, mem, 0, 0, SRCCOPY); }
     EndPaint(hwnd, &mut ps);
 }
 

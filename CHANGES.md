@@ -4,6 +4,109 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-23 — 0.12.00: a pass over what the shell costs to show itself
+
+Nothing here adds a feature. Every process was timed where its cost actually lands — the dock over a sweep of the
+pointer, a folder as it opens, the details list as it repaints and scrolls, the desktop as it repaints, the top bar and
+the shell while idle, the settings window as it starts — and the expensive parts were fixed or, where the code was
+already reasonable, left alone with the number to prove it.
+
+| Where | Before | After |
+| --- | --- | --- |
+| Explorer opens a folder (`C:\Windows\System32`, 5035 items, to a painted window) | 465 ms | **218 ms** |
+| Details list, full repaint of 5035 rows | 11.83 ms/frame | **6.36 ms/frame** |
+| Details list, scroll one row | 13.10 ms/row | **7.12 ms/row** |
+| Go up one folder (incl. rebuilding the left pane) | 88 / 9 / 99 / 90 ms | **16 / 6 / 33 / 21 ms** |
+| Desktop, full repaint (1920×1080) | 60.9 ms/frame | **51.0 ms/frame** |
+| Dock, frame-to-frame difference while the pointer sweeps it | 25.7 (28 torn frames) | **5.0 (11)** |
+| top bar idle | 0.6 % CPU, 53 MB | unchanged — already cheap |
+| `rs-shell` idle | 0.00 s / 10 s CPU, 8.9 MB | unchanged |
+| Rust Settings, cold start to window | 70–97 ms | unchanged — not worth touching |
+
+All numbers are medians over repeated runs on the same machine (1920×1080, 100 % scaling), measured by scripts written
+for this pass that drive the real binaries through `PostMessage`/`RedrawWindow` and time the work with a stopwatch; the
+dock row is the capture-and-count harness described below.
+
+### The dock no longer blinks as the pointer runs along it
+
+**What a user saw.** Moving the pointer over the dock's icons made the whole pill flash: the bar went blank for an instant
+on every step from one icon to the next.
+
+**Why.** `paint()` drew straight into the window's DC: the panel's fill and rim went to the screen first, then each icon in
+turn. A hover crossing invalidated the entire window (`InvalidateRect(hwnd, null(), 0)`), so every crossing put a frame on
+screen that was still being composed — the pill without its icons. Moving along the row produced a burst of those.
+
+**The fix.** The frame is composed into a memory DC the size of the pill — a bitmap kept between frames, since hovering
+repaints the pill constantly — and reaches the screen in one `BitBlt` at the end of `WM_PAINT`. Nothing half-drawn can be
+seen any more, whatever invalidates the pill.
+
+**Measured.** A capture harness grabbed the pill every ~17 ms while the pointer swept the row (a DIB `BitBlt`, no
+`System.Drawing`), then counted, per frame, the pixels that can only be an icon (saturated or near-black; the panel is a
+low-saturation grey). Old build: 148 frames, 28 frame-to-frame jumps over 3× the median, one frame with the icon count at
+36 % of the median — the flash itself — and a largest frame-to-frame difference of 25.7. New build: 151 frames, 11 jumps,
+no frame below 97 % of the median icon count, largest difference 5.0. Both runs swept the same row with the same pointer
+speed and the same icons.
+
+| File | Change |
+| --- | --- |
+| `plugins/topbar/src/dockbar.rs` | `back_buffer()` + `BACK` (a memory DC and bitmap kept per size); `paint()` composes into it and `BitBlt`s once at the end |
+
+### A folder opens before its left pane is built
+
+**What a user saw.** Nothing was wrong exactly, but the window took half a second to appear on a folder with thousands of
+entries, with the disk quiet — the work was not the folder.
+
+**Why.** `WM_CREATE` built the navigation tree inline: `ui::nav_init` took 317 of the 401 ms spent in `WM_CREATE`. Inside
+it, the first `SHGetFileInfoW` drags the shell's system image list into this process (about 68 ms), the first
+`SHGetKnownFolderPath` per folder id resolves through the shell (about 77 ms), and the device, network and Control Panel
+icons cost another 126 ms — all before the window was made visible.
+
+**What it does now.** `ui::nav_attach` in `WM_CREATE` only records the panes; `WM_NAVBUILD` (posted, so the message queue
+returns first) runs `nav_init` and re-lays the tree. The window is on screen and the folder's rows are listed while the
+pane is still filling. `known_dir` also keeps its answer for the life of the process, and `portable_devices` for three
+seconds, since the left pane asks for all seven known folders every time it is rebuilt and "This PC" enumerated its
+children on every shell repaint.
+
+### The details list stops asking Windows the same questions per row
+
+**Why it cost.** Each row, on each paint, sent eight messages to the list control to learn the column widths, the image
+list and the icon size — then created and destroyed a brush for its stripe, and rebuilt its date, type and size strings
+from scratch. A 5035-row repaint did that 5035 times.
+
+**What it does now.** One `PAINT` record is filled at `CDDS_PREPAINT` and dropped at `CDDS_POSTPAINT` (the metrics are the
+same for every row in a frame), one stripe brush is reused, and the formatted strings are kept per text in `LTEXT`
+(the date only re-reads "today" once a second; the table is dropped past 4096 entries so a renamed or resized folder does
+not keep stale text).
+
+### The blur under a desktop name is made once per name
+
+**Why it cost.** Every desktop repaint drew each name and then blurred it four times for the shadow, at the font's size.
+The mask depends only on the name, the label box and the font — so a repaint of an unchanged desktop repeated work whose
+answer could not have changed.
+
+**What it does now.** `soft_shadow` keys the finished mask on (name, label box, font signature — height, weight, italic
+and face name read back from the DC's font) and keeps the premultiplied result; a hit copies it and blends. A change of
+font or of font size changes the key, so the shadow still follows the text it belongs to, which is the whole point of
+computing it from the DC's current font.
+
+### `opt-level = 3` was tried and rejected
+
+Built `rust-explorer` alone with `CARGO_PROFILE_RELEASE_OPT_LEVEL=3`: 1,861,632 B against 1,449,984 B for `"s"`, and
+slower where it counts — 6.71 ms/frame repaint, 8.55 ms/row scroll, 269 ms start against 6.36 / 7.12 / 218 for `"s"`.
+The profile stays `opt-level = "s"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`.
+
+### Timing the code instead of guessing at it
+
+`mark(what)` writes a microsecond stamp to `%TEMP%\rust-explorer-start.log` when `RS_START=1` is set, and is called at
+every stage of startup (COM and DPI init, chrome, navigation pane, list creation, view applied, directory read, first
+paint) and at `chrome paint`, `nav paint`, each row's `qa`/`known` row and the left pane's build. It is what showed that
+`WM_CREATE` was the cost rather than the directory read, which the profiling-by-feel earlier had assumed.
+
+| File | Change |
+| --- | --- |
+| `plugins/rust-explorer/src/main.rs` | `mark()` startup tracing behind `RS_START=1`; `WM_NAVBUILD` (`WM_APP + 13`) with the left pane built after the window shows; `known_dir` memoised per process; `portable_devices` cached for 3 s |
+| `plugins/rust-explorer/src/ui.rs` | `PAINT`/`LBRUSH`/`LTEXT` frame caches with `cached_date`/`cached_kind`/`cached_size`; `nav_attach`/`nav_init` split; `SHADOWS` mask cache in `soft_shadow` |
+
 ## 2026-12-23 — 0.11.11: a folder opens at the speed of its names, and the calendar reads in Chinese
 
 ### A folder's size comes when it is looked at

@@ -237,7 +237,10 @@ fn from_self(work: &Path) -> Result<String, String> {
     let own = format!("v{}", env!("CARGO_PKG_VERSION"));
     let read = |f: &str| fs::read_to_string(home().join(f)).map(|s| s.trim().to_string()).unwrap_or_default();
     let me = env::current_exe().ok().and_then(|p| p.canonicalize().ok());
-    if read("version.txt") != own || read("plugins.txt") == own || me != self_exe().canonicalize().ok() {
+    // a release may be tagged v0.12.00 while the build calls itself 0.12.0: compare the numbers, not the spelling, or the
+    // plugin refresh below would never run for that release
+    let is = |shown: String| ver(&shown).is_some() && ver(&shown) == ver(&own);
+    if !is(read("version.txt")) || is(read("plugins.txt")) || me != self_exe().canonicalize().ok() {
         return Ok(String::new());
     }
     let (mut done, mut errs) = (vec![], vec![]);

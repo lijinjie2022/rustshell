@@ -4,7 +4,7 @@
 //! native list themed dark with taller rows. Everything is scaled by the system DPI.
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
-use std::{cell::Cell, collections::{HashMap, HashSet}, path::Path};
+use std::{cell::Cell, collections::{HashMap, HashSet}, hash::{DefaultHasher, Hash, Hasher}, path::Path};
 use windows_sys::Win32::{Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*}, System::{LibraryLoader::{GetProcAddress, LoadLibraryW}, SystemInformation::GetTickCount64}, UI::Input::KeyboardAndMouse::{GetFocus, TRACKMOUSEEVENT, TME_LEAVE, TrackMouseEvent}};
 
 // The colours come from the RustShell style the topbar gear picks (normal, terminal, dock, tiling): the same palette as the bar.
@@ -297,19 +297,106 @@ pub fn row_height(list: HWND, on: bool) {
 thread_local! {
     static ROWHOT: Cell<isize> = const { Cell::new(-1) }; // list row under the pointer
     static FONTS: Cell<(isize, isize)> = const { Cell::new((0, 0)) }; // (name, details) fonts of the list rows
+    // What one paint of the details list asks the control for once, instead of once per row: the four column widths, the
+    // shell's image list and the size of one picture in it. Eight messages were sent per row otherwise.
+    static PAINT: Cell<Option<Paint>> = const { Cell::new(None) };
+    // The row background in one brush. A brush created and freed per row, per frame, is a GDI handle per row.
+    static LBRUSH: Cell<(u32, isize)> = const { Cell::new((0, 0)) };
+    // The strings every details row repeats — its date, its file type, its size — by content: a repaint of a folder of
+    // thousands of rows asked the clock and the formatter for each of them again, every frame.
+    static LTEXT: RefCell<Texts> = RefCell::new(Texts::default());
+    // The finished blur under a desktop name, by (name, box, font): the desktop draws every name again on every repaint.
+    static SHADOWS: RefCell<HashMap<(String, i32, i32, u64), Vec<u32>>> = RefCell::new(HashMap::new());
+}
+
+#[derive(Clone, Copy)]
+struct Paint { list: isize, cw: [i32; 4], himl: isize, iw: i32, ih: i32 }
+
+#[derive(Default)]
+struct Texts {
+    today: String,
+    yest: String,
+    at: Option<std::time::Instant>,
+    date: HashMap<u64, String>,
+    kind: HashMap<u64, String>,
+    size: HashMap<u64, String>,
+}
+
+fn now_ft() -> u64 {
+    let mut n: windows_sys::Win32::Foundation::FILETIME = unsafe { std::mem::zeroed() };
+    unsafe { windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime(&mut n) };
+    (n.dwHighDateTime as u64) << 32 | n.dwLowDateTime as u64
 }
 
 /// "Today, 09:48" / "Yesterday, 21:50" for recent files, the plain date otherwise.
 pub(crate) fn friendly_date(ft: u64) -> String {
-    let s = date_text(ft);
-    let mut now: windows_sys::Win32::Foundation::FILETIME = unsafe { std::mem::zeroed() };
-    unsafe { windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime(&mut now) };
-    let now = (now.dwHighDateTime as u64) << 32 | now.dwLowDateTime as u64;
+    let now = now_ft();
     let (today, yest) = (date_text(now), date_text(now.saturating_sub(864_000_000_000))); // 24 h in 100 ns ticks
+    recent_date(&date_text(ft), &today, &yest)
+}
+
+/// The date column of a details row, from the cache: the same file time formatted once per day, not once per frame.
+fn cached_date(ft: u64) -> String {
+    if ft == 0 { return String::new(); }
+    LTEXT.with_borrow_mut(|c| {
+        // the clock is read once a second at most: "today" and "yesterday" are what the cache is keyed against
+        if c.at.map_or(true, |t| t.elapsed().as_millis() >= 1000) {
+            let now = now_ft();
+            c.today = date_text(now);
+            c.yest = date_text(now.saturating_sub(864_000_000_000));
+            c.at = Some(std::time::Instant::now());
+            if c.date.len() > 4096 { c.date.clear(); } // a day's worth of rows is nothing; a runaway cache is dropped
+        }
+        if let Some(s) = c.date.get(&ft) { return s.clone(); }
+        let s = recent_date(&date_text(ft), &c.today, &c.yest);
+        c.date.insert(ft, s.clone());
+        s
+    })
+}
+
+/// The type column: by the row's name and whether it is a folder.
+fn cached_kind(name: &str, is_dir: bool) -> String {
+    let key = { let mut h = DefaultHasher::new(); is_dir.hash(&mut h); name.hash(&mut h); h.finish() };
+    LTEXT.with_borrow_mut(|c| match c.kind.get(&key) {
+        Some(s) => s.clone(),
+        None => {
+            let s = type_text(name, is_dir);
+            if c.kind.len() > 65536 { c.kind.clear(); }
+            c.kind.insert(key, s.clone());
+            s
+        }
+    })
+}
+
+/// The size column.
+fn cached_size(b: u64) -> String {
+    LTEXT.with_borrow_mut(|c| match c.size.get(&b) {
+        Some(s) => s.clone(),
+        None => {
+            let s = size_text(b);
+            if c.size.len() > 65536 { c.size.clear(); }
+            c.size.insert(b, s.clone());
+            s
+        }
+    })
+}
+
+/// The row's background brush, kept while the colour stays the same (the theme can change while the window is open).
+unsafe fn row_brush() -> HBRUSH {
+    let c = listbg();
+    let (cc, b) = LBRUSH.get();
+    if cc == c && b != 0 { return b as HBRUSH; }
+    let nb = CreateSolidBrush(c);
+    let old = LBRUSH.replace((c, nb as isize));
+    if old.1 != 0 { DeleteObject(old.1 as HGDIOBJ); }
+    nb
+}
+
+fn recent_date(s: &str, today: &str, yest: &str) -> String {
     match s.get(..10) {
         Some(d) if s.len() >= 16 && today.get(..10) == Some(d) => tf!("Сегодня, {}", "Today, {}", ja: "今日 {}", pt: "Hoje, {}", zh: "今天 {}", &s[11..]),
         Some(d) if s.len() >= 16 && yest.get(..10) == Some(d) => tf!("Вчера, {}", "Yesterday, {}", ja: "昨日 {}", pt: "Ontem, {}", zh: "昨天 {}", &s[11..]),
-        _ => s,
+        _ => s.to_string(),
     }
 }
 
@@ -529,8 +616,17 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(list, &mut cr);
     match cd.nmcd.dwDrawStage {
-        CDDS_PREPAINT => (CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT) as isize,
+        CDDS_PREPAINT => {
+            // once per paint: the column widths, the shell's image list and one picture's size in it
+            let cw: [i32; 4] = [0, 1, 2, 3].map(|k| SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32);
+            let himl = SendMessageW(list, LVM_GETIMAGELIST, LVSIL_SMALL as usize, 0);
+            let (mut iw, mut ih) = (0, 0);
+            ImageList_GetIconSize(himl as _, &mut iw, &mut ih);
+            PAINT.set(Some(Paint { list: list as isize, cw, himl, iw, ih }));
+            (CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT) as isize
+        }
         CDDS_POSTPAINT => {
+            PAINT.set(None);
             if SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) == 0 {
                 // an empty folder says so instead of showing a blank list
                 let (f_big, f_txt) = (font(34, 400, rustshell_common::style::icon_face()) as HFONT, font(12, 400, ui_face()) as HFONT);
@@ -556,13 +652,12 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
                 if r.icon < 0 && !r.hdr { r.icon = icon_of(&dir.join(&r.name), r.dir); }
                 Some((r.name.clone(), r.dir, r.time, r.size, r.sized, r.icon, r.hdr, crate::is_net(&*dir)))
             });
+            let Some(paint) = PAINT.get() else { return CDRF_DODEFAULT as isize }; // an item drawn outside our paint
             let Some((name, is_dir, time, size, sized, icon, hdr, net)) = row else { return CDRF_DODEFAULT as isize };
             let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
             SendMessageW(list, LVM_GETITEMRECT, i, &mut r as *mut _ as isize);
             let row_r = rc(0, r.top, cr.right, r.bottom);
-            let b = CreateSolidBrush(listbg());
-            FillRect(dc, &row_r, b);
-            DeleteObject(b);
+            FillRect(dc, &row_r, row_brush());
             if hdr {
                 // a date heading: only its name, in the accent colour, never highlighted
                 let x0 = r.left;
@@ -586,12 +681,9 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             };
             if bg != listbg() { fill(dc, pill, bg, sc(10)); }
             if sel { fill(dc, rc(pill.left, pill.top + sc(8), pill.left + sc(3), pill.bottom - sc(8)), if focus { pal().accent } else { pal().dim }, sc(3)); }
-            // columns from the header widths (left of the row = minus the horizontal scroll)
-            let cw: Vec<i32> = (0..4).map(|k| SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32).collect();
+            // the column widths, the image list and one picture's size: asked once per paint, not once per row
+            let (cw, himl, iw, ih) = (paint.cw, paint.himl, paint.iw, paint.ih);
             let x: Vec<i32> = (0..4).map(|k| r.left + cw[..k].iter().sum::<i32>()).collect();
-            let himl = SendMessageW(list, LVM_GETIMAGELIST, LVSIL_SMALL as usize, 0);
-            let (mut iw, mut ih) = (0, 0);
-            ImageList_GetIconSize(himl as _, &mut iw, &mut ih);
             if icon >= 0 { ImageList_Draw(himl as _, icon, dc, x[0] + sc(16), (r.top + r.bottom - ih) / 2, ILD_TRANSPARENT); }
             if FONTS.get().0 == 0 { FONTS.set((font(12, 400, ui_face()), font(11, 400, ui_face()))); }
             let (f_name, f_det) = FONTS.get();
@@ -603,12 +695,12 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             text(dc, &shown, rc(x[0] + sc(16) + iw + sc(12), r.top, x[1] - sc(8), r.bottom), pal().text, DT_LEFT);
             SelectObject(dc, f_det as HFONT);
             let dim = if sel { mix(pal().dim, pal().text, 0.45) } else { pal().dim };
-            text(dc, &friendly_date(time), rc(x[1] + sc(10), r.top, x[2] - sc(8), r.bottom), dim, DT_LEFT);
+            text(dc, &cached_date(time), rc(x[1] + sc(10), r.top, x[2] - sc(8), r.bottom), dim, DT_LEFT);
             // a row of Network is a device the shell found: no date, and "network device" in place of a file type
-            let kind = if net { t!("Сетевое устройство", "Network device", ja: "ネットワーク デバイス", pt: "Dispositivo de rede", zh: "网络设备").to_string() } else if hit_of_search { p.parent().map_or(String::new(), |d| d.to_string_lossy().into_owned()) } else { type_text(&name, is_dir) };
+            let kind = if net { t!("Сетевое устройство", "Network device", ja: "ネットワーク デバイス", pt: "Dispositivo de rede", zh: "网络设备").to_string() } else if hit_of_search { p.parent().map_or(String::new(), |d| d.to_string_lossy().into_owned()) } else { cached_kind(&name, is_dir) };
             text(dc, &kind, rc(x[2] + sc(10), r.top, x[3] - sc(8), r.bottom), dim, DT_LEFT | DT_PATH_ELLIPSIS);
             // a folder's size is walked only once it is asked for (picked, or shown here): until then the cell is empty
-            if !is_dir || sized { text(dc, &size_text(size), rc(x[3], r.top, x[3] + cw[3] - sc(14), r.bottom), dim, DT_RIGHT); }
+            if !is_dir || sized { text(dc, &cached_size(size), rc(x[3], r.top, x[3] + cw[3] - sc(14), r.bottom), dim, DT_RIGHT); }
             SelectObject(dc, of);
             CDRF_SKIPDEFAULT as isize
         }
@@ -966,11 +1058,27 @@ pub(crate) unsafe fn name_text(dc: HDC, s: &str, r: RECT, c: u32) {
 
 /// The blur under one name, laid down before the name is drawn. False when Windows will not give a DIB section for the
 /// mask, which leaves the caller its hard copy.
+///
+/// The mask is the same for the same name, size and font, and making it costs a DrawText and four passes of a box blur —
+/// so it is kept: a desktop repaint draws every name again, and used to blur every one of them again.
 unsafe fn soft_shadow(dc: HDC, s: &str, r: RECT, st: f32, k: f32) -> bool {
     let (wl, ht) = ((r.right - r.left).max(1), (r.bottom - r.top).max(1));
     // room for the blur to spread into, or the halo would be cut off at the edge of the label
     let pad = (st * 2.5).ceil() as i32 + 2;
     let (bw, bh) = (wl + pad * 2, ht + pad * 2);
+    // the font the name is drawn with is part of the mask: a name at another size has another halo
+    let mut sig = 0u64;
+    let f0 = GetCurrentObject(dc, OBJ_FONT as u32);
+    if !f0.is_null() {
+        let mut lf: LOGFONTW = std::mem::zeroed();
+        if GetObjectW(f0, size_of::<LOGFONTW>() as i32, &mut lf as *mut _ as *mut _) != 0 {
+            let mut h = DefaultHasher::new();
+            (lf.lfHeight, lf.lfWeight, lf.lfItalic, lf.lfFaceName).hash(&mut h);
+            sig = h.finish();
+        }
+    }
+    let key = (s.to_string(), wl, ht, sig);
+    let cached = SHADOWS.with_borrow(|m| m.get(&key).cloned());
     let mut bi: BITMAPINFO = std::mem::zeroed();
     bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
     bi.bmiHeader.biWidth = bw;
@@ -984,6 +1092,15 @@ unsafe fn soft_shadow(dc: HDC, s: &str, r: RECT, st: f32, k: f32) -> bool {
     let mdc = CreateCompatibleDC(dc);
     let old = SelectObject(mdc, bmp);
     let px = std::slice::from_raw_parts_mut(bits as *mut u32, (bw * bh) as usize);
+    if let Some(c) = cached {
+        px.copy_from_slice(&c); // made before, same name and font: straight to the blend
+        let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+        AlphaBlend(dc, r.left - pad, r.top - pad + st.round() as i32, bw, bh, mdc, 0, 0, bw, bh, bf);
+        SelectObject(mdc, old);
+        DeleteDC(mdc);
+        DeleteObject(bmp);
+        return true;
+    }
     px.fill(0);
     // the same font, colour and flags the name itself will be drawn with, so the mask lands exactly under it
     let f = GetCurrentObject(dc, OBJ_FONT as u32);
@@ -1008,6 +1125,10 @@ unsafe fn soft_shadow(dc: HDC, s: &str, r: RECT, st: f32, k: f32) -> bool {
         *p = ((a * 255.0) as u32) << 24;
     }
     // Windows puts the shadow just under the line rather than around it
+    SHADOWS.with_borrow_mut(|m| {
+        if m.len() > 128 { m.clear(); } // a renamed or resized desktop is a new key; the old ones are not worth keeping
+        m.insert(key, px.to_vec());
+    });
     let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
     AlphaBlend(dc, r.left - pad, r.top - pad + st.round() as i32, bw, bh, mdc, 0, 0, bw, bh, bf);
     if !of.is_null() { SelectObject(mdc, of); }
@@ -1266,7 +1387,7 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
         layout(r.right, ST.with(|c| c.try_borrow().map_or(1, |s| s.tabs.len())))
     };
     match m {
-        WM_PAINT => paint_chrome(h),
+        WM_PAINT => { crate::mark("chrome paint begin"); let r = paint_chrome(h); crate::mark("chrome paint end"); r },
         WM_ERASEBKGND => return 1,
         WM_SIZE => { place_edit(h); InvalidateRect(h, ptr::null(), 0); } // the pill and the tabs re-flow: repaint it all
         WM_TIMER if wp == 4 => { InvalidateRect(h, ptr::null(), 0); }
@@ -1732,7 +1853,11 @@ pub fn nav_hot(i: i32) {
     if NAVHOT.replace(i) != i { nav_dirty(); }
 }
 
+/// Remembers the pane's window; its rows are built later (WM_NAVBUILD), so that the window can be on screen first.
+pub fn nav_attach(h: HWND) { NAVWND.set(h as isize); }
+
 pub fn nav_init(h: HWND) {
+    crate::mark("nav build begin");
     NAVWND.set(h as isize);
     let home = PathBuf::from(env::var_os("USERPROFILE").unwrap_or_default());
     let op = opened();
@@ -1755,6 +1880,7 @@ pub fn nav_init(h: HWND) {
         }
         let p = p.clone();
         let icon = unsafe { nav_icon_index(&p) };
+        crate::mark(&format!("qa row {}", p.display()));
         // a pinned folder is marked at the right edge (paint_nav), so the fallback glyph stays the plain folder of any
         // other row and a pin never shows up twice
         let glyph = "\u{E8B7}";
@@ -1762,6 +1888,7 @@ pub fn nav_init(h: HWND) {
         let kid = has_sub(&p);
         v.push(NavItem { title, path: p, glyph, cap: None, icon, qa: true, depth: 1, kid, open: false, sep: false });
     }
+    crate::mark("quick access rows");
     // This PC: the shell namespace itself (its path is the namespace's address, so the row opens the page in the list)
     let pc = unsafe { pc_icon() };
     v.push(NavItem { title: t!("Этот компьютер", "This PC", ja: "PC", pt: "Este Computador", zh: "此电脑").into(), path: PathBuf::from(THIS_PC), glyph: "\u{E7F4}", cap: None, icon: pc, qa: false, depth: 0, kid: true, open: false, sep: false });
@@ -1782,9 +1909,11 @@ pub fn nav_init(h: HWND) {
             let Some(p) = crate::sh::known_dir(&id) else { continue };
             let icon = nav_icon_index(&p);
             let kid = has_sub(&p);
+            crate::mark(&format!("known {}", p.display()));
             v.push(NavItem { title: title.into(), path: p, glyph: "\u{E8B7}", cap: None, icon, qa: false, depth: 1, kid, open: false, sep: false });
         }
     }
+    crate::mark("known folders");
     unsafe {
         use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
         let mask = GetLogicalDrives();
@@ -1824,11 +1953,14 @@ pub fn nav_init(h: HWND) {
         let icon = unsafe { nav_icon_index(Path::new(crate::sh::PORTABLE)) };
         v.push(NavItem { title: crate::sh::PORTABLE.into(), path: PathBuf::from(crate::sh::PORTABLE), glyph: "\u{E8EA}", cap: None, icon, qa: false, depth: 1, kid: false, open: false, sep: false }); // cell phone glyph
     }
+    crate::mark("network + control panel");
     // the arrow of every node follows what the user left open, then the closed ones keep their children out of the list,
     // then the open ones read their sub-folders back in
     for it in v.iter_mut() { it.open = it.kid && op.contains(&nav_key(it)); }
     let mut v = prune(v);
+    crate::mark("pruned");
     expand_open(&mut v, &op);
+    crate::mark("open nodes expanded");
     NAV.with_borrow_mut(|n| *n = v);
 }
 
@@ -2262,7 +2394,7 @@ pub unsafe extern "system" fn nav_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(h, &mut cr);
     match m {
-        WM_PAINT => paint_nav(h),
+        WM_PAINT => { crate::mark("nav paint begin"); let r = paint_nav(h); crate::mark("nav paint end"); r },
         WM_ERASEBKGND => return 1,
         WM_TIMER if wp == 4 => { InvalidateRect(h, ptr::null(), 0); }
         WM_MOUSEWHEEL => { // the pane scrolled under the pointer (the wheel starts at the focused window, see main)

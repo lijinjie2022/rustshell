@@ -10,8 +10,11 @@ $root = Split-Path $PSScriptRoot
 Set-Location $root
 if ($Version -notmatch '^v\d+\.\d+\.\d+$') { throw 'version must look like v0.2.0' }
 # the installer shows its own version (CARGO_PKG_VERSION) and compares it with the latest release
+# cargo refuses a leading zero ("0.12.00"), so the tag may be more spelled out than the crate version; both compare
+# numerically in the updater, which is what matters
+$num = ((($Version.TrimStart('v').Split('.')) | ForEach-Object { [string][int]$_ }) -join '.')
 $toml = Get-Content "$root\Cargo.toml" -Raw
-$toml = [regex]::Replace($toml, '(?m)^version = "[^"]*"', "version = `"$($Version.TrimStart('v'))`"", 1)
+$toml = [regex]::Replace($toml, '(?m)^version = "[^"]*"', "version = `"$num`"", 1)
 [IO.File]::WriteAllText("$root\Cargo.toml", $toml)
 & "$PSScriptRoot\build-all.ps1"
 # Self-signed Authenticode pass, when this machine holds the private key: the plugins are signed first, the launcher is
