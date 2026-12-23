@@ -441,6 +441,10 @@ unsafe fn start(list: HWND, item: i32) {
     if !rustshell_common::style::desk_magnify() {
         return; // switched off in Settings (个性化 › 桌面图标放大): the icon and its label stay as they are
     }
+    // a row a box has rolled up (or scrolled past) paints nothing: there is no icon there to grow
+    if item >= 0 && desk::hidden(item as usize) {
+        return;
+    }
     let Some(r) = icon_rect(list, item) else { return };
     let index = ST.with_borrow(|st| st.rows.get(item as usize).map(|r| r.icon).unwrap_or(-1));
     if !artwork(index) {

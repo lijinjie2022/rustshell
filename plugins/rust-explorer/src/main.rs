@@ -1335,6 +1335,7 @@ unsafe fn icon_under_list(list: HWND, pt: POINT) -> Option<String> {
     ht.pt = pt;
     let i = put(list, LVM_HITTEST, 0, &mut ht as *mut _ as isize);
     usize::try_from(i).ok()
+        .filter(|&i| !desk::hidden(i)) // a row a box has rolled up paints nothing: it is not under the pointer
         .and_then(|i| ST.with_borrow(|st| st.rows.get(i).map(|r| r.name.clone())))
         .filter(|n| n == THIS_PC || n == NET || n == CP)
 }
@@ -2183,7 +2184,10 @@ fn selected() -> (HWND, PathBuf, Vec<PathBuf>) {
         let (mut sel, mut i) = (vec![], -1isize);
         loop {
             i = put(st.list, LVM_GETNEXTITEM, i as usize, LVNI_SELECTED as isize);
-            let Some(r) = usize::try_from(i).ok().and_then(|i| st.rows.get(i)) else { break };
+            let Some(i) = usize::try_from(i).ok() else { break };
+            // a row a box has taken off the screen is not there to be deleted, copied or dragged, chosen or not
+            if desk() && desk::hidden(i) { continue; }
+            let Some(r) = st.rows.get(i) else { break };
             if !r.hdr && !is_ns(&r.name) { sel.push(st.dir.join(&r.name)); } // a namespace row is no file: not deleted, copied or dragged
         }
         (st.list, st.dir.clone(), sel)
@@ -3393,9 +3397,15 @@ mod desk {
         put(list, LVM_SETITEMPOSITION32, i, &p as *const _ as isize);
     }
 
-    /// Writes every icon's position (after a move or a fresh layout).
+    /// Writes every icon's position (after a move or a fresh layout). A row a box has taken off the screen stands on that
+    /// box's title band, not on its cell: the file keeps the cell it had, so unrolling it or dropping it out of its box
+    /// later still finds it where it belongs.
     pub fn save(list: HWND) {
-        let lines: String = names().iter().enumerate().map(|(i, n)| { let (x, y) = pos(list, i); format!("{x}\t{y}\t{n}\n") }).collect();
+        let old = saved();
+        let lines: String = names().iter().enumerate().filter_map(|(i, n)| {
+            let (x, y) = if hidden(i) { *old.get(n)? } else { pos(list, i) };
+            Some(format!("{x}\t{y}\t{n}\n"))
+        }).collect();
         let f = pos_file();
         let _ = fs::create_dir_all(f.parent().unwrap_or(&f));
         let _ = fs::write(f, lines);
@@ -3473,6 +3483,7 @@ mod desk {
 
     pub fn relayout(list: HWND) {
         crate::deskmag::cancel(); // the cells are about to move under the copy
+        FHID.with(|h| h.borrow_mut().clear()); // last layout's hidden rows: whoever is on the screen again is drawn again
         let names = names();
 
         // not filled yet: saving now would wipe the saved positions
@@ -3587,7 +3598,7 @@ mod desk {
         let mut ht: LVHITTESTINFO = unsafe { std::mem::zeroed() };
         ht.pt = pt;
         let tgt = put(list, LVM_HITTEST, 0, &mut ht as *mut _ as isize);
-        if tgt >= 0 && !sel.contains(&(tgt as usize)) {
+        if tgt >= 0 && !sel.contains(&(tgt as usize)) && !hidden(tgt as usize) {
             let target = ST.with_borrow(|st| st.rows.get(tgt as usize).filter(|r| r.dir || r.name == BIN).map(|r| st.dir.join(&r.name)));
             if let Some(t) = target.filter(|_| !paths.is_empty()) {
                 let bin = is_bin(&t); // onto the Recycle Bin icon: into the bin, no question
@@ -3650,6 +3661,9 @@ mod desk {
         static FSET_AT: Cell<usize> = const { Cell::new(usize::MAX) }; // the box it belongs to
         static FSET_DRAG: Cell<i32> = const { Cell::new(0) }; // 1 = the gap slider is under the button
     static FSET_MOVE: Cell<(i32, i32, i32, i32)> = const { Cell::new((0, 0, 0, 0)) }; // dragging the settings plate: cursor and corner when it started
+        // the rows the boxes have taken off the screen (rolled up, or scrolled past): nothing is painted for them and a
+        // click on one is a click on the desktop, so a rolled-up box really is out of the way on any screen
+        static FHID: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
     }
 
     fn mixc(a: u32, b: u32, t: f32) -> u32 {
@@ -3843,36 +3857,39 @@ mod desk {
     /// The furthest the contents of a box can be scrolled (in rows); 0 = everything is visible.
     fn fence_scroll_max(f: &Fence) -> i32 { if f.fold { 0 } else { (fence_rows(f) - fence_view(f)).max(0) } }
 
-    /// Keeps an icon out of sight without leaving the list's client area: a raw pixel above the screen's top edge,
-    /// straight in, not through `set_pos`. A position outside the client area makes the list scroll itself to reach
-    /// it, and every relayout would then drag the whole desktop along with it.
-    unsafe fn park_item(list: HWND, i: usize, k: usize) {
-        let mut cr: RECT = std::mem::zeroed();
-        GetClientRect(list, &mut cr);
-        let g = Grid::of(list);
-        let (_, oy) = origin();
-        let (_, sy) = scroll(list);
-        // raw y of the screen's top edge inside the list, and the rows that fit between it and the list's top
-        let top = (oy + sy).max(0);
-        let rows = ((top / g.cy).max(1)) as usize;
-        let cols = (((cr.right - g.cx).max(0)) / g.cx) as usize + 1;
-        let (c, r) = (k % cols, (k / cols) % rows);
-        let p = POINT { x: c as i32 * g.cx, y: r as i32 * g.cy };
-        put(list, LVM_SETITEMPOSITION32, i, &p as *const _ as isize);
+    /// True for a row the boxes have taken off the screen: a member of a rolled-up box, or one scrolled out of sight.
+    /// Nothing is painted for such a row and the list must not take a click on it.
+    pub fn hidden(i: usize) -> bool { FHID.with(|h| h.borrow().contains(&i)) }
+
+    /// Where an icon of a box that has taken it off the screen sits: on the box's own title band. It is not drawn there
+    /// (desk_item skips it) and the frame window takes the clicks on the band, so the icon is simply gone until the box is
+    /// unrolled. Two other places were tried and neither holds: a position outside the client area makes the list scroll
+    /// itself there (and every relayout would drag the whole desktop along), and a position above the screen's own top edge
+    /// only exists when a monitor happens to sit above the primary — on a single screen the icons simply stood in the
+    /// desktop's top row, which is exactly the "icons spill out of a rolled-up box" that a Windows 11 machine showed.
+    unsafe fn park_hidden(list: HWND, f: &Fence, i: usize, g: &Grid, taken: &mut HashSet<(i32, i32)>) {
+        set_pos(list, i, (f.x, f.y));
+        // the band's own cells are reserved already; the one under the band is not, and a new icon landing there would
+        // stand in the way of the band's clicks
+        let c = (f.x.div_euclid(g.cx), f.y.div_euclid(g.cy));
+        taken.insert(c);
+        taken.insert((c.0, c.1 + 1));
     }
 
     /// Where the k-th icon of a box goes: the row under the title, left to right, less what it is scrolled up by.
     /// Measured from the box's own corner, so the icons follow a box moved by any number of pixels.
     fn member_pos(f: &Fence, k: usize, g: &Grid) -> Option<(i32, i32)> {
-        if f.fold { return None; } // rolled up: every member is parked off the screen
+        if f.fold { return None; } // rolled up: every member leaves the screen
         let per = f.w.max(1) as usize;
         let row = (k / per) as i32 - f.scroll;
         if row < 0 || row >= fence_view(f) { return None; }
         Some((f.x + (k % per) as i32 * g.cx, f.y + fence_toff(g) + row * g.cy))
     }
 
-    /// Puts the members of every box on their cells; returns which rows were placed. Icons a box has scrolled past are
-    /// parked off every monitor (they stay in the list, just out of sight).
+    /// Puts the members of every box on their cells; returns which rows were placed. Icons a box has taken off the
+    /// screen (rolled up, or scrolled past) go on its title band and are marked hidden: nothing is painted for them and
+    /// they take no clicks, but they stay the box's own — the caller must not treat them as free icons, which is what let
+    /// icons spill out of a shrunk box.
     fn fence_place(list: HWND, g: &Grid, names: &[String], taken: &mut HashSet<(i32, i32)>) -> HashSet<usize> {
         let mut placed = HashSet::new();
         let fences: Vec<Fence> = FENCES.with(|v| v.borrow().clone());
@@ -3881,9 +3898,11 @@ mod desk {
                 let Some(i) = names.iter().position(|x| x == n) else { continue };
                 match member_pos(&f, k, g) {
                     Some(p) => { taken.insert((p.0.div_euclid(g.cx), p.1.div_euclid(g.cy))); set_pos(list, i, p); placed.insert(i); }
-                    // scrolled out of sight: parked, but still one of the box's own (so the caller must not treat it as
-                    // a free icon and drop it back onto the desktop, which is what let icons spill out of a shrunk box)
-                    None => { unsafe { park_item(list, i, k) }; placed.insert(i); },
+                    None => {
+                        unsafe { park_hidden(list, &f, i, g, taken) };
+                        FHID.with(|h| { let mut v = h.borrow_mut(); if !v.contains(&i) { v.push(i); } });
+                        placed.insert(i);
+                    }
                 }
             }
         }
@@ -4016,9 +4035,21 @@ mod desk {
         }))
     }
 
+    /// The desk window paints the wallpaper behind the icons. The list's own background is see-through, so the pixels a
+    /// row leaves behind are not its to clear: whenever a box takes rows off the screen, its area is handed back to the
+    /// desk, or the icons stay there as leftovers (they are drawn once and never again).
+    unsafe fn fence_backdrop(list: HWND, r: RECT) {
+        let d = GetParent(list);
+        if !d.is_null() {
+            InvalidateRect(d, &r, 1);
+        }
+    }
+
     /// Rolls a box up to its title bar, or down again (a double click on the band). A rolled-up box keeps its members:
     /// their icons leave the screen but stay in the file, so unrolling puts them back on the same cells.
     unsafe fn fence_fold(list: HWND, i: usize) {
+        let g = Grid::of(list);
+        let before = FENCES.with(|v| v.borrow().get(i).map(|f| fence_rect(list, &g, i, f)));
         let Some(folded) = FENCES.with(|v| {
             let mut b = v.borrow_mut();
             let f = b.get_mut(i)?;
@@ -4028,8 +4059,19 @@ mod desk {
         if folded { FENCES.with(|v| if let Some(f) = v.borrow_mut().get_mut(i) { f.scroll = 0; }); }
         fence_save();
         relayout(list);
+        deselect_hidden(list); // the icons are off the screen now: nothing may stay chosen behind it
         InvalidateRect(list, ptr::null(), 1);
         fence_invalidate();
+        // the box's whole old outline, where its icons stood: the desk paints the wallpaper back under them
+        if let Some(a) = before {
+            let after = FENCES.with(|v| v.borrow().get(i).map(|f| fence_rect(list, &g, i, f)));
+            let b = after.unwrap_or(a);
+            let u = RECT {
+                left: a.left.min(b.left) - ui::sc(8), top: a.top.min(b.top) - ui::sc(8),
+                right: a.right.max(b.right) + ui::sc(8), bottom: a.bottom.max(b.bottom) + ui::sc(8),
+            };
+            fence_backdrop(list, u);
+        }
     }
 
     /// Scrolls a box by `d` rows and puts its icons where that leaves them.
@@ -4040,8 +4082,14 @@ mod desk {
         if want == now { return; }
         FENCES.with(|v| if let Some(f) = v.borrow_mut().get_mut(i) { f.scroll = want; });
         relayout(list);
+        deselect_hidden(list); // the rows scrolled out of the box are off the screen too
         InvalidateRect(list, ptr::null(), 1);
         fence_invalidate();
+        // rows that scrolled out left their pixels behind: the desk paints the wallpaper back there
+        let g = Grid::of(list);
+        if let Some(r) = FENCES.with(|v| v.borrow().get(i).map(|f| fence_rect(list, &g, i, f))) {
+            fence_backdrop(list, r);
+        }
     }
 
     /// Drags a box's scrollbar: the thumb follows the pointer, a click on the track jumps a page.
@@ -4876,6 +4924,33 @@ mod desk {
         PostMessageW(h, WM_APP, 0, 0); // reload the desktop: the shortcut is a row now
     }
 
+    /// Clears the selection of every row a box has just taken off the screen: a box rolled up while its icons were chosen
+    /// would otherwise keep them chosen, and Delete would take files that nothing on the desktop shows.
+    unsafe fn deselect_hidden(list: HWND) {
+        FHID.with(|h| for &i in h.borrow().iter() {
+            let mut s: LVITEMW = std::mem::zeroed();
+            s.stateMask = LVIS_SELECTED;
+            put(list, LVM_SETITEMSTATE, i, &s as *const _ as isize);
+        });
+    }
+
+    /// Whether a mouse message lands on a row a box has taken off the screen (the point of WM_CONTEXTMENU is on the
+    /// screen, the one of the others in the list's own pixels).
+    unsafe fn hidden_at(list: HWND, m: u32, lp: LPARAM) -> bool {
+        let mut pt = POINT { x: 0, y: 0 };
+        if m == WM_CONTEXTMENU {
+            GetCursorPos(&mut pt);
+            ScreenToClient(list, &mut pt);
+        } else {
+            let (x, y) = pt_of(lp);
+            pt = POINT { x, y };
+        }
+        let mut ht: LVHITTESTINFO = std::mem::zeroed();
+        ht.pt = pt;
+        let i = put(list, LVM_HITTEST, 0, &mut ht as *mut _ as isize);
+        usize::try_from(i).ok().is_some_and(hidden)
+    }
+
     /// Takes the list's messages through fence_list_proc, so a box's title sees the mouse before the list does.
     pub fn hook_list(list: HWND) {
         unsafe {
@@ -4891,6 +4966,11 @@ mod desk {
         // a click that arrives from a nested dispatch (the shell pumping while an icon is fetched) is left alone
         if ST.with(|c| c.try_borrow().is_err()) || FENCES.with(|c| c.try_borrow().is_err()) {
             return CallWindowProcW(std::mem::transmute::<isize, WNDPROC>(old), h, m, wp, lp);
+        }
+        // a click on a row that a box has taken off the screen is a click on the desktop: the row paints nothing, so the
+        // list must not select it, open it, rename it or put its menu up
+        if matches!(m, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONUP | WM_CONTEXTMENU) && hidden_at(h, m, lp) {
+            return 0;
         }
         match m {
             WM_MOUSEWHEEL => {
@@ -5101,6 +5181,10 @@ unsafe fn desk_item(cd: &NMLVCUSTOMDRAW) -> LRESULT {
     let list = cd.nmcd.hdr.hwndFrom;
     let i = cd.nmcd.dwItemSpec;
     let dc = cd.nmcd.hdc;
+    // a row a box has rolled up (or scrolled past) stands on the box's title band and is not drawn at all: it used to be
+    // parked above the screen's top edge, which on a single screen is the desktop's own first row — the icons that spilled
+    // out of a rolled-up box there
+    if desk::hidden(i) { return CDRF_SKIPDEFAULT as LRESULT; }
     let mut ir = RECT { left: LVIR_ICON as i32, ..std::mem::zeroed() };
     if put(list, LVM_GETITEMRECT, i, &mut ir as *mut _ as isize) == 0 {
         return CDRF_DODEFAULT as LRESULT; // not laid out yet: the control draws it this once

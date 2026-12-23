@@ -4,6 +4,33 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-23 — 0.11.6: a rolled-up box hides its icons instead of moving them off screen
+
+A rolled-up box used to keep its members by walking them up past the screen's top edge, one row at a time, and the
+walk assumed there was something up there — a monitor above the primary, or a primary that does not start at y=0. On
+a single screen with the bar at the bottom neither holds: the rows finished at the first row of the screen itself, and
+every icon of the box sat on the wallpaper under the band, which is the "the icons spill out onto the desktop" that a
+Win11 machine showed. It was never a Win11 trait; it was the arithmetic losing its floor.
+
+**Hidden, not parked.** A member whose box is rolled up (or scrolled past the last row) is now marked in `FHID` and
+stays a member with its old cell — the cell is only used for the file, the icon is not drawn at all: `desk_item()`
+answers `CDRF_SKIPDEFAULT` before it touches a device context, so there is no pixel to leave behind and nothing on
+another screen's geometry to depend on. The row is also kept out of the hit tests and out of the selection: the list
+swallows left down, double click, right up and context menu on it, `drag_end()`, `icon_under_list()`, `selected()`
+and the hover zoom all skip it, so a hidden file cannot be opened, dragged, magnified or deleted by a stray Ctrl+A
+Delete. `save()` writes a hidden row's previous coordinates rather than the cell it is parked in, so
+`desktop-icons.txt` never learns about the band.
+
+**And the wallpaper comes back.** The list's background is a colour key, not paint: an icon that stops being drawn
+leaves its pixels to the desk window, which owns the wallpaper behind it, and nothing was asking the desk to repaint.
+Folding therefore also looked like the icons were still there until F5. `fence_backdrop()` invalidates the box's old
+and new outline on the desk after a fold or a scroll, which is what puts the sky back.
+
+| File | Change |
+|---|---|
+| `plugins/rust-explorer/src/main.rs` | `FHID` / `hidden()` / `park_hidden()` replacing `park_item()`; `fence_place()` marks rolled-up and scrolled-out rows hidden and still counts them placed; `relayout()` clears `FHID`; `desk_item()` skips hidden rows; `save()` keeps their old coordinates; `hidden_at()` / `deselect_hidden()` guard the list against clicks, double clicks, context menus and leftover selection; `fence_backdrop()` repaints the desk under a folded or scrolled box; `drag_end()`, `selected()` and `icon_under_list()` filter hidden rows. |
+| `plugins/rust-explorer/src/deskmag.rs` | `start()` returns early for a hidden row, so hovering where an icon used to be magnifies nothing. |
+
 ## 2026-12-23 — 0.11.5: the desktop's names get a face, a size and a shadow that is a blur
 
 Three things about the one piece of text the shell draws under every icon, and one about what a new machine starts in.
