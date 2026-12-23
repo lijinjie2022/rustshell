@@ -4,6 +4,78 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-23 — 0.11.9: PrtSc opens a Windows 11 style snipper with a toolbar
+
+**What PrtSc did.** It took a full-screen shot at once and said so with a tooltip: no way to pick a region first, no modes,
+no delay. `clip::start()` was already there for Win+Shift+S (region only), so PrtSc now enters the same overlay and the
+overlay grew the toolbar Windows 11 puts at the top of the screen.
+
+**The toolbar.** One rounded pill with six buttons, on the monitor the pointer was on when the snip began (a snip on a
+second monitor must not send the user's eyes to the first): the four modes — rectangle, window, full screen, freeform —
+then the delay, then close. Icons are drawn with GDI (frame, two windows, monitor, loop), the current mode is filled with
+the accent colour, hovering fills the button and, since the icons alone do not explain themselves, shows a label under
+it ("窗口：点一个窗口", "延迟 3 秒 · 点击切换", or "关闭（Esc / 右键）"). The label is sized from the same font it is
+drawn with, so it never runs past its own background.
+
+**How each mode picks.** Rectangle drags a frame as before. Window follows the pointer *before* anything is pressed —
+`WindowFromPoint` cannot answer, because the overlay is topmost and owns every point, so `win_under()` walks down the
+z-order (`GW_HWNDNEXT`) past the shell's own surfaces (desktop, taskbar, the category boxes, anything of ours) and
+brightens the first real window under the pointer with a 2 px white ring around it, so a click takes exactly what was
+shown. The frame is taken down to the visible window: `GetWindowRect` also covers the resize border Windows draws
+outside it, so that border is taken off (unless maximised) and the bright part, the ring and the saved picture all start
+where the eye says the window starts. On the bare desktop the window mode shows no frame, as in Windows 11, and hovering
+the desktop no longer brightens all 9600 x 2162 of the virtual screen. Full screen sets the
+selection to the whole desktop and takes it on any click or Enter. Freeform collects the pointer's points, draws the trail
+over the dimmed copy, and cuts the polygon out on release with `CreatePolygonRgn` + `ExtSelectClipRgn`.
+
+**The delay** waits on the live desktop, not on the copy: the overlay is destroyed first, the thread sleeps 0/3/5/10 s,
+then that rectangle is grabbed from the screen again, which is what makes an open menu snappable. Freeform ignores it (the
+loop is already drawn by then).
+
+**Pixels.** The desktop is copied once before the overlay shows, so the picked rectangle is taken from that copy and is
+never the dimmed version; the file and the clipboard get the undimmed pixels.
+
+| File | Change |
+| --- | --- |
+| `plugins/topbar/src/clip.rs` | toolbar (`tools()`, `tool_at()`, `paint_tools()`, `paint_hint()`, `hud()`), four modes, delay, freeform polygon cut, `win_under()` walking the z-order and skipping shell surfaces, window mode previewing on hover, visible-frame picking, 2 px ring |
+| `plugins/topbar/src/main.rs` | the PrtSc arm now calls `clip::start()` instead of the immediate screenshot |
+| `plugins/topbar/src/shot.rs` | `screenshot_notice()` kept for `topbar --shot` only |
+
+## 2026-12-23 — 0.11.8: an installed update offers to restart the bar and the desktop
+
+**The gap.** The updater replaces files, never processes: after `v0.11.7` had installed, the bar and the desktop kept
+running the old code until the next sign-in (or until `topbar.exe` was ended and rs-shell started it again). The About
+page said as much, which is correct and useless — the user has just been told an update is ready and is then asked to
+log off.
+
+**Who restarts what.** A window cannot end itself and then start itself, and `RustShell.exe` carries an admin manifest
+(asking it to restart from a user session raises a UAC prompt), so the request travels through a file,
+`%ProgramData%\RustShell\restart-shell.txt`, and rs-shell carries it out: it owns both surfaces, it is what revives them
+when they die, and it is alive in both shell and overlay modes. `restart_shell()` posts `WM_CLOSE` to `topbar` and to
+`Progman`/`rs-desktop`, waits up to 2 s each, ends the process if the window is still there, then starts whichever of the
+two did not come back by itself (`find_exe("topbar.exe")`, `rust-explorer.exe --desktop`). `reshell.exe` and rs-shell
+itself are not touched: neither was replaced in a way that a restart of them would improve.
+
+**How the bar knows.** `updatecheck::installed()` (`version.txt`) is read once, before the watch thread starts, and
+compared every 20 s with the value on disk; a difference means the files are newer than the code on screen. This check
+makes no network call and runs before the interval test, so it also reaches users who turned the periodic look off. The
+prompt is the bar's own menu — header with the refresh icon, the version, "更新已安装 · 重启后生效", and two items:
+"立即重启 RustShell" (writes the request, then notes "正在重启 RustShell…") and "稍后". `%LOCALAPPDATA%\RustShell\update-restart.txt`
+remembers which version was offered, so the same release is not offered again.
+
+**Two smaller fixes found on the way.** The watch loop's first look used to `sleep(100 s)` inline, which also delayed the
+restart check by that much; it is now a deadline (`next`) and the loop keeps its 20 s beat. And the About page's 版本
+came from the uninstall entry's `DisplayVersion`, which the updater never rewrites — it read `0.11.3` while `v0.11.7`
+was installed; `version.txt` is now preferred, with the registry as the fallback.
+
+| File | Change |
+| --- | --- |
+| `common/src/updatecheck.rs` | `request_restart()` / `take_restart_request()` (the request file) |
+| `plugins/rs-shell/src/main.rs` | `desk_up()`, `end_window()`, `restart_shell()`, `poll_restart()`; polled from `supervise()` and the overlay loop |
+| `plugins/topbar/src/update.rs` | `RESTART` message, `started_with()` snapshot, `prompt_restart()`, deadline-based watch loop |
+| `plugins/topbar/src/main.rs` | `update::RESTART` arm in the window procedure |
+| `plugins/rust-settings/src/main.rs` | About › 重启 RustShell (`Cmd::RestartShell`), "点「重启 RustShell」立即生效" wording, `version.txt` first in `shell_version()` |
+
 ## 2026-12-23 — 0.11.7: an update that cannot reach GitHub takes a mirror, and a failed one says why
 
 **What the failures were.** The signed manifest is 116 bytes and usually arrives; the exe it names is 11.9 MB, and on a

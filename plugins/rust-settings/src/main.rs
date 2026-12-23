@@ -151,6 +151,8 @@ enum Cmd {
     /// The About page's own two: look for a newer RustShell now, or run the scheduled task that installs it.
     CheckShell,
     UpdateShell,
+    /// Ends and starts the bar and the desktop, which is what puts files an update installed to use.
+    RestartShell,
     Wallpaper,
     /// Opens Windows' own ClearType tuning wizard (cttune.exe).
     CTune,
@@ -1210,6 +1212,9 @@ fn pages() -> Vec<Page> {
                 Row::Cycle(t!("Последняя версия", "Latest version", ja: "最新バージョン", pt: "Versão mais recente", zh: "最新版本").into(), latest_text, Op::Nop),
                 Row::Item(t!("Проверить обновления", "Check for updates", ja: "更新を確認", pt: "Verificar atualizações", zh: "检查更新").into(), String::new(), Cmd::CheckShell),
                 Row::Now(t!("Обновить сейчас", "Update now", ja: "今すぐ更新", pt: "Atualizar agora", zh: "立即更新").into(), upd_text, Cmd::UpdateShell),
+                // after an install the files are new and the running programs are not: this is the way to apply them
+                // without signing out (the bar offers the same thing when it notices the new version)
+                Row::Item(t!("Перезапустить RustShell", "Restart RustShell", ja: "RustShell を再起動", pt: "Reiniciar o RustShell", zh: "重启 RustShell").into(), String::new(), Cmd::RestartShell),
                 Row::Cycle(t!("Проверять автоматически", "Check automatically", ja: "自動的に確認", pt: "Verificar automaticamente", zh: "自动检查").into(), every_text, Op::Every),
                 Row::Info(t!("Разработчик", "Developer", ja: "開発者", pt: "Desenvolvedor", zh: "开发者").into(), "lijinjie2022".into()),
                 Row::Item(t!("Репозиторий на GitHub", "GitHub repository", ja: "GitHub リポジトリ", pt: "Repositório no GitHub", zh: "GitHub 仓库").into(), "github.com/lijinjie2022/rustshell".into(), Cmd::Link("https://github.com/lijinjie2022/rustshell")),
@@ -2157,11 +2162,11 @@ fn start_update() {
                 let now = rustshell_common::updatecheck::installed().unwrap_or_else(shell_version);
                 note(match stage.as_str() {
                     "done" if before.as_deref() != Some(now.as_str()) => tf!(
-                        "Обновлено до {now}: новые файлы вступят в силу при следующем запуске программ RustShell.",
-                        "Updated to {now}: the new files take effect the next time the RustShell programs start.",
-                        ja: "{now} に更新しました。新しいファイルは RustShell の各プログラムの次回起動時に有効になります。",
-                        pt: "Atualizado para {now}: os novos arquivos passam a valer na próxima vez que os programas da RustShell iniciarem.",
-                        zh: "已更新到 {now}：RustShell 各程序下次启动时生效。"
+                        "Обновлено до {now}: нажмите «Перезапустить RustShell», чтобы применить сразу, иначе файлы вступят в силу при следующем запуске.",
+                        "Updated to {now}: press Restart RustShell to apply it now; otherwise the files take effect the next time the programs start.",
+                        ja: "{now} に更新しました。「RustShell を再起動」で即時に、押さなければ次回起動時に有効になります。",
+                        pt: "Atualizado para {now}: use Reiniciar o RustShell para aplicar agora; senão, os arquivos passam a valer no próximo início.",
+                        zh: "已更新到 {now}：点「重启 RustShell」立即生效，否则各程序下次启动时生效。"
                     ),
                     "done" => tf!("Обновление {now} завершено: менять нечего.", "The update to {now} finished: nothing needed replacing.", ja: "更新 {now} が完了しました。置き換えるものはありませんでした。", pt: "A atualização para {now} terminou: nada precisou ser substituído.", zh: "更新到 {now} 已完成：没有需要替换的文件。"),
                     _ => {
@@ -2197,14 +2202,18 @@ fn start_update() {
     });
 }
 
-/// The installed RustShell's version: the uninstall entry the installer writes, else the file the updater keeps.
+/// The installed RustShell's version: the file the updater rewrites on every install, else the uninstall entry the
+/// installer wrote (which the updater never touches, so after an update it is stale).
 fn shell_version() -> String {
+    let dir = std::env::var("ProgramFiles").map(|p| std::path::PathBuf::from(p).join("RustShell")).unwrap_or_else(|_| std::path::PathBuf::from(r"C:\Program Files\RustShell"));
+    if let Some(v) = std::fs::read_to_string(dir.join("version.txt")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        return v;
+    }
     let v = sys::string(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\RustShell", "DisplayVersion").unwrap_or_default();
     if !v.trim().is_empty() {
         return v.trim().to_string();
     }
-    let dir = std::env::var("ProgramFiles").map(|p| std::path::PathBuf::from(p).join("RustShell")).unwrap_or_else(|_| std::path::PathBuf::from(r"C:\Program Files\RustShell"));
-    std::fs::read_to_string(dir.join("version.txt")).map(|s| s.trim().to_string()).ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "—".into())
+    "—".into()
 }
 
 /// Opens a web page in whatever the system uses for it (the Git link of the About page).
@@ -2344,6 +2353,19 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                     Cmd::UpdateShell => {
                         say(t!("Запуск обновления…", "Starting the update…", ja: "更新を開始しています…", pt: "Iniciando a atualização…", zh: "正在启动更新…").into());
                         start_update(); // follows the scheduled task and shows its progress in the row and the bar
+                        ping();
+                    }
+                    Cmd::RestartShell => {
+                        // rs-shell owns the bar and the desktop: it ends and starts them, this window stays as it is
+                        let out = match rustshell_common::updatecheck::request_restart() {
+                            Ok(()) => {
+                                // the bar and the desktop are back in a couple of seconds: the line goes with them, not stay forever
+                                unsafe { SetTimer(hwnd, 5, 6000, None) };
+                                t!("Перезапуск RustShell…", "Restarting RustShell…", ja: "RustShell を再起動しています…", pt: "Reiniciando o RustShell…", zh: "正在重启 RustShell…").to_string()
+                            }
+                            Err(e) => tf!("Не удалось перезапустить: {e}", "Could not restart: {e}", ja: "再起動できませんでした: {e}", pt: "Não foi possível reiniciar: {e}", zh: "无法重启：{e}"),
+                        };
+                        say(out);
                         ping();
                     }
                     Cmd::Link(url) => open_url(url),
@@ -2740,6 +2762,14 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     refresh_page(hwnd); // the pages whose values change by themselves
                 }
                 SetTimer(hwnd, 2, 4000, None);
+                0
+            }
+            WM_TIMER if wp == 5 => {
+                // the "Restarting RustShell…" line has done its job: the bar and the desktop are back
+                KillTimer(hwnd, 5);
+                let done = t!("Перезапуск RustShell…", "Restarting RustShell…", ja: "RustShell を再起動しています…", pt: "Reiniciando o RustShell…", zh: "正在重启 RustShell…").to_string();
+                APP.with_borrow_mut(|a| if a.msg.as_deref() == Some(done.as_str()) { a.msg = None });
+                InvalidateRect(hwnd, null(), 0);
                 0
             }
             WM_TIMER => {

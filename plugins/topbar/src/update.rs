@@ -12,6 +12,8 @@ use rustshell_common::updatecheck;
 
 /// The bar's window procedure shows the prompt: `lp` is a boxed `(newest, installed)`.
 pub(crate) const READY: u32 = WM_APP + 42;
+/// The files were updated behind this bar's back: `lp` is the boxed version now on disk.
+pub(crate) const RESTART: u32 = WM_APP + 43;
 
 fn prompted_file() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join(r"RustShell\update-prompted.txt"))
@@ -30,25 +32,60 @@ fn set_prompted(v: &str) {
     }
 }
 
+/// The release on disk when this bar started: the updater rewrites `version.txt` when it installs one, so a different
+/// value later means "the files are newer than the code in front of you". Read before the watch thread starts, while the
+/// bar is still being built — not on the thread's first pass 20 s later, when an update could already have landed.
+fn started_with() -> String {
+    updatecheck::installed().unwrap_or_default()
+}
+
+fn restart_prompted_file() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join(r"RustShell\update-restart.txt"))
+}
+
+fn restart_prompted() -> String {
+    restart_prompted_file().and_then(|f| std::fs::read_to_string(f).ok()).map(|s| s.trim().to_string()).unwrap_or_default()
+}
+
+fn set_restart_prompted(v: &str) {
+    if let Some(f) = restart_prompted_file() {
+        if let Some(d) = f.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(f, v);
+    }
+}
+
 /// Starts the look. `hwnd` gets `READY` when there is something to offer.
 pub(crate) fn watch(hwnd: HWND) {
     let h = hwnd as isize; // HWND is not Send: the thread posts to the number
+    let started = started_with();
     std::thread::spawn(move || {
-        let mut last = 0u64;
+        let mut next = 0u64; // when the next look may go online
         loop {
             thread::sleep(std::time::Duration::from_secs(20));
+            // no network: the daily task installs as SYSTEM, and all this notices is that `version.txt` moved. It runs
+            // even when the periodic look is off — installing happened either way, and only a restart puts it to use.
+            let disk = updatecheck::installed().unwrap_or_default();
+            if !disk.is_empty() && !started.is_empty() && disk != started && restart_prompted() != disk {
+                let b = Box::into_raw(Box::new(disk));
+                if unsafe { PostMessageW(h as HWND, RESTART, 0, b as isize) } == 0 {
+                    drop(unsafe { Box::from_raw(b) });
+                }
+            }
             let secs = updatecheck::interval_secs();
             if secs == 0 {
                 continue;
             }
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-            if last == 0 {
+            if next == 0 {
                 // the first look comes a couple of minutes after sign-in (the network is up by then), then every interval
-                thread::sleep(std::time::Duration::from_secs(100.min(secs)));
-            } else if now.saturating_sub(last) < secs {
+                next = now + 100.min(secs);
+            }
+            if now < next {
                 continue;
             }
-            last = now;
+            next = now + secs;
             match updatecheck::check() {
                 Ok(v) => {
                     let cur = updatecheck::installed().unwrap_or_default();
@@ -62,6 +99,28 @@ pub(crate) fn watch(hwnd: HWND) {
                 }
                 Err(_) => updatecheck::record_failure(),
             }
+        }
+    });
+}
+
+/// The prompt after an installed update: the files are in place, the bar and the desktop still run the old code. "Restart"
+/// asks rs-shell (which owns both) through `updatecheck::request_restart`; the bar cannot do it to itself.
+pub(crate) unsafe fn prompt_restart(installed: String) {
+    set_restart_prompted(&installed);
+    let head = Some((null_mut(), "\u{E72C}", format!("RustShell {installed}"), t!("обновление установлено · нужен перезапуск", "the update is installed · a restart applies it", ja: "更新をインストールしました · 再起動で有効になります", pt: "a atualização está instalada · reinicie para aplicar", zh: "更新已安装 · 重启后生效").to_string()));
+    let items = vec![
+        fly::MItem::new(t!("Перезапустить RustShell", "Restart RustShell", ja: "RustShell を再起動", pt: "Reiniciar o RustShell", zh: "立即重启 RustShell")),
+        fly::MItem::new(t!("Позже", "Later", ja: "あとで", pt: "Depois", zh: "稍后")).sep(),
+    ];
+    fly::menu(unsafe { GetSystemMetrics(SM_CXSCREEN) } / 2, head, items, move |i| {
+        if i == 0 {
+            std::thread::spawn(|| {
+                let msg = match updatecheck::request_restart() {
+                    Ok(()) => t!("Перезапуск RustShell…", "Restarting RustShell…", ja: "RustShell を再起動しています…", pt: "Reiniciando o RustShell…", zh: "正在重启 RustShell…").to_string(),
+                    Err(e) => tf!("Не удалось перезапустить: {e}", "Could not restart: {e}", ja: "再起動できませんでした: {e}", pt: "Não foi possível reiniciar: {e}", zh: "无法重启：{e}"),
+                };
+                fly::note(&msg);
+            });
         }
     });
 }

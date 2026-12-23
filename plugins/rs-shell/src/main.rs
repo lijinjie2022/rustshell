@@ -112,6 +112,78 @@ fn find_exe(name: &str) -> PathBuf {
 
 fn bar_up() -> bool { unsafe { !FindWindowW(wide("topbar").as_ptr(), std::ptr::null()).is_null() } }
 
+/// The rust-explorer desktop (class "Progman" so Wallpaper Engine finds it, title "rs-desktop").
+fn desk_up() -> bool { unsafe { !FindWindowW(wide("Progman").as_ptr(), wide("rs-desktop").as_ptr()).is_null() } }
+
+/// Ends the bar or the desktop. The bar gets `WM_CLOSE` first (that is how it quits, and it may have something to save);
+/// the desktop does not, because its own `WM_CLOSE` handler opens the power menu instead of closing (rust-explorer's
+/// `desk()` case), so it is ended straight away. Either way the process is gone when this returns.
+fn end_window(class: &str, title: Option<&str>, graceful: bool) {
+    let t = title.map(wide);
+    let h = unsafe { FindWindowW(wide(class).as_ptr(), t.as_ref().map_or(ptr::null(), |w| w.as_ptr())) };
+    if h.is_null() {
+        return;
+    }
+    if graceful {
+        unsafe { PostMessageW(h, WM_CLOSE, 0, 0) };
+        for _ in 0..20 {
+            thread::sleep(Duration::from_millis(100));
+            if unsafe { IsWindow(h) } == 0 {
+                return;
+            }
+        }
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(h, &mut pid) };
+    if pid != 0 {
+        log(&format!("restart: ending {class} pid {pid}"));
+        rustshell_common::proc::kill(pid);
+        for _ in 0..20 {
+            thread::sleep(Duration::from_millis(100));
+            if unsafe { IsWindow(h) } == 0 {
+                return;
+            }
+        }
+    }
+}
+
+/// Puts the bar and the desktop onto the files the updater installed: both were replaced, neither was restarted. The bar
+/// asks for this after it notices a new release on disk, and Settings › About has a row for it; `restart-shell.txt` is
+/// how the request arrives here (see `updatecheck`), because a window cannot end itself and then start itself.
+fn restart_shell() {
+    log("restart: bar and desktop onto the installed files");
+    end_window("topbar", None, true);
+    end_window("Progman", Some("rs-desktop"), false);
+    // A new window takes a moment to appear, and rs-shell's own watchdog counts a missing desktop too: waiting here, on
+    // the only thread that would restart either of them, is what keeps the restart from turning into a second copy.
+    for _ in 0..50 {
+        if bar_up() && desk_up() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    if !bar_up() {
+        log(&format!("restart: topbar spawn -> {:?}", quiet(find_exe("topbar.exe")).spawn().map(|_| ())));
+    }
+    let desktop = dir().join("rust-explorer.exe");
+    if desktop.exists() && !desk_up() {
+        log(&format!("restart: desktop spawn -> {:?}", quiet(&desktop).arg("--desktop").spawn().map(|_| ())));
+    }
+    for _ in 0..50 {
+        if bar_up() && desk_up() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    log(&format!("restart: still missing (bar {}, desktop {})", bar_up(), desk_up()));
+}
+
+fn poll_restart() {
+    if rustshell_common::updatecheck::take_restart_request() {
+        restart_shell();
+    }
+}
+
 /// Explorer is not the shell, so the dialogs it normally places (Windows' "How do you want to open this file?" chooser,
 /// Properties, ...) can be created at (0,0) or off the monitor and get clipped (#191). Pull a shown top-level window back
 /// inside its monitor when it sticks out. Small windows only, so a maximized or full-screen one is never touched.
@@ -244,6 +316,7 @@ fn hotkey_loop() {
 fn supervise() {
     let (mut starts, mut since, mut misses) = (0, Instant::now(), 0);
     loop {
+        poll_restart();
         unsafe { EnumWindows(Some(park), 0) };
         if bar_up() { misses = 0; } else { misses += 1; }
         if misses >= 6 { // ~6 s: the loop ticks every second now
@@ -383,6 +456,7 @@ fn overlay_watch(replace: bool, desktop: PathBuf, up: impl Fn() -> bool) {
     let (mut starts, mut misses, mut dmiss, mut stable, mut killed, mut runtime) = (0, 0, 0, 0, false, false);
     let began = Instant::now();
     loop {
+        poll_restart();
         // a second between looks until the system's shell is gone (#207: Explorer's desktop showed for 90 s at every logon),
         // then the old, calm pace
         let quick = !killed && began.elapsed() < ADOPT_WAIT;

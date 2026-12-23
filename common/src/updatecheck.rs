@@ -121,6 +121,36 @@ pub fn apply() -> Result<(), String> {
     if r.success() { Ok(()) } else { Err(format!("schtasks /run /tn {TASK}: {r}")) }
 }
 
+// ---------- taking an installed release into use without a reboot ----------
+//
+// The updater replaces files, never processes: the bar and the desktop keep running the code they were started with
+// until somebody starts them again. Rs-shell owns both (it is what starts and revives them), so a restart is asked for
+// through a file rather than done by the program that wants it — a bar cannot end itself and then start itself.
+
+fn restart_file() -> Option<PathBuf> {
+    dir().map(|d| d.join("restart-shell.txt"))
+}
+
+/// Asks rs-shell to end and start the bar and the desktop, which is what puts the installed files to use.
+pub fn request_restart() -> Result<(), String> {
+    let f = restart_file().ok_or("no %ProgramData%")?;
+    if let Some(d) = f.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    std::fs::write(&f, now().to_string()).map_err(|e| format!("{}: {e}", f.display()))
+}
+
+/// True once for the shell that sees the request: the file goes away, so a later start does not restart again.
+pub fn take_restart_request() -> bool {
+    match restart_file() {
+        Some(f) if f.exists() => {
+            let _ = std::fs::remove_file(&f);
+            true
+        }
+        _ => false,
+    }
+}
+
 // ---------- what the updater is doing, for the Settings window to show while it runs ----------
 //
 // The launcher's `autoupdate` writes `update-progress.txt` after every step: `stage name bytes total seconds`. The stage

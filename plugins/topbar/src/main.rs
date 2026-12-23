@@ -249,6 +249,8 @@ thread_local! {
     static SWWND: Cell<HWND> = const { Cell::new(null_mut()) }; // the Alt+Tab switcher
     static SW: RefCell<(Vec<HWND>, usize)> = const { RefCell::new((Vec::new(), 0)) }; // its windows (z-order) and selection
     static TIP: RefCell<String> = const { RefCell::new(String::new()) };
+    static TIP_DUE: Cell<u64> = const { Cell::new(0) }; // when the tip on screen has had its time (ms clock)
+    static TIP_DOCK: Cell<bool> = const { Cell::new(false) }; // the tip on screen is a dock label, not a bar tip
     static PINS: RefCell<Vec<Pin>> = const { RefCell::new(Vec::new()) };
     static BTNS: RefCell<Vec<Btn>> = const { RefCell::new(Vec::new()) }; // [0] is always Start (pin None, no wins)
     static BUTTON_ORDER: RefCell<Vec<DragButton>> = const { RefCell::new(Vec::new()) };
@@ -590,6 +592,19 @@ unsafe fn tip_size(s: &str) -> (i32, i32) {
     (r.right + sc(16), r.bottom + sc(10))
 }
 
+/// Shows `s` in a small rounded popup above the bar, centered on screen x `cx`, and takes it down again after `ms`. The
+/// deadline instead of a bare `SetTimer` because a timer left over from the previous tip is pumped as soon as this one
+/// goes up, and that empty tick used to hide the new tip before it was ever painted.
+pub(crate) unsafe fn show_tip_ms(s: String, cx: i32, ms: u32) {
+    show_tip(s, cx);
+    let bar = BAR.load(Relaxed) as HWND;
+    if bar.is_null() {
+        return;
+    }
+    TIP_DUE.set(now_ms() + ms as u64);
+    SetTimer(bar, 6, ms, None);
+}
+
 /// Shows `s` in a small rounded popup above the bar, centered on screen x `cx`.
 unsafe fn show_tip(s: String, cx: i32) {
     let tw = TIPWND.get();
@@ -598,6 +613,7 @@ unsafe fn show_tip(s: String, cx: i32) {
     }
     let (w, h) = tip_size(&s);
     TIP.set(s);
+    TIP_DOCK.set(false);
     SetWindowRgn(tw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(8), rr(8)), 1);
     if vert() {
         let y = (cx - h / 2).min(GetSystemMetrics(SM_CYSCREEN) - h - sc(4)).max(sc(4));
@@ -619,6 +635,7 @@ pub(crate) unsafe fn dock_tip(s: String, cx: i32, bottom: i32) {
     }
     let (w, h) = tip_size(&s);
     TIP.set(s);
+    TIP_DOCK.set(true);
     SetWindowRgn(tw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(8), rr(8)), 1);
     let x = (cx - w / 2).clamp(sc(4), (GetSystemMetrics(SM_CXSCREEN) - w - sc(4)).max(sc(4)));
     let y = (bottom - h).max(sc(4));
@@ -626,12 +643,17 @@ pub(crate) unsafe fn dock_tip(s: String, cx: i32, bottom: i32) {
     InvalidateRect(tw, null(), 1);
 }
 
-/// Takes the dock's label off the screen. The popup is the bar's own, so this is only ever called for a label the dock put up.
+/// Takes the dock's label off the screen. The popup is the bar's own, so this only ever acts on a label the dock put up:
+/// a bar tip (the screenshot notice, the volume read-out) must survive the dock's hover timer.
 pub(crate) unsafe fn hide_dock_tip() {
+    if !TIP_DOCK.get() {
+        return;
+    }
     let tw = TIPWND.get();
     if !tw.is_null() && IsWindowVisible(tw) != 0 {
         ShowWindow(tw, SW_HIDE);
     }
+    TIP_DOCK.set(false);
 }
 
 // ---------- Alt+Tab switcher: a grid of the open windows with live previews, most recently used first (#92) ----------
@@ -841,6 +863,9 @@ unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 
 unsafe fn hide_tip(bar: HWND) {
     KillTimer(bar, 2);
+    KillTimer(bar, 6);
+    TIP_DUE.set(0);
+    TIP_DOCK.set(false);
     ShowWindow(TIPWND.get(), SW_HIDE);
 }
 
@@ -4116,7 +4141,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
             }
         }
-        WM_TIMER if wp == 6 => hide_tip(hwnd), // the volume readout after a wheel turn
+        WM_TIMER if wp == 6 => {
+            // a tick that was already due before the tip on screen went up must not take it down again
+            let due = TIP_DUE.get();
+            let now = now_ms();
+            if now < due {
+                SetTimer(hwnd, 6, (due - now).min(u32::MAX as u64) as u32, None);
+            } else {
+                hide_tip(hwnd); // the volume readout after a wheel turn, a screenshot's notice
+            }
+        }
         WM_TIMER if wp == 3 => fs_update(hwnd),
         WM_TIMER if wp == 7 => {
             KillTimer(hwnd, 7);
@@ -4151,7 +4185,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         TILE_WINDOWS => tile_windows(),
         ALT_UP if wp == 2 => alt_close(),
         ALT_UP => alt_done(wp == 1),
-        SNIP if wp == 1 => screenshot_notice(hwnd),
+        // PrtSc: the snipper, as Windows 11 opens it — the toolbar first, the pixels on a click (see clip.rs)
+        SNIP if wp == 1 => clip::start(),
         SNIP if wp == 2 => clip_notice(hwnd),
         SNIP => clip::start(),
         VOLKEY => {
@@ -4183,6 +4218,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             // the look found a newer release: offer it (lp is the boxed (newest, installed))
             let (v, cur) = *Box::from_raw(lp as *mut (String, String));
             update::prompt(v, cur);
+        }
+        update::RESTART => {
+            // the updater put a newer release in place behind this bar's back: offer to restart onto it
+            let v = *Box::from_raw(lp as *mut String);
+            update::prompt_restart(v);
         }
         TAKE_NOW => {
             // a window has just grown onto the screen (move_event): it hands its bar over right now, in this very pass
