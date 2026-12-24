@@ -4,6 +4,22 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-24 — 0.12.05: the calendar was drawn twice as large as its panel on a scaled display
+
+**What a user saw.** On a Windows 11 laptop (display scaling 125 %) the month in the clock panel came apart: the day
+numbers and their lunar lines spread out past the right edge — the Saturday and Sunday columns were gone — the last week
+was drawn below the "Notifications" heading, and today's accent square sat on a day that was not today. The same build on
+a Windows 10 desktop at 100 % was correct.
+
+**Why.** `r()` already multiplies its four arguments by the display scale. `cell_of` hands the painter a cell that has
+been through it, so building the number's rect with `r(cell.left, cell.top + 3, …)` scaled it a second time: at 100 %
+(scale 1.0) that is the identity and nothing showed; at 125 % the whole grid was laid out at 1.56× inside its own panel
+and clipped, while the headers, the rule and the accent square, which use each rect once, stayed put.
+
+**The fix.** `day_num` and `day_lunar` build both rects from the cell's own edges and add only `sc()`-ed offsets, so the
+cell is scaled exactly once. A unit test lays out December 2026 at 150 % and asserts every number keeps its column and
+every cell and its two lines stay inside the panel.
+
 ## 2026-12-24 — 0.12.04: an install put the exes back but not the logon wiring
 
 **What a user saw.** After the 0.12.03 fix was installed on the machine that had been looping, RustShell ran, but the

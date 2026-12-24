@@ -699,6 +699,23 @@ fn note_x(w: i32, i: i32) -> RECT {
     r(w - 48, CAL_H + 48 + 56 * i, w - 20, CAL_H + 76 + 56 * i)
 }
 
+/// The rect a day's number is drawn in: the top of its cell, with the room under it left to the lunar line. The cell
+/// arrives already scaled (r() made it), so only the offsets may go through sc(): passing the cell itself through r()
+/// again scaled it twice, which is invisible at 100 % and threw the whole month off the panel at 125 % and 150 %.
+fn day_num(cell: RECT, zh: bool) -> RECT {
+    if zh {
+        RECT { top: cell.top + sc(3), bottom: cell.top + sc(22), ..cell }
+    } else {
+        cell
+    }
+}
+
+/// The lunar line under a day's number: the bottom of the same cell, two pixels wider on each side so a festival's name
+/// is not cut.
+fn day_lunar(cell: RECT) -> RECT {
+    RECT { left: cell.left - sc(2), top: cell.top + sc(20), right: cell.right + sc(2), bottom: cell.top + sc(39) }
+}
+
 fn size(k: Kind) -> (i32, i32) {
     match k {
         Kind::Quick => (360, 252 + 84 + MEDIA_H + 44 * sliders()),
@@ -1848,8 +1865,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             SelectObject(dc, f_txt);
             for d in 1..=dim {
                 let cell = cell_of(d);
-                let num = if zh { r(cell.left, cell.top + 3, cell.right, cell.top + 22) } else { cell };
-                text(dc, &d.to_string(), num, if today(d) { pal().bg } else { pal().text }, DT_CENTER);
+                text(dc, &d.to_string(), day_num(cell, zh), if today(d) { pal().bg } else { pal().text }, DT_CENTER);
             }
             if zh {
                 SelectObject(dc, f_tiny);
@@ -1857,7 +1873,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     let cell = cell_of(d);
                     let (s, fest) = crate::lunar::cell(y, m as u32, d as u32);
                     let ink = if today(d) { pal().bg } else if fest { mix(pal().dim, pal().text, 0.75) } else { pal().dim };
-                    text(dc, &s, r(cell.left - 2, cell.top + 20, cell.right + 2, cell.top + 39), ink, DT_CENTER);
+                    text(dc, &s, day_lunar(cell), ink, DT_CENTER);
                 }
             }
             // notifications
@@ -2536,7 +2552,7 @@ mod tile_glide_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{flip_layout, score, init, is_open, toggle, close_now, Kind, FLY, FH, GetModuleHandleW, SetProcessDPIAware, null, null_mut, DestroyWindow, IsWindow};
+    use super::{flip_layout, score, init, is_open, toggle, close_now, Kind, FLY, FH, r, sc, size, day_num, day_lunar, CAL_H, CAL_ROW, GetModuleHandleW, SetProcessDPIAware, null, null_mut, DestroyWindow, IsWindow};
 
     #[test]
     fn layout_flip_both_ways() {
@@ -2568,6 +2584,53 @@ mod tests {
             toggle(Kind::Start);
             assert!(is_open(Kind::Start) && IsWindow(FH.get()) != 0, "the press opens a real panel");
             close_now();
+        }
+    }
+
+    /// The calendar's number and lunar rects must stay inside the cell they are handed. The cell is already scaled (r()
+    /// made it), so a second pass through r() scaled it twice: invisible at 100 %, the whole month pushed off the panel
+    /// and the numbers into the notifications at 125 % and 150 %, which is what a Win11 laptop at 125 % showed.
+    #[test]
+    fn the_day_rects_offset_a_scaled_cell_once() {
+        let prev = crate::SCALE.get();
+        crate::SCALE.set(1.5);
+        let cell = r(18, 84, 60, 124); // exactly what cell_of hands the painter
+        let (num, lunar) = (day_num(cell, true), day_lunar(cell));
+        crate::SCALE.set(prev);
+        assert_eq!((num.left, num.right), (cell.left, cell.right));
+        assert_eq!(num.top, cell.top + 4);
+        assert_eq!((lunar.left, lunar.right), (cell.left - 3, cell.right + 3));
+        assert!(
+            num.bottom <= cell.bottom && lunar.bottom <= cell.bottom,
+            "cell {},{},{},{} num bottom {} lunar bottom {}",
+            cell.left,
+            cell.top,
+            cell.right,
+            cell.bottom,
+            num.bottom,
+            lunar.bottom
+        );
+        let whole = day_num(cell, false); // no lunar line: the number owns the whole cell
+        assert_eq!((whole.left, whole.top, whole.right, whole.bottom), (cell.left, cell.top, cell.right, cell.bottom));
+
+        // the real grid: December 2026 starts on a Tuesday and needs five rows, every cell and its two lines inside the panel
+        crate::SCALE.set(1.5);
+        let (pw, cal_h, step) = (sc(size(Kind::Cal).0), sc(CAL_H), sc(22));
+        let mut cells = vec![];
+        for d in 0..31 {
+            let (col, row) = ((1 + d) % 7, (1 + d) / 7);
+            cells.push(r(18 + 42 * col, 84 + CAL_ROW * row, 60 + 42 * col, 84 + CAL_ROW * row + 40));
+        }
+        let mut nums = vec![];
+        for cell in cells {
+            nums.push((cell, day_num(cell, true), day_lunar(cell)));
+        }
+        crate::SCALE.set(prev);
+        for (cell, num, lunar) in nums {
+            assert!(cell.left >= 0 && cell.right <= pw && cell.bottom <= cal_h, "cell {},{},{}", cell.left, cell.top, cell.bottom);
+            assert!(num.left == cell.left && num.right == cell.right, "the number stays in its column");
+            assert_eq!(num.bottom, cell.top + step);
+            assert!(lunar.bottom <= cell.bottom, "the lunar line stays in its row");
         }
     }
 
