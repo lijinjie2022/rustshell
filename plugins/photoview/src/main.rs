@@ -2,7 +2,8 @@
 // photoview [picture]   Fast picture viewer (WIC decoder, GDI window). The other pictures of the folder are one key away.
 // Left/Right, Space, Backspace, PgUp/PgDn: previous / next    Home/End: first / last    wheel: zoom    drag: pan
 // double click, F: fit <-> 100%    1: 100%    Del: to the Recycle Bin    Esc: close
-// H / V: flip left-right / top-down    R: back to the file as it is    C: copy    W: set as desktop background
+// H / V: flip left-right / top-down    [ / ]: turn a quarter of a right angle to the left / right    R: back to the file
+// C: copy    W: set as desktop background
 // right click: the same actions as a menu
 // toolbar: the same actions as buttons; a plate under the button the pointer rests on says what it does and its key, and the
 // status line under the picture says what the last action did, and otherwise the format, size, resolution and place in the
@@ -47,6 +48,8 @@ const MENU_RESET: usize = 3;
 const MENU_COPY: usize = 4;
 const MENU_WALLPAPER: usize = 5;
 const MENU_DELETE: usize = 6;
+const MENU_ROT_L: usize = 7; // a quarter of a right angle to the left, per press
+const MENU_ROT_R: usize = 8;
 /// Actions the toolbar offers that the menu does not: walking the folder and zooming.
 const CMD_PREV: usize = 10;
 const CMD_NEXT: usize = 11;
@@ -58,7 +61,7 @@ const CMD_ONE: usize = 15;
 /// The toolbar, left to right; `None` is a separator between groups. The pictures are Segoe Fluent Icons (the same code
 /// points in Segoe MDL2 Assets on Windows 10), except the two flip arrows, which come from Segoe UI Symbol: the icon font has
 /// no vertical one, and a pair has to match.
-const TOOLBAR: [Option<(usize, &str)>; 16] = [
+const TOOLBAR: [Option<(usize, &str)>; 18] = [
     Some((CMD_PREV, "\u{E76B}")),
     Some((CMD_NEXT, "\u{E76C}")),
     None,
@@ -69,6 +72,8 @@ const TOOLBAR: [Option<(usize, &str)>; 16] = [
     None,
     Some((MENU_FLIP_H, "\u{2B0C}")),
     Some((MENU_FLIP_V, "\u{2B0D}")),
+    Some((MENU_ROT_L, "\u{21BA}")),
+    Some((MENU_ROT_R, "\u{21BB}")),
     Some((MENU_RESET, "\u{E81C}")),
     None,
     Some((MENU_COPY, "\u{E8C8}")),
@@ -84,6 +89,10 @@ struct App {
     files: Vec<PathBuf>,
     idx: usize,
     img: Option<decode::Img>,
+    orig: Option<decode::Img>, // the file's own pixels; every flip and turn is made from these, never from the last one
+    fsh: bool,                 // shown mirrored left to right
+    fsv: bool,                 // shown mirrored top to bottom
+    rot: i32,                  // degrees turned to the left, in steps of 45: 0..315
     note: String,
     zoom: Option<f64>, // None = fit
     off: (f64, f64),
@@ -134,7 +143,9 @@ fn open(hwnd: HWND, path: &Path) {
 
 fn load(hwnd: HWND) {
     let Some(path) = APP.with_borrow_mut(|a| {
-        (a.zoom, a.off, a.flipped) = (None, (0.0, 0.0), false); // a new picture starts the way the file is
+        // a new picture starts the way the file is: no flipping, no turning, and nothing left of the last one
+        (a.zoom, a.off, a.flipped) = (None, (0.0, 0.0), false);
+        (a.orig, a.fsh, a.fsv, a.rot) = (None, false, false, 0);
         a.note = "...".into();
         a.files.get(a.idx).cloned()
     }) else {
@@ -240,6 +251,8 @@ fn hint(id: usize) -> String {
         MENU_FLIP_H => rustshell_common::t!("Отразить слева направо  H", "Flip left to right  H", ja: "左右に反転  H", pt: "Inverter da esquerda para a direita  H", zh: "左右翻转  H"),
         MENU_FLIP_V => rustshell_common::t!("Отразить сверху вниз  V", "Flip top to bottom  V", ja: "上下に反転  V", pt: "Inverter de cima para baixo  V", zh: "上下翻转  V"),
         MENU_RESET => rustshell_common::t!("Как в файле  R", "Back to the file  R", ja: "ファイルのまま  R", pt: "Como no arquivo  R", zh: "恢复原图  R"),
+        MENU_ROT_L => rustshell_common::t!("Повернуть влево на 45°  [", "Turn left 45°  [", ja: "左へ 45° 回す  [", pt: "Girar 45° à esquerda  [", zh: "向左转 45°  ["),
+        MENU_ROT_R => rustshell_common::t!("Повернуть вправо на 45°  ]", "Turn right 45°  ]", ja: "右へ 45° 回す  ]", pt: "Girar 45° à direita  ]", zh: "向右转 45°  ]"),
         MENU_COPY => rustshell_common::t!("Копировать  C", "Copy to clipboard  C", ja: "クリップボードにコピー  C", pt: "Copiar  C", zh: "复制到剪贴板  C"),
         MENU_WALLPAPER => rustshell_common::t!("На рабочий стол  W", "Set as desktop background  W", ja: "デスクトップの背景に設定  W", pt: "Definir como plano de fundo  W", zh: "设为桌面背景  W"),
         MENU_DELETE => rustshell_common::t!("В корзину  Del", "Delete  Del", ja: "ごみ箱へ  Del", pt: "Excluir  Del", zh: "删除到回收站  Del"),
@@ -267,12 +280,15 @@ fn status(a: &App, cw: i32, ch: i32) -> (String, String) {
     let fmt = p.extension().map(|e| e.to_string_lossy().to_ascii_uppercase()).unwrap_or_default();
     let bytes = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
     let mut left = format!("{fmt}  ·  {}", human(bytes));
-    if let Some(i) = &a.img {
+    // the file's own size, not the canvas a turn has grown it into: what the picture is beats what the window holds
+    if let Some(i) = a.orig.as_ref().or(a.img.as_ref()) {
         left.push_str(&format!("  ·  {} × {}", i.w, i.h));
     }
     if a.flipped {
         left.push_str("  ·  ");
-        left.push_str(rustshell_common::t!("отражено, файл не изменён", "flipped, file untouched", ja: "反転・ファイルはそのまま", pt: "invertido, arquivo intacto", zh: "已翻转，文件未改动"));
+        left.push_str(&turned_note(a));
+        left.push_str("  ·  ");
+        left.push_str(rustshell_common::t!("файл не изменён", "file untouched", ja: "ファイルはそのまま", pt: "arquivo intacto", zh: "文件未改动"));
     }
     let zoom = view(a, picture(a, cw, ch)).map_or(String::new(), |(z, _, _)| format!("{:.0}%", z * 100.0));
     let right = format!("{}/{}  ·  {zoom}", a.idx + 1, a.files.len());
@@ -478,11 +494,9 @@ fn toast(hwnd: HWND, s: &str) {
     unsafe { InvalidateRect(hwnd, null(), 0) };
 }
 
-/// Turns the picture over in place: the file is not touched, and a copy or the wallpaper follows what is on screen. Rows are
-/// swapped whole top-to-bottom, and a row is rebuilt mirrored through one scratch row, so a phone photo of 12 MP costs
-/// milliseconds rather than a decode.
-fn mirror(a: &mut App, side: bool, up: bool) {
-    let Some(i) = a.img.as_mut() else { return };
+/// Mirrors `i` in place. Rows are swapped whole top-to-bottom, and a row is rebuilt through one scratch row, so a phone photo of
+/// 12 MP costs milliseconds rather than a decode.
+fn mirror(i: &mut decode::Img, side: bool, up: bool) {
     let (w, h) = (i.w as usize, i.h as usize);
     if side {
         let mut row = vec![0u8; w * 4];
@@ -503,7 +517,97 @@ fn mirror(a: &mut App, side: bool, up: bool) {
             t.swap_with_slice(&mut rest[b..b + w * 4]);
         }
     }
-    a.flipped = true;
+}
+
+/// Puts the picture on screen the way the user has turned it: the file's pixels, mirrored and then rotated, always from the file
+/// itself rather than from the last version on screen, so eight quarter turns do not soften it and the canvas does not creep
+/// outwards one turn at a time.
+fn bake(a: &mut App) {
+    let Some(src) = a.orig.as_ref() else { return };
+    let mut img = src.clone();
+    if a.fsh || a.fsv {
+        mirror(&mut img, a.fsh, a.fsv);
+    }
+    if a.rot % 360 != 0 {
+        img = turned(&img, a.rot as f64, bgr(field()));
+    }
+    a.flipped = a.fsh || a.fsv || a.rot % 360 != 0;
+    a.img = Some(img);
+}
+
+/// `src` turned `deg` degrees to the left (counter-clockwise on screen), in a canvas large enough to hold it, with what falls
+/// outside the old picture filled in `bg`. Quarter turns move whole pixels and lose nothing; every other angle is resampled
+/// bilinearly, and near an edge the missing part counts as `bg`, so the cut is smooth against the canvas instead of jagged.
+fn turned(src: &decode::Img, deg: f64, bg: [u8; 3]) -> decode::Img {
+    let (w, h) = (src.w as usize, src.h as usize);
+    let (sin, cos) = deg.to_radians().sin_cos();
+    let q = (((deg as i32 % 360) + 360) % 360) / 90; // 1 = a quarter to the left, when the angle is a quarter turn
+    let exact = (deg as i32) % 90 == 0;
+    // a quarter turn asks for the two sides swapped outright: a cosine of 6e-17 would otherwise round 480 up to 481 and the
+    // canvas would hold a row and a column of nothing
+    let (nw, nh) = if exact {
+        match q {
+            1 | 3 => (h, w),
+            _ => (w, h),
+        }
+    } else {
+        (((w as f64 * cos).abs() + (h as f64 * sin).abs()).ceil() as usize, ((w as f64 * sin).abs() + (h as f64 * cos).abs()).ceil() as usize)
+    };
+    let mut out = vec![0u8; nw * nh * 4];
+    let (cx, cy, ncx, ncy) = (w as f64 / 2.0, h as f64 / 2.0, nw as f64 / 2.0, nh as f64 / 2.0);
+    for y in 0..nh {
+        for x in 0..nw {
+            let o = (y * nw + x) * 4;
+            if exact {
+                let (sx, sy) = match q {
+                    1 => (w - 1 - y, x),
+                    2 => (w - 1 - x, h - 1 - y),
+                    3 => (y, h - 1 - x),
+                    _ => (x, y),
+                };
+                out[o..o + 4].copy_from_slice(&src.bgra[(sy * w + sx) * 4..(sy * w + sx) * 4 + 4]);
+                continue;
+            }
+            // the source point of this destination pixel: the rotation undone, in coordinates whose origin is the centre
+            let (dx, dy) = (x as f64 + 0.5 - ncx, y as f64 + 0.5 - ncy);
+            let (u, v) = (cos * dx + sin * dy + cx - 0.5, -sin * dx + cos * dy + cy - 0.5);
+            let (x0, y0) = (u.floor(), v.floor());
+            let (fx, fy) = (u - x0, v - y0);
+            let at = |ix: f64, iy: f64, c: usize| -> f64 {
+                if ix < 0.0 || iy < 0.0 || ix >= w as f64 || iy >= h as f64 {
+                    bg[c] as f64
+                } else {
+                    src.bgra[((iy as usize) * w + ix as usize) * 4 + c] as f64
+                }
+            };
+            for c in 0..3 {
+                let top = at(x0, y0, c) * (1.0 - fx) + at(x0 + 1.0, y0, c) * fx;
+                let bottom = at(x0, y0 + 1.0, c) * (1.0 - fx) + at(x0 + 1.0, y0 + 1.0, c) * fx;
+                out[o + c] = (top * (1.0 - fy) + bottom * fy).round().clamp(0.0, 255.0) as u8;
+            }
+            out[o + 3] = 255;
+        }
+    }
+    decode::Img { w: nw as i32, h: nh as i32, bgra: out }
+}
+
+/// What has been done to the picture on screen, word for word, for the status line: an empty string when it stands as the file
+/// has it. A turn is named by the shorter way round — 315° to the left is 45° to the right, which is how a person says it.
+fn turned_note(a: &App) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let r = a.rot % 360;
+    if r != 0 {
+        let (deg, right) = if r > 180 { (360 - r, true) } else { (r, false) };
+        let word = if right { rustshell_common::t!("Вправо", "To the right", ja: "右へ", pt: "Para a direita", zh: "向右") } else { rustshell_common::t!("Влево", "To the left", ja: "左へ", pt: "Para a esquerda", zh: "向左") };
+        parts.push(format!("{word} {deg}°"));
+    }
+    if a.fsh {
+        parts.push(rustshell_common::t!("Отражено слева направо", "Mirrored left to right", ja: "左右に反転", pt: "Invertido na horizontal", zh: "已左右翻转").into());
+    }
+    if a.fsv {
+        parts.push(rustshell_common::t!("Отражено сверху вниз", "Mirrored top to bottom", ja: "上下に反転", pt: "Invertido na vertical", zh: "已上下翻转").into());
+    }
+    parts.join("  ·  ")
 }
 
 /// The picture on screen as the bytes of a 32-bit BMP's body: a BITMAPINFOHEADER and then the rows bottom-up. This is exactly
@@ -665,12 +769,32 @@ unsafe fn action(hwnd: HWND, id: usize) {
             if empty {
                 return;
             }
-            APP.with_borrow_mut(|a| mirror(a, id == MENU_FLIP_H, id == MENU_FLIP_V));
+            APP.with_borrow_mut(|a| {
+                if id == MENU_FLIP_H {
+                    a.fsh = !a.fsh;
+                } else {
+                    a.fsv = !a.fsv;
+                }
+                bake(a);
+            });
             unsafe { InvalidateRect(hwnd, null(), 0) };
             toast(hwnd, if id == MENU_FLIP_H { rustshell_common::t!("Отражено слева направо", "Flipped left to right", ja: "左右に反転しました", pt: "Invertido da esquerda para a direita", zh: "已左右翻转") } else { rustshell_common::t!("Отражено сверху вниз", "Flipped top to bottom", ja: "上下に反転しました", pt: "Invertido de cima para baixo", zh: "已上下翻转") });
         }
+        MENU_ROT_L | MENU_ROT_R => {
+            let empty = APP.with_borrow(|a| a.img.is_none());
+            if empty {
+                return;
+            }
+            APP.with_borrow_mut(|a| {
+                a.rot = (a.rot + if id == MENU_ROT_L { 45 } else { -45 }).rem_euclid(360);
+                bake(a);
+            });
+            unsafe { InvalidateRect(hwnd, null(), 0) };
+            let word = if id == MENU_ROT_L { rustshell_common::t!("Влево", "To the left", ja: "左へ", pt: "Para a esquerda", zh: "已向左转") } else { rustshell_common::t!("Вправо", "To the right", ja: "右へ", pt: "Para a direita", zh: "已向右转") };
+            toast(hwnd, &format!("{word} 45°"));
+        }
         MENU_RESET => {
-            APP.with_borrow_mut(|a| a.flipped = false);
+            APP.with_borrow_mut(|a| (a.fsh, a.fsv, a.rot) = (false, false, 0));
             load(hwnd); // straight from the file again: no flipping back, and no guessing what the file looked like
             toast(hwnd, rustshell_common::t!("Как в файле", "Back to the file", ja: "ファイルのまま", pt: "Como no arquivo", zh: "已恢复原图"));
         }
@@ -696,6 +820,8 @@ unsafe fn context_menu(hwnd: HWND, x: i32, y: i32) {
         };
         add(MENU_FLIP_H, rustshell_common::t!("Отразить слева направо\tH", "Flip left to right\tH", ja: "左右に反転\tH", pt: "Inverter da esquerda para a direita\tH", zh: "左右翻转\tH").into(), flag(MENU_FLIP_H));
         add(MENU_FLIP_V, rustshell_common::t!("Отразить сверху вниз\tV", "Flip top to bottom\tV", ja: "上下に反転\tV", pt: "Inverter de cima para baixo\tV", zh: "上下翻转\tV").into(), flag(MENU_FLIP_V));
+        add(MENU_ROT_L, rustshell_common::t!("Повернуть влево на 45°\t[", "Turn left 45°\t[", ja: "左へ 45° 回す\t[", pt: "Girar 45° à esquerda\t[", zh: "向左转 45°\t[").into(), flag(MENU_ROT_L));
+        add(MENU_ROT_R, rustshell_common::t!("Повернуть вправо на 45°\t]", "Turn right 45°\t]", ja: "右へ 45° 回す\t]", pt: "Girar 45° à direita\t]", zh: "向右转 45°\t]").into(), flag(MENU_ROT_R));
         add(MENU_RESET, rustshell_common::t!("Как в файле\tR", "Back to the file\tR", ja: "ファイルのまま\tR", pt: "Como no arquivo\tR", zh: "恢复原图\tR").into(), flag(MENU_RESET));
         add(MENU_COPY, rustshell_common::t!("Копировать\tC", "Copy to clipboard\tC", ja: "クリップボードにコピー\tC", pt: "Copiar para a área de transferência\tC", zh: "复制到剪贴板\tC").into(), flag(MENU_COPY));
         add(MENU_WALLPAPER, rustshell_common::t!("На рабочий стол\tW", "Set as desktop background\tW", ja: "デスクトップの背景に設定\tW", pt: "Definir como plano de fundo\tW", zh: "设为桌面背景\tW").into(), flag(MENU_WALLPAPER));
@@ -730,7 +856,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 };
                 let (f, small) = (mk(rustshell_common::style::sans_face(), 18, 400), mk(rustshell_common::style::sans_face(), 12, 400));
                 let label = mk(rustshell_common::style::sans_face(), 13, 400);
-                let (icon, sym) = (mk(rustshell_common::style::icon_face(), 18, 400), mk("Segoe UI Symbol", 19, 400));
+                let (icon, sym) = (mk(rustshell_common::style::icon_face(), 18, 400), mk("Segoe UI Symbol", 21, 400)); // a symbol glyph sits smaller in its em box than an icon one
                 APP.with_borrow_mut(|a| (a.dpi, a.font, a.small, a.label, a.icon, a.sym) = (dpi, f, small, label, icon, sym));
                 DragAcceptFiles(hwnd, 1);
                 0
@@ -756,7 +882,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 let (g, r) = *Box::from_raw(lp as *mut (u32, Result<decode::Img, String>));
                 if g == GEN.load(Relaxed) {
                     APP.with_borrow_mut(|a| match r {
-                        Ok(i) => (a.img, a.note) = (Some(i), String::new()),
+                        Ok(i) => {
+                            a.orig = Some(i.clone()); // kept as the file has it, so a flip or a turn is always made from it
+                            (a.img, a.note) = (Some(i), String::new());
+                        }
                         Err(e) => (a.img, a.note) = (None, rustshell_common::tf!("Не удалось открыть это изображение: {}", "Cannot open this picture: {}", ja: "この画像を開けません: {}", pt: "Não foi possível abrir esta imagem: {}", zh: "无法打开这张图片：{}", e)),
                     });
                     InvalidateRect(hwnd, null(), 0);
@@ -869,11 +998,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         APP.with_borrow_mut(|a| (a.zoom, a.off) = (if k == b'1' as u16 { Some(1.0) } else { None }, (0.0, 0.0)));
                         InvalidateRect(hwnd, null(), 0);
                     }
-                    // the actions of the right click menu, on keys: flip, back to the file, copy, wallpaper
-                    k if k == b'H' as u16 || k == b'V' as u16 || k == b'R' as u16 || k == b'C' as u16 || k == b'W' as u16 => {
+                    // the actions of the right click menu, on keys: flip, turn, back to the file, copy, wallpaper
+                    k if k == b'H' as u16 || k == b'V' as u16 || k == b'R' as u16 || k == b'C' as u16 || k == b'W' as u16 || k == VK_OEM_4 || k == VK_OEM_6 => {
                         let id = match k {
                             x if x == b'H' as u16 => MENU_FLIP_H,
                             x if x == b'V' as u16 => MENU_FLIP_V,
+                            x if x == VK_OEM_4 => MENU_ROT_L,
+                            x if x == VK_OEM_6 => MENU_ROT_R,
                             x if x == b'R' as u16 => MENU_RESET,
                             x if x == b'C' as u16 => MENU_COPY,
                             _ => MENU_WALLPAPER,

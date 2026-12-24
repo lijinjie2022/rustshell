@@ -48,15 +48,22 @@ gives the file), and a flipped picture is written out (`%LOCALAPPDATA%\rs-shell\
 background, which is otherwise handed to Windows as the original file. Every action says what it did in a short line for a
 moment, because a copy makes no sound and a flip is invisible on a symmetrical picture.
 
+A picture can also be turned, a quarter of a right angle at a time: `[` and `]`, or the two curved arrows in the toolbar, or
+the menu. Every turn is made from the pixels the file was decoded into, not from the last version on screen, so eight presses
+come back to where it started, crisp, without a layer of resampling and without a canvas that creeps outwards; the quarter
+turns move whole pixels and lose nothing, a 45° step is resampled once, and the canvas grows to hold the corners, which are
+filled with the style's background. The status line names what has been done ("45° to the left", "mirrored left to right",
+"file untouched") and keeps reporting the file's own resolution, not the size of the canvas a turn has grown it into.
+
 It also has a toolbar now: a strip above the picture with the same actions as buttons — previous and next, zoom out, zoom in,
-fit, 1:1, the two flips, back to the file, copy, wallpaper, delete — drawn in the shell's own plate and colours (rounded hover
-plates that go square with a square style, glyphs from Segoe Fluent Icons / MDL2 Assets, the two flip arrows from Segoe UI
-Symbol, which is the only one of the two with a vertical double arrow), dimmed when there is nothing to do, separated into
-groups, and dropped from the right when the window is too narrow for them. A plate under the button the pointer rests on says
-in words what that button does, and the key that does the same, because an icon alone is a guess; it is drawn in the window,
-so it needs no tooltip control and no second window. The status line under the picture reports what the last action did, and
-otherwise what the picture is: format, file size, resolution, whether it is shown flipped, and at the right where it stands in
-the folder with its zoom. The picture is clipped to its area, so a zoomed one no longer runs under either strip, and the field
+fit, 1:1, the two flips, the two turns, back to the file, copy, wallpaper, delete — drawn in the shell's own plate and colours
+(rounded hover plates that go square with a square style, glyphs from Segoe Fluent Icons / MDL2 Assets, the flip and turn
+arrows from Segoe UI Symbol, which has both pairs), dimmed when there is nothing to do, separated into groups, and dropped
+from the right when the window is too narrow for them. A plate under the button the pointer rests on says in words what that
+button does, and the key that does the same, because an icon alone is a guess; it is drawn in the window, so it needs no
+tooltip control and no second window. The status line under the picture reports what the last action did, and otherwise what
+the picture is: format, file size, resolution, whether it is shown flipped or turned, and at the right where it stands in the
+folder with its zoom. The picture is clipped to its area, so a zoomed one no longer runs under either strip, and the field
 behind it follows the style instead of being a fixed graphite.
 
 ## 2026-12-24 — 0.12.06 (withdrawn): no strip on the other screens

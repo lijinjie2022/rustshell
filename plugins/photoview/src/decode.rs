@@ -5,6 +5,7 @@ use windows::{
     core::*,
 };
 
+#[derive(Clone)]
 pub struct Img {
     pub w: i32,
     pub h: i32,
