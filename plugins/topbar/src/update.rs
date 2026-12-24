@@ -15,6 +15,14 @@ pub(crate) const READY: u32 = WM_APP + 42;
 /// The files were updated behind this bar's back: `lp` is the boxed version now on disk.
 pub(crate) const RESTART: u32 = WM_APP + 43;
 
+/// The same release, whatever the spelling: the tag says `v0.12.02` while the build calls itself `0.12.2`, and a plain
+/// string compare would take that for "the files on disk are newer than this bar" every single start.
+fn same_release(a: &str, b: &str) -> bool {
+    match (updatecheck::parts(a), updatecheck::parts(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => a == b,
+    }
+}
 fn prompted_file() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join(r"RustShell\update-prompted.txt"))
 }
@@ -67,7 +75,7 @@ pub(crate) fn watch(hwnd: HWND) {
             // no network: the daily task installs as SYSTEM, and all this notices is that `version.txt` moved. It runs
             // even when the periodic look is off — installing happened either way, and only a restart puts it to use.
             let disk = updatecheck::installed().unwrap_or_default();
-            if !disk.is_empty() && !started.is_empty() && disk != started && restart_prompted() != disk {
+            if !disk.is_empty() && !started.is_empty() && !same_release(&disk, &started) && !same_release(&restart_prompted(), &disk) {
                 let b = Box::into_raw(Box::new(disk));
                 if unsafe { PostMessageW(h as HWND, RESTART, 0, b as isize) } == 0 {
                     drop(unsafe { Box::from_raw(b) });

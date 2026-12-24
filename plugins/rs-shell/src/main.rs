@@ -61,6 +61,29 @@ fn exe_path(cmd: &str) -> Option<String> {
     path.to_lowercase().ends_with(".exe").then_some(path)
 }
 
+/// A Run/Startup line as `cmd /c start ""` needs it: the exe quoted on its own, the arguments as they came.
+///
+/// Windows itself copes with an unquoted path that has spaces ("C:\Program Files\X\X.exe" starts fine from a Run key),
+/// but `start` does not: it cuts at the first space and brings up "Windows cannot find 'C:\Program'". These keys are the
+/// user's, not ours, and plenty of installers still write them unquoted (OneDrive, DingTalk, 360 on this machine did), so
+/// the line is quoted here rather than asking every one of them to be fixed.
+fn start_command(line: &str) -> String {
+    let t = line.trim();
+    if let Some(rest) = t.strip_prefix('"') {
+        if let Some(q) = rest.find('"') {
+            let (exe, args) = (&rest[..q], rest[q + 1..].trim());
+            return if args.is_empty() { format!("\"{exe}\"") } else { format!("\"{exe}\" {args}") };
+        }
+        return t.to_string();
+    }
+    match exe_path(t) {
+        // the remainder already begins with the space before the first argument
+        Some(p) if t.len() > p.len() => format!("\"{p}\"{}", &t[p.len()..]),
+        Some(p) => format!("\"{p}\""),
+        None => t.to_string(),
+    }
+}
+
 /// Everything the shell should start at logon (commands for `cmd /c start ""`).
 fn autostart() -> Vec<String> {
     let mut v = vec![];
@@ -270,7 +293,7 @@ fn run_shell() {
     let list = autostart();
     log(&format!("autostart: {} entries", list.len()));
     for c in list {
-        let r = quiet("cmd").raw_arg(format!("/c start \"\" {c}")).creation_flags(NO_WINDOW).spawn();
+        let r = quiet("cmd").raw_arg(format!("/c start \"\" {}", start_command(&c))).creation_flags(NO_WINDOW).spawn();
         log(&format!("start {c} -> {:?}", r.map(|_| ())));
     }
     thread::sleep(Duration::from_secs(4)); // topbar may already have been started by its own Run entry
@@ -312,18 +335,68 @@ fn hotkey_loop() {
     }
 }
 
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// `%LOCALAPPDATA%\rs-shell\gave-up.txt`: when we last handed the session back to Explorer because the bar would not stay
+/// up. A copy started again in the next few minutes reads it and stays out of the bar's way instead of starting another
+/// round of the same fight — Windows and the rs-overlay task both start us again, and "give up" that is undone by the
+/// next start is not giving up at all.
+const GIVE_UP_SECS: u64 = 300;
+
+fn gave_up_file() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join(r"rs-shell\gave-up.txt"))
+}
+
+fn gave_up_recently() -> bool {
+    gave_up_file()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .is_some_and(|t| now_secs().saturating_sub(t) < GIVE_UP_SECS)
+}
+
+fn mark_gave_up() {
+    if let Some(f) = gave_up_file() {
+        if let Some(d) = f.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(f, now_secs().to_string());
+    }
+}
+
+fn clear_gave_up() {
+    if let Some(f) = gave_up_file() {
+        let _ = std::fs::remove_file(f);
+    }
+}
+
 /// Keeps topbar alive; if it will not stay up, hands the session to explorer.exe and ends the shell.
 fn supervise() {
-    let (mut starts, mut since, mut misses) = (0, Instant::now(), 0);
+    if gave_up_recently() {
+        // the bar was given up a moment ago: anything that starts us again waits the cool-down out, then tries once more
+        log(&format!("supervise: gave up less than {GIVE_UP_SECS} s ago, waiting it out"));
+        while gave_up_recently() {
+            thread::sleep(Duration::from_secs(5));
+        }
+        clear_gave_up();
+        log("supervise: cool-down over, watching the bar again");
+    }
+    let (mut starts, mut since, mut misses, mut stable) = (0, Instant::now(), 0, 0);
     loop {
         poll_restart();
         unsafe { EnumWindows(Some(park), 0) };
         if bar_up() { misses = 0; } else { misses += 1; }
+        stable = if bar_up() { stable + 1 } else { 0 };
+        if stable == 30 {
+            clear_gave_up(); // a bar that stays up is the proof the earlier give-up is over
+        }
         if misses >= 6 { // ~6 s: the loop ticks every second now
             if since.elapsed() > Duration::from_secs(120) { (starts, since) = (0, Instant::now()); }
             starts += 1;
             if starts > 3 || quiet(find_exe("topbar.exe")).spawn().is_err() {
                 // topbar will not stay up: hand the session to explorer so the user is never left with nothing
+                mark_gave_up();
                 let _ = quiet(find_exe("topbar.exe")).arg("--restore").creation_flags(NO_WINDOW).status();
                 let _ = quiet("explorer.exe").spawn();
                 std::process::exit(0);
@@ -445,7 +518,7 @@ fn start_autostart() {
         if exe.is_some_and(|e| !missing.contains(&e)) {
             continue; // Explorer got there first: a second copy would be a duplicate
         }
-        let r = quiet("cmd").raw_arg(format!("/c start \"\" {c}")).creation_flags(NO_WINDOW).spawn();
+        let r = quiet("cmd").raw_arg(format!("/c start \"\" {}", start_command(&c))).creation_flags(NO_WINDOW).spawn();
         log(&format!("start {c} -> {:?}", r.map(|_| ())));
     }
 }
@@ -453,6 +526,10 @@ fn start_autostart() {
 /// Keeps topbar and the desktop alive. With `replace` it also ends the shell Explorer as soon as both are up, and gives it back
 /// (so the user is never left without a shell) if the bar will not stay up.
 fn overlay_watch(replace: bool, desktop: PathBuf, up: impl Fn() -> bool) {
+    if gave_up_recently() {
+        log(&format!("overlay: gave up less than {GIVE_UP_SECS} s ago, leaving the bar alone"));
+        return;
+    }
     let (mut starts, mut misses, mut dmiss, mut stable, mut killed, mut runtime) = (0, 0, 0, 0, false, false);
     let began = Instant::now();
     loop {
@@ -500,6 +577,7 @@ fn overlay_watch(replace: bool, desktop: PathBuf, up: impl Fn() -> bool) {
             // the bar will not stay up: give the system's taskbar (and, if we ended it, Explorer) back and stop
             let _ = quiet(find_exe("topbar.exe")).arg("--restore").creation_flags(NO_WINDOW).status();
             if replace { start_shell_explorer(); }
+            mark_gave_up();
             log("overlay: topbar keeps dying, system shell restored");
             return;
         }
@@ -551,7 +629,7 @@ fn main() {
             if !find_exe("topbar.exe").exists() {
                 eprintln!("refusing: topbar.exe is not next to {} (no bar = no way to launch anything)", exe.display());
                 1
-            } else if reg(&["add", WINLOGON, "/v", "Shell", "/t", "REG_SZ", "/d", &exe.to_string_lossy(), "/f"]).is_some() {
+            } else if reg(&["add", WINLOGON, "/v", "Shell", "/t", "REG_SZ", "/d", &format!("\"{}\"", exe.display()), "/f"]).is_some() {
                 println!("done: you get rs-shell instead of explorer at the next sign-in.\nundo: rs-shell --disable   (or: reg delete \"{WINLOGON}\" /v Shell /f)");
                 0
             } else { eprintln!("reg add failed"); 1 }
@@ -590,6 +668,17 @@ mod tests {
         assert!(exe_path(r"%windir%\system32\z.exe").unwrap().to_lowercase().ends_with(r"system32\z.exe"));
     }
     #[test]
+    fn quotes_an_unquoted_run_line() {
+        // `start` cuts at the first space: "C:\Program Files\..." becomes "C:\Program" and Windows says it cannot find it
+        assert_eq!(super::start_command(r"C:\Program Files\X\X.exe"), r#""C:\Program Files\X\X.exe""#);
+        assert_eq!(super::start_command(r"C:\Program Files\X\X.exe /silent"), r#""C:\Program Files\X\X.exe" /silent"#);
+        assert_eq!(super::start_command(r#"  D:\Tencent\DingDing\DingtalkLauncher.exe /autorun  "#), r#""D:\Tencent\DingDing\DingtalkLauncher.exe" /autorun"#);
+        // already quoted: left as it came
+        assert_eq!(super::start_command(r#""C:\a b\y.exe" --x"#), r#""C:\a b\y.exe" --x"#);
+        // not an exe we can tell apart: untouched, as before
+        assert_eq!(super::start_command("script.vbs /run"), "script.vbs /run");
+    }
+    #[test]
     fn reads_run_values() {
         let sz = |n: &str, ty: u32, s: &str| (n.to_string(), ty, s.encode_utf16().chain([0]).flat_map(|c| c.to_le_bytes()).collect::<Vec<u8>>());
         let vals = [sz("Foo", 1, "foo.exe --x"), sz("Bar", 2, "%APPDATA%\\bar.exe"), sz("Empty", 1, " "), ("Bin".into(), 3, vec![1, 2])];
@@ -606,3 +695,4 @@ mod tests {
         assert!(!off.contains("onedrive") && !off.contains("odd") && !off.contains("junk"));
     }
 }
+

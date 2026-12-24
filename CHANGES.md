@@ -4,6 +4,33 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-24 — 0.12.03: a Run key that Windows tolerated and `start` did not
+
+**What a user saw.** On a Windows 11 machine, after the update, RustShell kept restarting itself; signing out of
+`rs-shell.exe` in Task Manager made the system behave, starting it again brought the loop back, with a dialog in the
+foreground: *Windows cannot find 'C:\Program'. Make sure you typed the name correctly, and then try again.*
+
+**What that dialog is.** `cmd /c start` cuts its command line at the first space. A Run key may hold an unquoted
+`C:\Program Files\Vendor\App.exe` — Windows itself starts those fine, `start` does not, so it looks for `C:\Program`.
+This machine's own HKCU Run has six of them (OneDrive, DingTalk, 360画报, WorkBuddy, yuntun, and an Epson status agent
+under HKLM's 32-bit key). `rs-shell` replays those keys at logon, in `run_shell` and again in `start_autostart` after
+Explorer is ended, and it passed the line through as it came.
+
+**The fix.** `start_command()` quotes the executable on its own and leaves the arguments as they were; a line that is
+already quoted is passed through untouched, and one that is not an `.exe` we can tell apart (scripts, URIs) is left
+alone as before. Both call sites use it. Unit test: `quotes_an_unquoted_run_line`.
+
+**Why the loop, and the fuse.** `rs-shell` gives the bar four tries (`supervise`, `overlay_watch`) and then hands the
+session back to Explorer and exits. Anything that starts it again — `Winlogon\Shell`, the `rs-overlay` task — begins
+the same round, so "giving up" was undone by the next start. It now writes `%LOCALAPPDATA%\rs-shell\gave-up.txt` before
+exiting, and a copy started in the next five minutes waits the cool-down out without touching the bar at all; thirty
+seconds of a bar that stays up clears the marker, so a one-off crash still recovers.
+
+**Two more of the same kind.** `rs-shell --enable` wrote `Winlogon\Shell` without quotes — the same unquoted path, one
+key higher, and Windows retries *that* on every sign-in. It quotes now. And `topbar`'s "the files on disk are newer than
+this bar" test compared the strings (`v0.12.02` vs the crate's `0.12.2`), so a bar started from a release whose tag is
+spelled out offered to restart on every start; it compares the numbers, like the rest of the updater.
+
 ## 2026-12-24 — topbar: a paired device's battery on the bar
 
 **What a user asked for.** The level of the Bluetooth mouse, keyboard or headset should sit on the bar, next to the
