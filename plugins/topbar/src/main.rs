@@ -39,6 +39,7 @@ mod notif; // notifications under the calendar
 mod lunar; // 农历 and the festivals: the second line of the calendar's days, in Chinese
 mod thumbs;
 mod wmi;
+mod btbat; // the battery levels of the connected Bluetooth devices, as the system's own settings read them
 mod update; // the periodic look for a newer release, and its prompt
 use {tray::*, status::*, run::*, shot::*, lang::*, settings::*};
 use windows::{
@@ -151,6 +152,40 @@ const SHOWDESK: i32 = -13; // the thin strip right of the clock: show desktop (#
 const EDGE: i32 = 6; // the bar's margin at its left end, before scaling: where Start (or the group) begins now that the gear is gone
 const POW_R: i32 = -15; // Restart button next to the clock (#173)
 const POW_S: i32 = -16; // Shut down button
+const BT_I: i32 = -20; // the first Bluetooth device cell; the n-th device is BT_I - n
+/// Whether a hover key is one of the Bluetooth device cells (each device gets its own, so a tooltip can name it).
+fn is_bt(h: i32) -> bool {
+    (BT_I - 9..=BT_I).contains(&h)
+}
+/// The glyph of a device: a mouse, a keyboard and a headset look different on the bar, so the cell needs no name to be read.
+fn bt_glyph(k: btbat::Kind) -> &'static str {
+    match k {
+        btbat::Kind::Mouse => "\u{E962}",
+        btbat::Kind::Keyboard => "\u{E765}",
+        btbat::Kind::Audio => "\u{E7F6}",
+        btbat::Kind::Other => "\u{E702}",
+    }
+}
+/// The colour of a level: green while the device is comfortable, amber once it is on its way down, red when it is nearly
+/// empty. Each one is pulled a little towards the bar's own background: a signal colour at 9 px glows, and the amber would
+/// otherwise read as white in daylight.
+fn bt_col(pct: i32) -> u32 {
+    match pct {
+        p if p < 15 => mix(BAD, pal().bg, 0.10),
+        p if p < 30 => mix(WARN, pal().bg, 0.24),
+        _ => mix(GOOD, pal().bg, 0.18),
+    }
+}
+/// The bar's own hairline, the one that already stands between the app buttons and the tray: one pixel of `pal().line`,
+/// eighteen units long, centred on `mid`. A separator that is used four times should look the same each time, and this is
+/// the bar's existing mark for "two groups meet here".
+unsafe fn hair_v(dc: HDC, x: i32, mid: i32) {
+    fill(dc, RECT { left: x, top: mid - sc(9), right: x + 1, bottom: mid + sc(9) }, pal().line, 0);
+}
+/// The same mark across, for the side bar.
+unsafe fn hair_h(dc: HDC, y: i32, mid: i32) {
+    fill(dc, RECT { left: mid - sc(9), top: y, right: mid + sc(9), bottom: y + 1 }, pal().line, 0);
+}
 // The right group: the language label, then one pill with the wifi, the volume and (on a laptop) the battery with its
 // percentage. layout() adds these up and paint() draws them at the same offsets, so the group is as wide as it draws.
 const SYS_LANG: i32 = 42; // the language label's slot
@@ -159,6 +194,10 @@ const SYS_VOL: i32 = 22; // the volume glyph
 const SYS_BAT_W: i32 = 22; // the battery itself
 const SYS_BAT_PCT: i32 = 40; // the percentage next to it
 const SYS_BAT: i32 = SYS_BAT_W + 8 + SYS_BAT_PCT; // 70: the battery and the percentage
+const SYS_BT_W: i32 = 18; // a Bluetooth device's glyph slot (mouse, keyboard, headset: the glyph says which)
+const SYS_BT_PCT: i32 = 30; // the percentage next to it: "100%" has to fit, not "10…"
+const SYS_BT: i32 = SYS_BT_W + 4 + SYS_BT_PCT; // 52: one cell per paired device that reports a level
+const SYS_BT_SEP: i32 = 9; // the hairline between two device cells, 4 air on each side: without it two devices read as one long run
 const SYS_END: i32 = 2; // air after the last icon, inside the pill
 const CLOCK_PAD: i32 = 10; // air on each side of the clock block
 const CLOCK_MIN: i32 = 72; // a short date ("1/1/2026") must not make the block hug its edges
@@ -312,7 +351,12 @@ fn bar_h() -> i32 {
 /// The width of the right group: exactly what paint() draws at those offsets. A wider slot was a hole between the
 /// volume icon and the clock (and a click on empty space opened the battery panel).
 fn sys_w() -> i32 {
-    sc(SYS_LANG + SYS_WIFI + SYS_VOL + SYS_END + if BAT.get().0 >= 0 { SYS_BAT } else { 0 })
+    // one cell per device that reports a level, a hairline before each of them and one before the machine's battery (the run
+    // is bracketed, not glued to the volume — two numbers side by side read as one otherwise)
+    let n = btbat::count().max(0);
+    let has_bat = BAT.get().0 >= 0;
+    let bt = if n > 0 { n * (SYS_BT + SYS_BT_SEP) + if has_bat { SYS_BT_SEP } else { 0 } } else { 0 };
+    sc(SYS_LANG + SYS_WIFI + SYS_VOL + bt + SYS_END + if has_bat { SYS_BAT } else { 0 })
 }
 /// Width and height of `s` in the font `f` of `dc`.
 unsafe fn text_size(dc: HDC, f: HFONT, s: &str) -> (i32, i32) {
@@ -549,6 +593,8 @@ unsafe fn tip_text(h: i32) -> String {
             Link::Offline => t!("Нет подключения к сети", "Not connected", ja: "未接続", pt: "Não conectado", zh: "未连接").into(),
         },
         VOL_I => vol_tip(),
+        // one cell per device: the tooltip names the device under the pointer, its level and what it is
+        i if is_bt(i) => tf!("Заряд Bluetooth: {}", "Bluetooth battery: {}", ja: "Bluetooth バッテリー：{}", pt: "Bateria Bluetooth: {}", zh: "蓝牙电量：{}", btbat::tip_of((BT_I - i) as usize)),
         BAT_I => match BAT.get() {
             (p, ac) if p >= 0 => format!("Battery {p}%{}", if ac { " · plugged in" } else { "" }),
             _ => String::new(),
@@ -2312,7 +2358,32 @@ unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
     if x >= l.sys.0 {
         let d = x - l.sys.0;
         let (lw, ww) = (sc(SYS_LANG), sc(SYS_WIFI));
-        return if d < lw { LANG } else if d < lw + ww { WIFI_I } else if d < lw + ww + sc(SYS_VOL) { VOL_I } else if BAT.get().0 >= 0 { BAT_I } else { NONE };
+        let n = btbat::count().max(0);
+        let stride = sc(SYS_BT + SYS_BT_SEP);
+        let bt = if n > 0 { n * stride + if BAT.get().0 >= 0 { sc(SYS_BT_SEP) } else { 0 } } else { 0 };
+        if d < lw {
+            return LANG;
+        }
+        let d = d - lw;
+        if d < ww {
+            return WIFI_I;
+        }
+        let d = d - ww;
+        if d < sc(SYS_VOL) {
+            return VOL_I;
+        }
+        let d = d - sc(SYS_VOL);
+        if d < bt {
+            // one key per device cell, so the tooltip can name the device under the pointer; a hairline belongs to no device
+            // and answers the pill itself
+            let d = d - sc(SYS_BT_SEP); // past the hairline that opens the run
+            if d < 0 {
+                return SYS_GRP;
+            }
+            let i = (d / stride).min(n - 1);
+            return if d - i * stride < sc(SYS_BT) { BT_I - i } else { SYS_GRP };
+        }
+        return if BAT.get().0 >= 0 { BAT_I } else { NONE };
     }
     if x >= l.wid.0 {
         return NONE; // a widget is text only
@@ -2878,7 +2949,7 @@ unsafe fn view_sig() -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     BTNS.with_borrow(|b| b.iter().for_each(|b| (b.pin, b.icon as usize, b.wins.iter().map(|&w| (w as usize, IsIconic(w))).collect::<Vec<_>>()).hash(&mut h)));
-    (GetForegroundWindow() as usize, BAT.get(), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), clock_texts(), lang_name()).hash(&mut h);
+    (GetForegroundWindow() as usize, BAT.get(), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), btbat::low(), btbat::count(), clock_texts(), lang_name()).hash(&mut h);
     TAPPS.with_borrow(|t| t.iter().for_each(|x| (x.hwnd as usize, x.uid, x.icon as usize, x.hidden, &x.tip).hash(&mut h)));
     h.finish()
 }
@@ -2984,7 +3055,10 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     paint_power(dc, &l, hot, f_glyph, cell);
     glow(dc, LANG, hot == LANG, cell(l.sys.0, sc(SYS_LANG)), pal().bg, pal().hover, sc(8));
     let grp = cell(l.sys.0 + sc(SYS_LANG + 2), l.sys.1 - l.sys.0 - sc(SYS_LANG + 2));
-    let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I) || fly::is_open(fly::Kind::Quick)), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
+    let (tg, pg) = (
+        hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I) || is_bt(hot) || fly::is_open(fly::Kind::Quick)),
+        (0..btbat::count().max(0)).map(|i| press_t(BT_I - i)).fold(press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)), f32::max),
+    );
     if tg > 0.01 || pg > 0.0 {
         fill(dc, grp, mix(mix(pal().bg, pal().hover, tg), pal().accent, 0.5 * pg), sc(8));
     }
@@ -2996,18 +3070,36 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     let vg = if muted || vol == 0 { "\u{E74F}" } else if vol < 34 { "\u{E993}" } else if vol < 67 { "\u{E994}" } else { "\u{E995}" };
     let y1 = y0 + sc(SYS_WIFI);
     text(dc, vg, cell(y1, sc(SYS_VOL)), if muted { BAD } else { pal().text }, DT_CENTER);
+    let mut yb = y1 + sc(SYS_VOL);
+    // one cell per paired device that reports a level, right above the machine's own battery: the glyph says what the device
+    // is (mouse, keyboard, headset) in the level's own colour, the number stays white so it reads as a number, the order is
+    // lowest level first so the one that needs charging sits closest to the top, and a hairline opens each cell
+    for d in btbat::list().into_iter().take(btbat::count().max(0) as usize) {
+        hair_h(dc, yb + sc(SYS_BT_SEP / 2), (lft + rgt) / 2);
+        yb += sc(SYS_BT_SEP);
+        SelectObject(dc, f_glyph);
+        text(dc, bt_glyph(d.kind), cell(yb, sc(SYS_BT_W)), bt_col(d.pct), DT_CENTER);
+        SelectObject(dc, f_small);
+        text(dc, &format!("{}%", d.pct), cell(yb + sc(SYS_BT_W + 2), sc(SYS_BT_PCT)), pal().text, DT_CENTER);
+        yb += sc(SYS_BT);
+    }
+    // the hairline before the machine's own battery, for the same reason as on the bottom bar
+    if btbat::count() > 0 && BAT.get().0 >= 0 {
+        hair_h(dc, yb + sc(SYS_BT_SEP / 2), (lft + rgt) / 2);
+        yb += sc(SYS_BT_SEP);
+    }
     let (pct, ac) = BAT.get();
     if pct >= 0 {
         let col = if ac { GOOD } else if pct <= 15 { BAD } else { pal().text };
         let (bw, bh) = (icon_sc(SYS_BAT_W), icon_sc(11));
-        let (bx, by) = (cx - bw / 2 - sc(1), y1 + sc(SYS_VOL));
+        let (bx, by) = (cx - bw / 2 - sc(1), yb);
         fill(dc, RECT { left: bx, top: by, right: bx + bw, bottom: by + bh }, col, sc(4));
         fill(dc, RECT { left: bx + sc(1), top: by + sc(1), right: bx + bw - sc(1), bottom: by + bh - sc(1) }, mix(pal().bg, pal().hover, tg), sc(3));
         let fw = ((bw - sc(4)) * pct / 100).max(sc(1));
         fill(dc, RECT { left: bx + sc(2), top: by + sc(2), right: bx + sc(2) + fw, bottom: by + bh - sc(2) }, col, sc(2));
         fill(dc, RECT { left: bx + bw + sc(1), top: by + sc(3), right: bx + bw + sc(3), bottom: by + bh - sc(3) }, col, sc(1));
         SelectObject(dc, f_small);
-        text(dc, &format!("{pct}%"), cell(y1 + sc(SYS_VOL + SYS_BAT_W + 8), sc(18)), pal().text, DT_CENTER);
+        text(dc, &format!("{pct}%"), cell(yb + sc(SYS_BAT_W + 8), sc(18)), pal().text, DT_CENTER);
     }
 
     let cb = cell(l.clock.0, l.clock.1 - l.clock.0);
@@ -3230,7 +3322,10 @@ unsafe fn paint(hwnd: HWND) {
     let tb = RECT { left: l.sys.0, top, right: l.sys.1, bottom: bot };
     glow(dc, LANG, hot == LANG, cell(tb.left, sc(SYS_LANG)), pal().bg, pal().hover, sc(8));
     let grp = RECT { left: tb.left + sc(SYS_LANG + 2), top, right: tb.right, bottom: bot };
-    let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I) || fly::is_open(fly::Kind::Quick)), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
+    let (tg, pg) = (
+        hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I) || is_bt(hot) || fly::is_open(fly::Kind::Quick)),
+        (0..btbat::count().max(0)).map(|i| press_t(BT_I - i)).fold(press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)), f32::max),
+    );
     if tg > 0.01 || pg > 0.0 {
         fill(dc, grp, mix(mix(pal().bg, pal().hover, tg), pal().accent, 0.5 * pg), sc(8));
     }
@@ -3242,9 +3337,27 @@ unsafe fn paint(hwnd: HWND) {
     let vg = if muted || vol == 0 { "\u{E74F}" } else if vol < 34 { "\u{E993}" } else if vol < 67 { "\u{E994}" } else { "\u{E995}" };
     let xv = x + sc(SYS_WIFI);
     text(dc, vg, cell(xv, sc(SYS_VOL)), if muted { BAD } else { pal().text }, DT_CENTER);
+    let mut xb = xv + sc(SYS_VOL);
+    // one cell per paired device that reports a level, before the machine's own battery: the glyph says what the device is and
+    // carries the level's colour (green, amber under 30%, red under 15%), while the number stays white, lowest first, and a
+    // hairline opens each cell so the run is bracketed like the other groups of the pill
+    for d in btbat::list().into_iter().take(btbat::count().max(0) as usize) {
+        hair_v(dc, xb + sc(SYS_BT_SEP / 2), mid);
+        xb += sc(SYS_BT_SEP);
+        SelectObject(dc, f_glyph);
+        text(dc, bt_glyph(d.kind), cell(xb, sc(SYS_BT_W)), bt_col(d.pct), DT_CENTER);
+        SelectObject(dc, f_small);
+        text(dc, &format!("{}%", d.pct), cell(xb + sc(SYS_BT_W + 2), sc(SYS_BT_PCT)), pal().text, DT_CENTER);
+        xb += sc(SYS_BT);
+    }
+    // the hairline before the machine's own battery: "100%" next to "100%" would read as one number
+    if btbat::count() > 0 && BAT.get().0 >= 0 {
+        hair_v(dc, xb + sc(SYS_BT_SEP / 2), mid);
+        xb += sc(SYS_BT_SEP);
+    }
     let (pct, ac) = BAT.get();
     if pct >= 0 {
-        let x = xv + sc(SYS_VOL);
+        let x = xb;
         let col = if ac { GOOD } else if pct <= 15 { BAD } else { pal().text };
         let (bw, bh) = (icon_sc(SYS_BAT_W), icon_sc(11));
         let by = mid - bh / 2;
@@ -3391,12 +3504,18 @@ fn windows_ru(n: usize) -> String {
 /// Right-click menu of an app button, like the Windows 11 jump list: the app on top, its windows (when there are several),
 /// open / pin / Start, then close and end process in red.
 unsafe fn app_menu(hwnd: HWND, h: i32) {
-    app_menu_at(hwnd, h, None, false)
+    app_menu_at(hwnd, h, None, false, None)
+}
+
+/// The same menu for a button on another monitor's bar: `frame` is that bar's screen rect and whether it stands at its
+/// monitor's top, `cx` the button's screen x there. The menu hangs from that bar instead of the primary one.
+pub(crate) unsafe fn app_menu_on(hwnd: HWND, h: i32, frame: (i32, i32, i32, i32, bool), cx: i32) {
+    app_menu_at(hwnd, h, Some((cx, frame.3)), false, Some(frame))
 }
 
 /// The same menu, but placed by its owner: `over` is (center screen x, screen y its bottom stands on) for a dock icon, which
 /// lifts the menu above the dock instead of hanging it under the menu bar.
-unsafe fn app_menu_at(hwnd: HWND, h: i32, over: Option<(i32, i32)>, dock: bool) {
+unsafe fn app_menu_at(hwnd: HWND, h: i32, over: Option<(i32, i32)>, dock: bool, frame: Option<(i32, i32, i32, i32, bool)>) {
     #[derive(Clone, Copy)]
     enum A {
         Win(HWND),
@@ -3526,9 +3645,13 @@ unsafe fn app_menu_at(hwnd: HWND, h: i32, over: Option<(i32, i32)>, dock: bool) 
         }
         InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
     };
-    match over {
-        Some((_, bottom)) => fly::menu_over(x, bottom, Some((icon, "", name, sub)), items, pick),
-        None => fly::menu(x, Some((icon, "", name, sub)), items, pick),
+    if let Some(f) = frame {
+        fly::menu_on(x, f, Some((icon, "", name, sub)), items, pick)
+    } else {
+        match over {
+            Some((_, bottom)) => fly::menu_over(x, bottom, Some((icon, "", name, sub)), items, pick),
+            None => fly::menu(x, Some((icon, "", name, sub)), items, pick),
+        }
     }
 }
 
@@ -3977,6 +4100,9 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
         LANG => next_lang(BAR.load(Relaxed) as HWND, false),
         WIFI_I => fly::toggle_click(if left { fly::Kind::Quick } else { fly::Kind::Wifi }), // right click: the network list
         VOL_I | BAT_I => fly::toggle_click(fly::Kind::Quick),
+        // the level comes from the system's Bluetooth page and that page is where it is explained: click opens it
+        // any device cell opens the page the levels come from: the tooltip already says which device it was
+        i if is_bt(i) => open(&wide("ms-settings:bluetooth")),
         CLOCK if left => fly::toggle_click(fly::Kind::Cal),
         CLOCK => {
             // right click: like Windows 11, a menu with the date and time and notification settings (#126)
@@ -4079,6 +4205,8 @@ unsafe fn tip_cx(l: &Layout, h: i32) -> i32 {
         LANG => l.sys.0 + sc(21),
         WIFI_I => l.sys.0 + sc(58),
         VOL_I => l.sys.0 + sc(90),
+        // the middle of the cell under the pointer, so the tip sits over the device it describes
+        i if is_bt(i) => l.sys.0 + sc(SYS_LANG + SYS_WIFI + SYS_VOL) + sc(SYS_BT) * ((BT_I - i) * 2 + 1) / 2,
         BAT_I => l.sys.0 + sc(130),
         t if (TAPP..TAPP + 100).contains(&t) => l.apps.0 + (t - TAPP) * sc(24) + sc(12),
         i => l.btn_pos(i) + l.bw / 2,
@@ -4248,6 +4376,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             hide_taskbar_if_shown();
             if work_area_drifted() { place(hwnd); }
             refresh_status();
+            btbat::watch(); // a device that connected or went away is read at once, within the second
+            btbat::tick(15_000); // a level every 15 s on a worker thread, which repaints when the list changed
             dockbar::sync(); // the macOS dock follows the app buttons and the style
             appmenu::follow(); // a maximized window's title bar and menus live on the bar
             if widgets::poll() {
@@ -4368,6 +4498,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
         }
         WM_DISPLAYCHANGE => place(hwnd),
+        WM_DEVICECHANGE => {
+            // a Bluetooth device came or went: read the levels at once instead of waiting out the fifteen seconds, so a headset
+            // that disconnects loses its cell and one that connects gets one in the moment the system itself notices
+            btbat::device_event(wp as u32);
+            if wp == DBT_DEVNODES_CHANGED as usize {
+                btbat::tick(0);
+                repaint_if_changed(hwnd, true);
+            }
+        }
         WM_SETTINGCHANGE if wp == SPI_SETWORKAREA as usize => {
             if work_area_drifted() { place(hwnd); }
         }
@@ -4399,8 +4538,106 @@ fn main() {
             announce(); // a killed bar took its tray icons with it; apps re-register with explorer
             return;
         }
-        if std::env::args().any(|a| a == "--shot") {
-            SetProcessDPIAware();
+        // `topbar --bt-live`: what the stack answers about each paired address, one line each
+        if std::env::args().any(|a| a == "--bt-live") {
+            for (a, le, s) in btbat::live_probe() {
+                println!("{a} {} {s}", if le { "LE" } else { "classic" });
+            }
+            return;
+        }
+        // `topbar --bt-keys <instance id>`: every property of one node, to find the flag that says "connected"
+        if let Some(id) = std::env::args().skip_while(|a| a != "--bt-keys").nth(1) {
+            for (k, v) in btbat::node_keys(&id) {
+                println!("{k} = {v}");
+            }
+            return;
+        }
+        // `topbar --bt-node <instance id>`: what cfgmgr32 says about one node, to tell a device that is here from a phantom
+        if let Some(id) = std::env::args().skip_while(|a| a != "--bt-node").nth(1) {
+            println!("{}", btbat::node_probe(&id));
+            return;
+        }
+        // `topbar --bt-watch`: the read the bar itself makes, repeated in one process, to see it settle or flap
+        if std::env::args().any(|a| a == "--bt-watch") {
+            for n in 0..12 {
+                let t0 = std::time::Instant::now();
+                let v = btbat::read_once();
+                let ms = t0.elapsed().as_millis();
+                let cells: Vec<String> = v.iter().map(|d| format!("{} {}% {:?}", d.name, d.pct, d.kind)).collect();
+                println!("{n:>2} {ms:>4}ms n={} {}", v.len(), cells.join(" | "));
+                std::thread::sleep(std::time::Duration::from_millis(700));
+            }
+            return;
+        }
+        // `topbar --bt-battery`: what the bar would show, printed once (a check without the bar running)
+        if std::env::args().any(|a| a == "--bt-battery") {
+            if let Some(f) = std::env::args().skip_while(|a| a != "--bt-aqs").nth(1) {
+                if f == "none" {
+                    println!("no filter: {:?}", btbat::query_none());
+                    return;
+                }
+                match btbat::try_filter(&f) {
+                    Ok(v) => {
+                        println!("{f}: {} devices", v.len());
+                        for (name, on, pct, chg, id) in v {
+                            println!("  {name:<26} connected={on:?} level={pct:?}{}{}", if chg { " charging" } else { "" }, id.map(|i| format!("\n      {i}")).unwrap_or_default());
+                        }
+                    }
+                    Err(e) => println!("{f}: failed {e:?}"),
+                }
+                return;
+            }
+            if std::env::args().any(|a| a == "--all") {
+                for (name, on, pct, chg) in btbat::dump() {
+                    println!("{name:<28} connected={on:?} level={pct:?}{}{chg}", if chg { " charging" } else { "" });
+                }
+                return;
+            }
+            let v = btbat::read_once();
+            if v.is_empty() {
+                println!("no connected Bluetooth device reports a level");
+            }
+            for d in v {
+                // the kind too: it decides the glyph, so a wrong one is visible here before it reaches the bar
+                println!("{}%{}  {:<8} {}", d.pct, if d.charging { " charging" } else { "" }, format!("{:?}", d.kind), d.name);
+            }
+            return;
+        }
+        // `topbar --bt-hid`: what the HID tree classes each address as, and the address each node carries (why a glyph is plain)
+        if std::env::args().any(|a| a == "--bt-hid") {
+            let (map, nodes) = btbat::hid_probe();
+            println!("HID raw:");
+            for (inst, cls) in btbat::hid_raw() {
+                println!("  {inst}  {cls}");
+            }
+            println!("HID classes:");
+            for (addr, k) in map {
+                println!("  {addr}  {k:?}");
+            }
+            println!("node addresses:");
+            for (addr, id) in nodes {
+                println!("  {:<14} {id}", if addr.is_empty() { "-" } else { &addr });
+            }
+            return;
+        }
+        // `topbar --bt-nodes`: every Bluetooth node and its level, to see where a read stops
+        if std::env::args().any(|a| a == "--bt-nodes") {
+            for (id, pct, name) in btbat::nodes_probe() {
+                println!("{:<6} {name:<28} {id}", pct.map(|p| format!("{p:>3}%")).unwrap_or_else(|| "   - ".into()));
+            }
+            return;
+        }
+        // `topbar --bt-props <filter>`: every property of the first endpoints, to see which key carries a battery
+        if let Some(f) = std::env::args().skip_while(|a| a != "--bt-props").nth(1) {
+            for (name, rows) in btbat::dump_props(&f, 3) {
+                println!("=== {name}");
+                for (k, v) in rows {
+                    println!("  {k} = {v}");
+                }
+            }
+            return;
+        }
+        if std::env::args().any(|a| a == "--shot") {            SetProcessDPIAware();
             let (mut tok, mut inp): (usize, GdiplusStartupInput) = (0, zeroed());
             inp.GdiplusVersion = 1;
             GdiplusStartup(&mut tok, &inp, null_mut());
@@ -4610,7 +4847,31 @@ mod tests {
         assert_eq!(sys_w(), SYS_LANG + SYS_WIFI + SYS_VOL + SYS_END);
         BAT.set((80, false));
         assert_eq!(sys_w(), SYS_LANG + SYS_WIFI + SYS_VOL + SYS_BAT + SYS_END);
+        // every paired device reporting a level adds a cell of its own with a hairline in front of it, between the volume and
+        // the machine's battery, plus the hairline before that battery
+        btbat::set_low_for_test(51, 1);
+        assert_eq!(sys_w(), SYS_LANG + SYS_WIFI + SYS_VOL + SYS_BT + 2 * SYS_BT_SEP + SYS_BAT + SYS_END);
+        // two devices: two cells, a hairline in front of each and the one before the battery
+        btbat::set_low_for_test(51, 2);
+        assert_eq!(sys_w(), SYS_LANG + SYS_WIFI + SYS_VOL + 2 * (SYS_BT + SYS_BT_SEP) + SYS_BT_SEP + SYS_BAT + SYS_END);
         BAT.set((-1, false));
+        assert_eq!(sys_w(), SYS_LANG + SYS_WIFI + SYS_VOL + 2 * (SYS_BT + SYS_BT_SEP) + SYS_END);
+        btbat::set_low_for_test(-1, 0);
+    }
+
+    /// A level is green while the device is comfortable, amber on its way down, red when it is nearly empty, and the two
+    /// boundaries belong to the friendlier band (30% is still green, 15% is still amber).
+    #[test]
+    fn a_level_is_green_amber_or_red() {
+        use super::*;
+        let (green, amber, red) = (bt_col(100), bt_col(20), bt_col(5));
+        assert_eq!(bt_col(30), green);
+        assert_eq!(bt_col(15), amber);
+        assert_eq!(bt_col(29), amber);
+        assert_eq!(bt_col(14), red);
+        assert_ne!(green, amber);
+        assert_ne!(amber, red);
+        assert_ne!(green, red);
     }
 
     #[test]

@@ -4,6 +4,155 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-24 — topbar: a paired device's battery on the bar
+
+**What a user asked for.** The level of the Bluetooth mouse, keyboard or headset should sit on the bar, next to the
+volume and the laptop's own battery — the numbers Windows shows in "Bluetooth & other devices".
+
+**Where the number actually lives.** The obvious source, the device association (AEP) property store, answers nothing:
+`System.Devices.BatteryLife`, `BatteryPlusCharging` and the rest come back empty on every endpoint of a real machine,
+while Settings still shows "M96BT2 51%" and "MINISO-A18 70%". The value the system page displays is the device node
+property `DEVPKEY_Bluetooth_Battery` ({104EA319-6EE2-4701-BD47-8DDBF425BBE5}, 2), a one-byte level the stack writes
+from the GATT battery service or from AVRCP. `--bt-props <filter>` (endpoint view, or `container:` for the container
+view) stays in the binary as the way to see that on another machine.
+
+**Reading it.** cfgmgr32 is not in `windows-sys`, so `btbat.rs` declares `CM_Get_DevNode_PropertyW` once (raw-dylib).
+Two things about it cost time: its `PropertyType` is an *out* parameter (a pointer, not the value the SetupDi style
+takes), and a node that belongs to a switched-off device has to be located with `CM_LOCATE_DEVNODE_PHANTOM`, or the
+locate answers CR_NO_SUCH_DEVNODE. The size-query pass with a NULL buffer answers CR_BUFFER_SMALL rather than a size,
+so the value is read in one call into a 16-byte buffer and interpreted by the type that comes back (the level arrives
+as a byte, not a dword).
+
+**Why three passes, and the bug underneath them.** Enumerating the ids and reading the level took three passes in a row and
+answered a different set each time (3 devices, then 1, then 2). The cause was not cfgmgr32 dropping phantom nodes as first
+assumed: `CM_Get_Device_ID_ListW` hands its ids out back to back inside one buffer, and the slices cut out of it were passed
+straight to `CM_Locate_DevNodeW` with no terminator. The locate then read on into the next id and answered CR_INVALID_DEVNODE
+(0x1e) — which is also why the same device was there in one process and gone in the next, and why every property read failed
+with it. Each id is now copied out with its terminator (`z`), and twelve reads in a row answer the same four devices. The
+three passes stay: they are cheap, and they still cover an enumeration that loses a node.
+
+**Connected, not merely paired.** A paired device that is switched off keeps its nodes, and the last level it reported, in the
+device tree — the row Windows' own page shows — and that row must leave the bar. Nothing in the tree says whether the device is
+on: a paired-but-absent headset locates with and without `CM_LOCATE_DEVNODE_PHANTOM`, carries `DN_STARTED`, and answers the same
+`DEVPKEY_Device_IsPresent` byte as the headset that is playing (checked side by side on this machine, node by node, key by key
+via `--bt-keys`), so no node flag can be used for this. Neither does the registry: `BTHPORT\...\Devices\<addr>` keeps
+`LastSeen` / `LastConnected` and nothing boolean. The one answer that is a real answer is the one the stack gives per address:
+`BluetoothDevice` / `BluetoothLEDevice` `FromBluetoothAddressAsync` and then `ConnectionStatus` — the flag Settings prints as
+"Connected" instead of "Paired". The association store's `System.Devices.Aep.IsConnected` says the same thing, but its query
+stalls for tens of seconds at a time on this machine (it ends up queued behind an earlier query and never returns), and a bar
+cannot wait for that; the per-device call takes a few milliseconds once the stack has the device objects, and every paired
+address is asked on a thread of its own every two seconds, so the set is fresh without touching the store. A read keeps only the
+rows whose address is in that set; `fold` then drops a cell the moment its address leaves the set, so a headset that is switched
+off disappears instead of lingering at its old level, and only a device that is still connected but was missed by one pass keeps
+the level it had, so a cell cannot blink. The half-hour memory stays as the outer bound for an address that never comes back.
+What this machine shows today is one cell — the headset that is playing, `SANSUI 100%` — where it used to show four.
+
+**Reacting to a device coming or going.** `watch`, from the bar's once-a-second timer, re-asks the stack off the window thread
+(that is the two-second refresh above) and starts a level read the moment the set of addresses changes, which is what makes a
+cell appear within a couple of seconds of a headset being switched on and vanish as soon as it goes away. The window procedure
+also answers `WM_DEVICECHANGE` (DBT_DEVNODES_CHANGED) where the system sends it: that broadcast is not delivered to this window
+on the machine this was built on — checked with `RUSTSHELL_BT_LOG`, which writes every device event and every read to a file —
+so the watch is the path that does the work, and the message is kept for the machines that do send it. For ten seconds after
+either, the bar reads every second (never more than three times a second: the notifications arrive in bursts), because a headset
+publishes its level a moment after it connects.
+
+**On the bar.** The system pill gained one cell *per device*, between the volume and the machine's battery: the glyph of
+that device and its level, lowest level first. A cell is only there while a device reports a level, so a desktop spends no
+width on it; `SYS_BT` is counted per device by `sys_w()` and by the hit test, and each cell is its own hover key
+(`BT_I - n`) so the tooltip names the device under the pointer ("M96BT2 51% · keyboard"). A click opens
+`ms-settings:bluetooth`, the page that explains the numbers. At most four cells are drawn: the four lowest levels are the
+ones worth watching, and a bar cannot give away its whole width. A hairline opens every cell and one closes the run before
+the machine's battery — "100%" next to "100%" reads as one number otherwise, and a run glued to the volume reads as part of
+it. The hairline is the bar's own mark, the one already standing between the app buttons and the tray (`pal().line`, one
+pixel wide, eighteen units long, centred: `hair_v` / `hair_h`), so a separator looks the same wherever it stands; it is
+counted by `sys_w()`, owns no hover key of its own, and runs across the side bar too. A worker thread re-reads every 15 s
+while nothing moves, and repaints the bar when the list changed.
+
+**Colour.** The glyph carries the level: green from 30% up, the system amber between 15% and 30%, red below 15% (`bt_col`,
+checked by a test at the two boundaries, which belong to the friendlier band). Each signal colour is pulled a little towards
+the bar's own background (18% green, 24% amber, 10% red): at nine pixels a pure green or amber glows, and the amber would
+read as white. The percentage itself stays in the bar's text colour — a red number and a red glyph next to each other turn
+the cell into a warning label, and the glyph already says how bad it is.
+
+**Which icon a device gets.** The glyph has to say what the device is, and a paired device is often switched off, so its
+nodes are phantom and a devnode walk reaches no children. Three sources, in order: the service GUID in the node's own id
+(A2DP, AVRCP, hands-free, headset → a headset glyph); the class of the HID collections the device tree keeps for its
+Bluetooth address (the address is in the *parent* key's name — `..._Dev_VID&0232c2_PID&6621_REV&0001_e4002d3d6868&Col01`
+— while the instance below it is only a location like `9&af38037&0&0000`, which cost one wrong guess); and, for a BLE
+keyboard whose HID collections the tree keeps without an address ("ConvertedDevice"), the device name. That is how the
+machine's four devices come out as keyboard 51%, headset 70%, headset 100%, keyboard 100% — the same icons Settings shows.
+
+## 2026-12-23 — topbar: the bar's menu without the Personalization shortcut
+
+**What changed.** The bar's right-click menu lost its "Personalization" entry: Windows Settings is right above it and
+opens the same app, so the row only added one step. The items below it moved up; the optional "Remove Windows junk"
+row (shown when purge is installed) sits above "Close the bar" as before.
+
+**A bug found while moving it.** That optional row was inserted at index 4 and recognised again by its index in the
+callback (`if pu && i == 4`). With one row gone the numbers shift, so the row and its action are now inserted and
+picked at index 3, next to the item they follow.
+
+## 2026-12-23 — topbar: a menu on the other monitors' bars too
+
+**What a user saw.** Right-clicking a bar on a second monitor did nothing at all: `second.rs` handled only the left and
+middle buttons, so the window procedure fell through to `DefWindowProcW`. Even if it had called the existing menu code,
+the panel is placed from the primary bar's edges (`pop_y`, `GetSystemMetrics(SM_CXSCREEN)`), which would have put it on
+the primary monitor, hundreds of pixels away from the click.
+
+**The fix.** The menu got a third anchor next to "hang from the main bar" and "stand on the dock": `fly::menu_on` takes
+the bar's own screen rect and whether it stands at the monitor's top (`MENU_FRAME`), and `toggle` then places the panel
+against that rect, clamped to that monitor's screen instead of the primary one's width. `context_menu_on` and
+`app_menu_on` reuse the primary bar's item lists and callbacks, so both menus behave the same everywhere. The second
+bar's window procedure now handles `WM_RBUTTONDOWN`: a window button opens its list menu, anything else opens the bar's
+own menu.
+
+
+
+**What a user saw.** Collapsed to icons, the sidebar's ten pages were a row of symbols with no way to
+tell what they open short of clicking each one. The tooltip machinery already existed, but it was wired to
+exactly one thing: the "suspicious" cell of the Processes table.
+
+**The fix.** `model::nav_hint` gives each page a one-line explanation ("Live CPU, memory, disk, network and
+GPU graphs, with the details behind them"), and `on_mouse_move` now maps any hit on the sidebar to a tip: a
+page icon shows `label — hint`, the hamburger shows whether it collapses or expands the bar. The row-cell
+branch is unchanged.
+
+One visual fix came with it: the tooltip panel had a fixed 430 px width, which for a single short line was
+a mostly empty slab. It now measures the text and adds the padding, still capping at 430 px so the long
+"suspicious" reasons keep wrapping where they used to.
+
+## 2026-12-23 — desktop boxes: rounded corners that are actually round
+
+**What a user saw.** Zoomed in, the corner of a desktop box was a staircase: the title band's round corner
+and the hairline frame were cut as whole pixels, because both were filled through a region
+(`CreateRoundRectRgn` + `FillRgn`/`FrameRgn`). The resize tick in the bottom-right corner was a square
+patch sitting on the round corner, and it stuck out past it.
+
+**Why GDI+ straight into that window was not the fix.** The box window is colour keyed
+(`SetLayeredWindowAttributes(..., LWA_COLORKEY)`), which is one bit of transparency: a half-covered pixel
+drawn there is blended towards the key colour, so on a light wallpaper the edge reads as a *thicker hard
+edge*, not a softer one.
+
+**The fix.** `ui::Layer` rasterises the shapes into a 32 bpp ARGB bitmap with GDI+ (anti-aliasing on,
+pixels offset by half a unit), then writes it out pixel by pixel: nothing drawn becomes the key colour,
+fully covered stays opaque, and every partly covered pixel is mixed with the wallpaper pixel it covers,
+read through `GetPixel` on the wallpaper bitmap the desk already keeps. `fence_paint` builds one layer per
+paint over the clip box only, draws the band, the frame, the scrollbar and the grip into it, flushes it,
+and then draws the labels as GDI text on top (ClearType needs the device, not a bitmap). On a live
+wallpaper, where the picture behind the desk is a window and not that bitmap, the edge keeps the old
+key blend.
+
+Three details that matter for how it looks:
+
+1. The 1 px frame's path sits half a pixel in from the edge, so the line lands on one pixel instead of
+   spreading over two half-lit ones (measured: `rgb(45,45,47)` on a single column either side).
+2. The grip keeps its patch, but the patch is cut with the box's own radius on its bottom-right corner,
+   so it fills the wedge the round corner leaves instead of sticking out into the wallpaper.
+3. The grip's three dots are drawn in the palette's dim colour, so they read on the dark patch.
+
+If GDI+ hands out no bitmap the paint falls back to the old region drawing (`flat_paint`): hard corners,
+but the boxes are there and clickable rather than missing.
+
 ## 2026-12-23 — 0.12.01: a delete the bin guard refuses goes through Explorer, and the window refreshes itself
 
 **What a user saw.** On this machine every permanent delete from the bin window failed with "Access denied (os error 5)"

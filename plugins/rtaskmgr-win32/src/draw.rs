@@ -403,7 +403,9 @@ impl App {
     pub fn draw_overlay(&self, g: &G, ui: &Ui, client: R) {
         let th = g.th;
         if let Some((text, (mx, my))) = &ui.tip {
-            let w = g.px(430.0);
+            // as wide as the text needs, up to the width a long reason wraps at: a one-line hint on a nav icon
+            // should not open a 430 px panel
+            let w = (g.text_w(text, Font::Small) + g.px(26.0)).min(g.px(430.0));
             let h = g.wrap_h(text, Font::Small, w - g.px(24.0)) + g.px(20.0);
             let mut x = mx + g.px(14.0);
             let mut y = my + g.px(20.0);

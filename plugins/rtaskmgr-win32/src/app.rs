@@ -411,17 +411,40 @@ impl App {
                     redraw = true;
                 }
             }
-        // подсказка над ячейкой «Подозрительное»: появляется после короткой паузы
+        // подсказка после короткой паузы: над ячейкой «Подозрительное» и над значками боковой панели (свёрнутая
+        // панель показывает одни значки, и без подсказки не видно, что за ними)
         let mut want_tip: Option<(String, (i32, i32))> = None;
-        if let (Hit::Row(i), Some(lay)) = (hit, &ui.lay)
-            && ui.page == Page::Processes {
-                let last = lay.col_x.len() - 2;
-                if x >= lay.col_x[last] && x < lay.col_x[last + 1]
-                    && let Some(r) = ui.rows.get(i)
-                        && !r.tip.is_empty() {
-                            want_tip = Some((r.tip.clone(), (x, y)));
-                        }
+        match hit {
+            Hit::Nav(i) => {
+                if let Some((page, _, label)) = NAV.get(i) {
+                    want_tip = Some((format!("{label}  —  {}", nav_hint(*page)), (x, y)));
+                }
             }
+            Hit::NavToggle => want_tip = Some((
+                t!(
+                    "Свернуть или развернуть боковую панель",
+                    "Collapse or expand the sidebar",
+                    ja: "サイド バーの折りたたみ / 展開",
+                    pt: "Recolher ou expandir a barra lateral",
+                    zh: "收起或展开左侧栏"
+                )
+                .to_string(),
+                (x, y),
+            )),
+            Hit::Row(i) if ui.page == Page::Processes => {
+                if let Some(lay) = &ui.lay {
+                    let last = lay.col_x.len() - 2;
+                    if x >= lay.col_x[last]
+                        && x < lay.col_x[last + 1]
+                        && let Some(r) = ui.rows.get(i)
+                        && !r.tip.is_empty()
+                    {
+                        want_tip = Some((r.tip.clone(), (x, y)));
+                    }
+                }
+            }
+            _ => {}
+        }
         if want_tip.is_none() && ui.tip.is_some() {
             ui.tip = None;
             redraw = true;

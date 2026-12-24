@@ -1104,7 +1104,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     let mut r: RECT = zeroed();
                     GetWindowRect(hwnd, &mut r);
                     let cx = r.left + cell_x(p - 1) + metrics().0 / 2;
-                    app_menu_at(hwnd, p, Some((cx, r.top)), true);
+                    app_menu_at(hwnd, p, Some((cx, r.top)), true, None);
                 } else {
                     click(p, true, false);
                 }
@@ -1144,7 +1144,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 });
             } else if i != NONE {
                 let cx = r.left + cell_x(i - 1) + cell / 2;
-                app_menu_at(hwnd, i, Some((cx, r.top)), true);
+                app_menu_at(hwnd, i, Some((cx, r.top)), true, None);
             }
         }
         // what was dropped on an icon, opened now that the shell's drag loop has returned

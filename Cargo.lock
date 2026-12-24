@@ -455,7 +455,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-launcher"
-version = "0.12.1"
+version = "0.12.2"
 dependencies = [
  "ed25519-dalek",
  "embed-resource",
@@ -799,6 +799,7 @@ dependencies = [
  "embed-resource",
  "rustshell-common",
  "windows",
+ "windows-collections",
  "windows-core",
  "windows-sys",
 ]

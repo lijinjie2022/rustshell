@@ -1038,6 +1038,9 @@ const MW: i32 = 272; // menu width
 const MROW: i32 = 38;
 const MHEAD_H: i32 = 58;
 thread_local! { static MENU_BOTTOM: Cell<i32> = const { Cell::new(0) }; } // 0: hang from the bar, else above this screen y (the dock)
+// A menu opened on another monitor's bar (#124): that bar's screen rect and whether it stands at its monitor's top. The
+// main bar's own edges are on the primary monitor, so they cannot place a menu for a bar somewhere else on the desktop.
+thread_local! { static MENU_FRAME: Cell<Option<(i32, i32, i32, i32, bool)>> = const { Cell::new(None) }; }
 
 /// Menu flyout above the bar, centered on screen x `cx`. `pick` gets the index of the chosen item (not called on cancel).
 /// A right click while a menu is open replaces it.
@@ -1046,6 +1049,7 @@ pub fn menu(cx: i32, head: Option<(HICON, &'static str, String, String)>, items:
         close_now();
     }
     MENU_BOTTOM.set(0);
+    MENU_FRAME.set(None);
     MITEMS.set(items);
     MHEAD.set(head);
     MPICK.set(Some(Box::new(pick)));
@@ -1060,10 +1064,27 @@ pub fn menu_over(cx: i32, bottom: i32, head: Option<(HICON, &'static str, String
         close_now();
     }
     MENU_BOTTOM.set(bottom);
+    MENU_FRAME.set(None);
     MITEMS.set(items);
     MHEAD.set(head);
     MPICK.set(Some(Box::new(pick)));
     MENU_X.set(if vert() { cx } else { cx - sc(MW) / 2 });
+    toggle(Kind::Menu);
+}
+
+/// The same flyout over a bar on another monitor: centered on screen x `cx` and hung from that bar, `frame` being its screen
+/// rect and whether it stands at the monitor's top (then the menu opens under it, otherwise above it). The panel stays
+/// inside that monitor's screen.
+pub fn menu_on(cx: i32, frame: (i32, i32, i32, i32, bool), head: Option<(HICON, &'static str, String, String)>, items: Vec<MItem>, pick: impl FnOnce(usize) + 'static) {
+    if is_open(Kind::Menu) {
+        close_now();
+    }
+    MENU_BOTTOM.set(0);
+    MENU_FRAME.set(Some(frame));
+    MITEMS.set(items);
+    MHEAD.set(head);
+    MPICK.set(Some(Box::new(pick)));
+    MENU_X.set(cx);
     toggle(Kind::Menu);
 }
 
@@ -1074,6 +1095,7 @@ pub fn menu_at(x: i32, head: Option<(HICON, &'static str, String, String)>, item
         close_now();
     }
     MENU_BOTTOM.set(0);
+    MENU_FRAME.set(None);
     MITEMS.set(items);
     MHEAD.set(head);
     MPICK.set(Some(Box::new(pick)));
@@ -1101,29 +1123,42 @@ fn menu_rows() -> (Vec<(i32, i32)>, i32) {
 
 /// Right-click menu of an empty spot of the bar.
 pub fn context_menu(x: i32) {
+    context_menu_in(None, x);
+}
+
+/// The same menu, opened on a bar on another monitor: `x` is measured along that bar, `frame` is its screen rect and
+/// whether it stands at the monitor's top.
+pub fn context_menu_on(x: i32, frame: (i32, i32, i32, i32, bool)) {
+    context_menu_in(Some(frame), x);
+}
+
+fn context_menu_in(frame: Option<(i32, i32, i32, i32, bool)>, x: i32) {
     let pu = crate::purge_installed();
     let mut items = vec![
         MItem::new(t!("Параметры Windows", "Windows Settings", ja: "Windows の設定", pt: "Configurações do Windows", zh: "Windows 设置")).hint("Win+I"),
-        MItem::new(t!("Персонализация", "Personalization", ja: "個人用設定", pt: "Personalização", zh: "个性化")),
         MItem::new(t!("Диспетчер задач", "Task Manager", ja: "タスク マネージャー", pt: "Gerenciador de Tarefas", zh: "任务管理器")).hint("Ctrl+Shift+Esc").sep(),
         MItem::new(t!("Чистильщик диска", "Disk Cleaner", ja: "ディスク クリーナー", pt: "Limpador de Disco", zh: "磁盘清理")),
         MItem::new(t!("Закрыть панель", "Close the bar", ja: "バーを閉じる", pt: "Fechar a barra", zh: "关闭任务栏")).danger().sep(),
     ];
     if pu {
-        items.insert(4, MItem::new(t!("Удалить мусор Windows (необратимо)", "Remove Windows junk (irreversible)", ja: "Windows の不要なものを削除 (元に戻せません)", pt: "Remover lixo do Windows (irreversível)", zh: "删除 Windows 垃圾文件（不可恢复）")).danger());
+        items.insert(3, MItem::new(t!("Удалить мусор Windows (необратимо)", "Remove Windows junk (irreversible)", ja: "Windows の不要なものを削除 (元に戻せません)", pt: "Remover lixo do Windows (irreversível)", zh: "删除 Windows 垃圾文件（不可恢复）")).danger());
     }
-    menu(x, None, items, move |i| unsafe {
-        let i = if pu && i == 4 { 99 } else { i };
+    let pick = move |i: usize| unsafe {
+        let i = if pu && i == 3 { 99 } else { i };
         match i {
             0 => open(&wide("ms-settings:")),
-            1 => open(&wide("ms-settings:personalization")),
             // our own task manager (rtaskmgr-win32) when it is installed, the system one only when it is not
-            2 => crate::open_taskmgr(),
-            3 => open_cleaner(),
+            1 => crate::open_taskmgr(),
+            2 => open_cleaner(),
             99 => crate::open_purge(),
             _ => _ = PostMessageW(FindWindowW(wide("topbar").as_ptr(), null()), WM_CLOSE, 0, 0), // quits the bar, brings the Windows taskbar back
         }
-    });
+    };
+    if let Some(f) = frame {
+        menu_on(f.0 + x, f, None, items, pick);
+    } else {
+        menu(x, None, items, pick);
+    }
 }
 
 /// Starts the fade-out of the open flyout (it stays as a ghost window until the fade ends).
@@ -1248,21 +1283,35 @@ pub fn toggle(k: Kind) {
         }
         let (w, h) = (sc(size(k).0), sc(size(k).1));
         let sw = GetSystemMetrics(SM_CXSCREEN);
-        let x = if vert() { side_x(w) } else { match k {
-            Kind::Start => if i18n::style::start_left() || i18n::style::align_left() { sc(8) } else { (sw - w) / 2 },
-            Kind::Menu => MENU_X.get().min(sw - w - sc(8)).max(sc(8)),
-            _ => sw - w - sc(8),
-        } };
         let class = wide("topbar_fly");
-        // min/max, not clamp: a page taller than the screen (the bar page at 150 %) made clamp panic and the menu never
-        // showed on a side bar (#271)
-        let fy = if k == Kind::Menu && MENU_BOTTOM.get() > 0 {
-            (MENU_BOTTOM.get() - h - sc(8)).max(sc(8)) // standing on the dock's top edge
-        } else if vert() && k == Kind::Menu {
-            (MENU_X.get() - h / 2).min(GetSystemMetrics(SM_CYSCREEN) - h - sc(8)).max(sc(8))
+        let frame = if k == Kind::Menu { MENU_FRAME.get() } else { None };
+        let (x, fy) = if let Some((l, t, r, b, top)) = frame {
+            // another monitor's bar: the menu hangs from its edge, and stays on that monitor instead of being pulled back
+            // to the primary one by the clamps below
+            let mut mi: MONITORINFO = zeroed();
+            mi.cbSize = size_of::<MONITORINFO>() as u32;
+            GetMonitorInfoW(MonitorFromRect(&RECT { left: l, top: t, right: r, bottom: b }, MONITOR_DEFAULTTONEAREST), &mut mi);
+            let (ml, mr) = (mi.rcMonitor.left, mi.rcMonitor.right);
+            let x = (MENU_X.get() - w / 2).min(mr - w - sc(8)).max(ml + sc(8));
+            let y = if top { b + sc(8) } else { t - sc(8) - h };
+            (x, y)
         } else {
-            pop_y(h)
-        }; // above the bar (below it at the top of the screen)
+            let x = if vert() { side_x(w) } else { match k {
+                Kind::Start => if i18n::style::start_left() || i18n::style::align_left() { sc(8) } else { (sw - w) / 2 },
+                Kind::Menu => MENU_X.get().min(sw - w - sc(8)).max(sc(8)),
+                _ => sw - w - sc(8),
+            } };
+            // min/max, not clamp: a page taller than the screen (the bar page at 150 %) made clamp panic and the menu never
+            // showed on a side bar (#271)
+            let y = if k == Kind::Menu && MENU_BOTTOM.get() > 0 {
+                (MENU_BOTTOM.get() - h - sc(8)).max(sc(8)) // standing on the dock's top edge
+            } else if vert() && k == Kind::Menu {
+                (MENU_X.get() - h / 2).min(GetSystemMetrics(SM_CYSCREEN) - h - sc(8)).max(sc(8))
+            } else {
+                pop_y(h)
+            }; // above the bar (below it at the top of the screen)
+            (x, y)
+        };
         let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, class.as_ptr(), null(), WS_POPUP, x, fy + sc(14), w, h, null_mut(), null_mut(), GetModuleHandleW(null()), null());
         SetLayeredWindowAttributes(hw, 0, 0, LWA_ALPHA); // starts invisible, anim_step fades it in
         if k == Kind::Start {

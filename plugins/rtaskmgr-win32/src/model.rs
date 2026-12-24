@@ -37,6 +37,90 @@ pub fn page_title(p: Page) -> &'static str {
     NAV.iter().find(|n| n.0 == p).map_or("", |n| n.2)
 }
 
+/// Подсказка к значку боковой панели: что откроет эта страница. Свёрнутая панель показывает одни значки, и по ним
+/// не видно, что внутри, поэтому подпись страницы тут же добавляется (см. `on_mouse_move`).
+pub fn nav_hint(p: Page) -> &'static str {
+    match p {
+        Page::Processes => t!(
+            "Запущенные программы и фоновые процессы: снять задачу, включить режим эффективности, смотреть ЦП, память, диск, сеть и GPU",
+            "Running apps and background processes: end a task, set efficiency mode, watch CPU, memory, disk, network and GPU",
+            ja: "実行中のアプリとバックグラウンド プロセス: タスクの終了、効率モード、CPU・メモリ・ディスク・ネットワーク・GPU の使用状況",
+            pt: "Apps e processos em segundo plano: finalizar tarefa, modo de eficiência, CPU, memória, disco, rede e GPU",
+            zh: "正在运行的应用与后台进程：结束任务、设置效率模式，查看 CPU/内存/磁盘/网络/GPU 占用"
+        ),
+        Page::Performance => t!(
+            "Живые графики ЦП, памяти, диска, сети и GPU и подробности под ними",
+            "Live CPU, memory, disk, network and GPU graphs, with the details behind them",
+            ja: "CPU・メモリ・ディスク・ネットワーク・GPU のリアルタイム グラフと内訳",
+            pt: "Gráficos ao vivo de CPU, memória, disco, rede e GPU, com os detalhes",
+            zh: "CPU、内存、磁盘、网络、GPU 的实时曲线与明细"
+        ),
+        Page::History => t!(
+            "Занятость за последнее время: ЦП, память, ввод-вывод, сеть и кто занял больше всех",
+            "Resource use over time: CPU, memory, I/O, network, and who used the most",
+            ja: "一定期間の使用状況: CPU・メモリ・I/O・ネットワークと最も使ったプロセス",
+            pt: "Uso ao longo do tempo: CPU, memória, E/S, rede e quem usou mais",
+            zh: "一段时间内的占用记录：CPU、内存、I/O、网络，以及占用最多的进程"
+        ),
+        Page::Startup => t!(
+            "Программы, которые стартуют с Windows: включить или отключить и насколько каждая задерживает загрузку",
+            "Programs that start with Windows: turn them on or off, and how much each one slows boot",
+            ja: "Windows と同時に起動するプログラム: 有効/無効と、起動を遅らせる時間",
+            pt: "Programas que iniciam com o Windows: ativar ou desativar e quanto cada um atrasa a inicialização",
+            zh: "随 Windows 自启的程序：启用或禁用，并显示每项拖慢开机的时间"
+        ),
+        Page::Users => t!(
+            "Вошедшие пользователи и что занимают их процессы",
+            "Signed-in users and what their processes use",
+            ja: "サインイン中のユーザーとそのプロセスの使用状況",
+            pt: "Usuários conectados e o que seus processos usam",
+            zh: "已登录用户及其进程占用"
+        ),
+        Page::Details => t!(
+            "Все процессы: PID, командная строка, путь; набор колонок выбираете сами",
+            "Every process: PID, command line, path; choose the columns yourself",
+            ja: "すべてのプロセス: PID・コマンド ライン・パス。列は自由に選べます",
+            pt: "Todos os processos: PID, linha de comando e caminho; você escolhe as colunas",
+            zh: "全部进程的 PID、命令行、路径等，列可自选"
+        ),
+        Page::Services => t!(
+            "Службы Windows: запустить и остановить (часть — только от администратора)",
+            "Windows services: start and stop them (some need administrator)",
+            ja: "Windows サービスの一覧: 開始と停止 (一部は管理者権限が必要)",
+            pt: "Serviços do Windows: iniciar e parar (alguns exigem administrador)",
+            zh: "Windows 服务列表：可启动、停止（部分需要管理员）"
+        ),
+        Page::Insights => t!(
+            "Собственный разбор: что сейчас тормозит машину, подозрительные процессы и время загрузки",
+            "Our own read: what is loading the machine right now, suspicious processes and boot time",
+            ja: "自動分析: 今何が重いか、不審なプロセス、起動時間",
+            pt: "Análise própria: o que está pesando agora, processos suspeitos e tempo de inicialização",
+            zh: "自动分析：现在什么在拖慢机器、可疑进程、开机耗时"
+        ),
+        Page::Rules => t!(
+            "Правила, которые срабатывают сами: процесс по имени или пути, затем действие",
+            "Rules that act on their own: match a process by name or path, then do something to it",
+            ja: "自動で動くルール: 名前やパスでプロセスを照合し、動作を実行",
+            pt: "Regras que agem sozinhas: casam um processo por nome ou caminho e executam uma ação",
+            zh: "自动规则：按名称或路径匹配进程后执行动作，并记录触发次数"
+        ),
+        Page::Settings => t!(
+            "Язык, тема, частота обновления, запуск вместе с Windows",
+            "Language, theme, refresh rate, start with Windows",
+            ja: "言語、テーマ、更新間隔、Windows と同時に起動",
+            pt: "Idioma, tema, intervalo de atualização, iniciar com o Windows",
+            zh: "语言、主题、刷新间隔、随 Windows 启动"
+        ),
+        Page::Boost => t!(
+            "Один переключатель, чтобы успокоить машину: обновления, телеметрия, лаунчеры (игры, работа, оболочка)",
+            "One switch to quiet the machine down: updates, telemetry, launchers (game, work, shell)",
+            ja: "ワンスイッチで静かに: 更新、テレメトリ、ランチャー (ゲーム/仕事/シェル)",
+            pt: "Um interruptor para acalmar a máquina: atualizações, telemetria, launchers (jogo, trabalho, shell)",
+            zh: "一键让机器安静：停更新、遥测、启动器（游戏/办公/外壳三档）"
+        ),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Align {
     Left,

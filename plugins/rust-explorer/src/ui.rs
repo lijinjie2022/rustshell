@@ -1021,6 +1021,217 @@ pub(crate) unsafe fn fill(dc: HDC, r: RECT, c: u32, rad: i32) {
     GdipDeleteGraphics(g);
 }
 
+// ---------- anti-aliased shapes on a colour-keyed window ----------
+//
+// A colour-keyed window (LWA_COLORKEY) shows a pixel as it is or not at all, so a shape drawn straight into it can only
+// be whole pixels: the rounded corner of a desktop box comes out as a staircase. Drawing it into a colour-keyed window
+// with GDI+ does not help either -- a half-covered pixel blends towards the *key* colour, which for a dark corner on a
+// light wallpaper reads as a thicker hard edge, not a softer one.
+//
+// A Layer rasterises the shapes into an ARGB bitmap first; when it is flushed, every partly covered pixel is mixed with
+// the picture the shape will cover, read through `under`, and written opaque. The result is a real anti-aliased edge on
+// the wallpaper, and the transparent rest still goes out as the key colour.
+
+/// `PixelFormat32bppARGB` -- windows-sys does not carry the GDI+ pixel format constants.
+const PIXFMT_ARGB: i32 = 0x0026_200A;
+
+pub(crate) struct Layer {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    bits: *mut u32,
+    bmp: HBITMAP,
+    mem: HDC,
+    old: HGDIOBJ,
+    img: *mut windows_sys::Win32::Graphics::GdiPlus::GpBitmap,
+    g: *mut windows_sys::Win32::Graphics::GdiPlus::GpGraphics,
+}
+
+impl Layer {
+    /// An empty (fully transparent) layer `w` x `h` whose top-left corner lands at `x`, `y` of the target DC.
+    pub(crate) unsafe fn new(x: i32, y: i32, w: i32, h: i32) -> Option<Layer> {
+        use windows_sys::Win32::Graphics::GdiPlus::*;
+        if w <= 0 || h <= 0 { return None; }
+        let mut bi: BITMAPINFO = std::mem::zeroed();
+        bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        bi.bmiHeader.biWidth = w;
+        bi.bmiHeader.biHeight = -h; // top-down, so a row in memory is a row on screen
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB as u32;
+        let mut bits: *mut std::ffi::c_void = ptr::null_mut();
+        let bmp = CreateDIBSection(ptr::null_mut(), &bi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
+        if bmp.is_null() || bits.is_null() { return None; }
+        let mut img: *mut GpBitmap = ptr::null_mut();
+        if GdipCreateBitmapFromScan0(w, h, w * 4, PIXFMT_ARGB, bits as *const u8, &mut img) != 0 || img.is_null() {
+            DeleteObject(bmp as _);
+            return None;
+        }
+        let mut g: *mut GpGraphics = ptr::null_mut();
+        if GdipGetImageGraphicsContext(img as *mut GpImage, &mut g) != 0 || g.is_null() {
+            GdipDisposeImage(img as *mut GpImage);
+            DeleteObject(bmp as _);
+            return None;
+        }
+        GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+        GdipSetPixelOffsetMode(g, PixelOffsetModeHalf); // pixel i spans [i, i+1): a 1 px line on an integer edge stays 1 px
+        let mem_ = CreateCompatibleDC(ptr::null_mut());
+        let old = SelectObject(mem_, bmp as _);
+        Some(Layer { x, y, w, h, bits: bits as *mut u32, bmp, mem: mem_, old, img, g })
+    }
+
+    /// A filled rounded rectangle; `radius` is the corner radius, 0 = square.
+    pub(crate) unsafe fn fill_round(&self, r: RECT, c: u32, radius: i32) {
+        let path = self.path(r, radius);
+        if path.is_null() { return; }
+        self.fill_path(path, c);
+    }
+
+    /// A rounded rectangle outline `width` px wide, drawn inside `r`.
+    pub(crate) unsafe fn stroke_round(&self, r: RECT, c: u32, radius: i32, width: i32) {
+        use windows_sys::Win32::Graphics::GdiPlus::*;
+        let width = width.max(1);
+        // the outline is centred on its path, and an integer coordinate is a pixel boundary, so the path goes half a
+        // width in: a 1 px frame then lands on the one pixel row it means instead of fading over two half-lit ones
+        let half = width as f32 / 2.0;
+        let (l, t, rr, rb) = self.local(r);
+        let path = self.path_f(
+            l as f32 + half,
+            t as f32 + half,
+            (rr - l) as f32 - width as f32,
+            (rb - t) as f32 - width as f32,
+            (radius as f32 - half).max(0.0),
+        );
+        if path.is_null() { return; }
+        let mut pen: *mut GpPen = ptr::null_mut();
+        if GdipCreatePen1(argb(255, c), width as f32, UnitPixel, &mut pen) == 0 && !pen.is_null() {
+            GdipDrawPath(self.g, pen, path);
+            GdipDeletePen(pen);
+        }
+        GdipDeletePath(path);
+    }
+
+    /// A filled rectangle with square corners.
+    pub(crate) unsafe fn fill_rect(&self, r: RECT, c: u32) {
+        use windows_sys::Win32::Graphics::GdiPlus::*;
+        let b = self.brush(c);
+        if b.is_null() { return; }
+        let (l, t, rr, rb) = self.local(r);
+        GdipFillRectangleI(self.g, b as *mut GpBrush, l, t, rr - l, rb - t);
+        GdipDeleteBrush(b as *mut GpBrush);
+    }
+
+    /// A filled rectangle with a radius per corner, `[top-left, top-right, bottom-right, bottom-left]`: a piece that has
+    /// to follow one rounded corner of a box (the resize grip) while its other corners stay square.
+    pub(crate) unsafe fn fill_corners(&self, r: RECT, c: u32, radii: [i32; 4]) {
+        use windows_sys::Win32::Graphics::GdiPlus::*;
+        let (l, t, rr, rb) = self.local(r);
+        let (x, y, w, h) = (l as f32, t as f32, (rr - l) as f32, (rb - t) as f32);
+        if w <= 0.0 || h <= 0.0 { return; }
+        let m = (w.min(h) / 2.0).max(0.0);
+        let [tl, tr, br, bl] = radii.map(|v| (v as f32).min(m).max(0.0));
+        let mut p: *mut GpPath = ptr::null_mut();
+        if GdipCreatePath(FillModeAlternate, &mut p) != 0 || p.is_null() { return; }
+        // clockwise from the top edge: a straight run between two corners is w - r1 - r2, and every arc is a quarter
+        // circle of diameter 2r turned the way that corner turns
+        GdipAddPathLine(p, x + tl, y, x + w - tr, y);
+        if tr > 0.0 { GdipAddPathArc(p, x + w - tr * 2.0, y, tr * 2.0, tr * 2.0, 270.0, 90.0); }
+        GdipAddPathLine(p, x + w, y + tr, x + w, y + h - br);
+        if br > 0.0 { GdipAddPathArc(p, x + w - br * 2.0, y + h - br * 2.0, br * 2.0, br * 2.0, 0.0, 90.0); }
+        GdipAddPathLine(p, x + w - br, y + h, x + bl, y + h);
+        if bl > 0.0 { GdipAddPathArc(p, x, y + h - bl * 2.0, bl * 2.0, bl * 2.0, 90.0, 90.0); }
+        GdipAddPathLine(p, x, y + h - bl, x, y + tl);
+        if tl > 0.0 { GdipAddPathArc(p, x, y, tl * 2.0, tl * 2.0, 180.0, 90.0); }
+        GdipClosePathFigure(p);
+        self.fill_path(p, c);
+    }
+
+    unsafe fn brush(&self, c: u32) -> *mut windows_sys::Win32::Graphics::GdiPlus::GpSolidFill {
+        use windows_sys::Win32::Graphics::GdiPlus::*;
+        let mut b: *mut GpSolidFill = ptr::null_mut();
+        if GdipCreateSolidFill(argb(255, c), &mut b) != 0 { return ptr::null_mut(); }
+        b
+    }
+
+    unsafe fn fill_path(&self, path: *mut windows_sys::Win32::Graphics::GdiPlus::GpPath, c: u32) {
+        use windows_sys::Win32::Graphics::GdiPlus::*;
+        let b = self.brush(c);
+        if b.is_null() { return; }
+        GdipFillPath(self.g, b as *mut GpBrush, path);
+        GdipDeleteBrush(b as *mut GpBrush);
+        GdipDeletePath(path);
+    }
+
+    fn local(&self, r: RECT) -> (i32, i32, i32, i32) {
+        (r.left - self.x, r.top - self.y, r.right - self.x, r.bottom - self.y)
+    }
+
+    /// The rounded path of `r` in layer coordinates, radius in pixels; null when it has no area.
+    unsafe fn path(&self, r: RECT, radius: i32) -> *mut windows_sys::Win32::Graphics::GdiPlus::GpPath {
+        let (l, t, rr, rb) = self.local(r);
+        self.path_f(l as f32, t as f32, (rr - l) as f32, (rb - t) as f32, radius as f32)
+    }
+
+    /// The rounded path of a float rectangle; a half pixel here is what puts a hairline on a pixel instead of between two.
+    unsafe fn path_f(&self, x: f32, y: f32, w: f32, h: f32, radius: f32) -> *mut windows_sys::Win32::Graphics::GdiPlus::GpPath {
+        use windows_sys::Win32::Graphics::GdiPlus::*;
+        if w <= 0.0 || h <= 0.0 { return ptr::null_mut(); }
+        let d = (radius * 2.0).min(w).min(h).max(0.0);
+        let mut p: *mut GpPath = ptr::null_mut();
+        if GdipCreatePath(FillModeAlternate, &mut p) != 0 || p.is_null() { return ptr::null_mut(); }
+        if d > 0.0 {
+            GdipAddPathArc(p, x, y, d, d, 180.0, 90.0);
+            GdipAddPathArc(p, x + w - d, y, d, d, 270.0, 90.0);
+            GdipAddPathArc(p, x + w - d, y + h - d, d, d, 0.0, 90.0);
+            GdipAddPathArc(p, x, y + h - d, d, d, 90.0, 90.0);
+        } else {
+            GdipAddPathRectangle(p, x, y, w, h);
+        }
+        GdipClosePathFigure(p);
+        p
+    }
+
+    /// Flushes the layer to `dc`: the key colour where nothing was drawn, and every partly covered pixel mixed with
+    /// what `under` says is there (the wallpaper), so the edge ends in the picture rather than in the key colour.
+    /// `under` is asked only about covered pixels, so the caller can sample a bitmap without paying for it per pixel.
+    pub(crate) unsafe fn commit<F>(self, dc: HDC, key: u32, under: F)
+    where F: Fn(i32, i32) -> Option<u32> {
+        use windows_sys::Win32::Graphics::GdiPlus::*;
+        GdipDeleteGraphics(self.g);
+        GdipDisposeImage(self.img as *mut GpImage);
+        let k32 = argb(255, key);
+        let n = (self.w * self.h) as usize;
+        for i in 0..n {
+            let p = *self.bits.add(i);
+            let a = p >> 24;
+            if a == 0 {
+                *self.bits.add(i) = k32; // BitBlt takes the RGB only: the key has to be the pixels, not the alpha
+                continue;
+            }
+            if a == 255 {
+                *self.bits.add(i) = p | 0xFF00_0000;
+                continue;
+            }
+            let u = under((i as i32 % self.w) + self.x, (i as i32 / self.w) + self.y).map_or(k32 & 0xFFFFFF, |c| c);
+            let m = |s: u32, d: u32| ((s * a + d * (255 - a) + 127) / 255) & 255;
+            let r = m((p >> 16) & 255, u & 255); // 0xAARRGGBB <-> COLORREF 0x00BBGGRR
+            let gch = m((p >> 8) & 255, (u >> 8) & 255);
+            let b = m(p & 255, (u >> 16) & 255);
+            *self.bits.add(i) = 0xFF00_0000 | (r << 16) | (gch << 8) | b;
+        }
+        BitBlt(dc, self.x, self.y, self.w, self.h, self.mem, 0, 0, SRCCOPY);
+        SelectObject(self.mem, self.old);
+        DeleteDC(self.mem);
+        DeleteObject(self.bmp as _);
+    }
+}
+
+/// A COLORREF plus an alpha, in the ARGB order GDI+ takes.
+pub(crate) fn argb(a: u8, c: u32) -> u32 {
+    (a as u32) << 24 | (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255)
+}
+
 pub(crate) unsafe fn text(dc: HDC, s: &str, mut r: RECT, c: u32, flags: u32) {
     SetTextColor(dc, c);
     DrawTextW(dc, w(s).as_ptr(), -1, &mut r, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);

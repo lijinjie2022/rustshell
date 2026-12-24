@@ -284,6 +284,22 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             press_button(hwnd, hit(hwnd, x), msg);
             InvalidateRect(hwnd, null(), 0);
         }
+        WM_RBUTTONDOWN => {
+            // the same two menus the primary bar has, placed against this bar instead of the primary one: a window button's
+            // list, and the bar's own menu on an empty stretch (#124 kept the second bar to clicks only, so a right click
+            // there did nothing at all)
+            let mut b: RECT = zeroed();
+            GetWindowRect(hwnd, &mut b);
+            let frame = (b.left, b.top, b.right, b.bottom, at_top());
+            let h = hit(hwnd, x);
+            if h >= 1 {
+                let (x0, bw, _) = geometry(b.right - b.left);
+                let cx = b.left + x0 + h * (bw + sc(4)) + bw / 2;
+                app_menu_on(hwnd, h, frame, cx);
+            } else {
+                fly::context_menu_on(x, frame);
+            }
+        }
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
     }
     0

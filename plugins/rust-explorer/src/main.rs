@@ -4302,6 +4302,20 @@ mod desk {
         sz.cx
     }
 
+    /// One box as a paint needs it: the frame already inset inside its cell, the height of its title band, and what the
+    /// scrollbar and the resize tick are drawn from.
+    struct FBox {
+        name: String,
+        count: usize,
+        r: RECT,
+        band: i32,
+        view: i32,
+        rows: i32,
+        scroll: i32,
+        fold: bool,
+        on: bool,
+    }
+
     pub unsafe fn fence_paint(dc: HDC) {
         let fw = FENW.get() as HWND;
         if fw.is_null() { return; }
@@ -4315,46 +4329,44 @@ mod desk {
         let list = ST.with_borrow(|st| st.list);
         if list.is_null() || !FLOADED.get() { return; }
         let g = Grid::of(list);
+        let sel = FSEL.get();
+        let gap = ui::sc(3);
+        let band = fence_band(&g);
+        let mut boxes: Vec<FBox> = Vec::new();
+        FENCES.with(|v| for (k, x) in v.borrow().iter().enumerate() {
+            let (view, rows) = if x.fold { (1, 0) } else { (fence_view(x), fence_rows(x)) };
+            let r = fence_rect(list, &g, k, x);
+            boxes.push(FBox {
+                name: x.name.clone(),
+                count: x.items.len(),
+                // the frame is inset inside the cells, so two boxes side by side keep a visible seam
+                r: RECT { left: r.left + gap, top: r.top + gap, right: r.right - gap, bottom: r.bottom - gap },
+                band,
+                view,
+                rows,
+                scroll: x.scroll,
+                fold: x.fold,
+                on: k == sel,
+            });
+        });
+        // the shapes are rasterised into a layer and mixed with the wallpaper on the way out: this window is colour
+        // keyed, which is one bit of transparency, so anything drawn straight into it would have staircase corners
+        if !layer_paint(dc, cb, fw, &boxes) { flat_paint(dc, &boxes); }
+        // the labels go on top as GDI text: ClearType needs the device, not a 32 bpp bitmap
         let pal = ui::pal();
         let (f_txt, f_dim): (HGDIOBJ, HGDIOBJ) = (ui::font(13, 600, ui::ui_face()) as _, ui::font(11, 400, ui::ui_face()) as _);
-        let line = mixc(pal.bg, pal.line, 0.55);
-        let mut rects = vec![];
-        FENCES.with(|v| for (k, x) in v.borrow().iter().enumerate() {
-            // a rolled-up box has no content rows, so it has no scrollbar either
-            let (view, rows) = if x.fold { (1, 0) } else { (fence_view(x), fence_rows(x)) };
-            rects.push((k, x.name.clone(), x.items.len(), fence_rect(list, &g, k, x), view, rows, x.scroll, x.fold));
-        });
-
-
-        let sel = FSEL.get();
-        for (k, name, count, r, view, rows, scroll, fold) in rects {
-            if r.right <= cb.left || r.bottom <= cb.top || r.left >= cb.right || r.top >= cb.bottom { continue; }
-            let on = k == sel;
-            let rad = ui::sc(12);
-            let gap = ui::sc(3);
-            // the frame is inset inside the cells, so two boxes side by side keep a visible seam
-            let (l, t, rr, rb) = (r.left + gap, r.top + gap, r.right - gap, r.bottom - gap);
-            // the title bar first, then the frame on top of its edges; a selected box takes the theme accent, so it is
-            // obvious which one a menu or a drag is about
-            let head = RECT { left: l, top: t, right: rr, bottom: t + fence_band(&g) };
-            let hr = CreateRoundRectRgn(head.left, head.top, head.right + 1, head.bottom + 1, rad * 2, rad * 2);
-            let hb = CreateSolidBrush(if on { mixc(pal.bg, pal.accent, 0.42) } else { mixc(pal.bg, pal.accent, 0.10) });
-            FillRgn(dc, hr, hb);
-            DeleteObject(hb as _);
-            DeleteObject(hr as _);
-            let rgn = CreateRoundRectRgn(l, t, rr, rb, rad * 2, rad * 2);
-            let br = CreateSolidBrush(if on { pal.accent } else { line });
-            FrameRgn(dc, rgn, br, if on { 2 } else { 1 }, 1);
-            DeleteObject(rgn as _);
+        SetBkMode(dc, TRANSPARENT as i32);
+        for b in &boxes {
+            if b.r.right <= cb.left || b.r.bottom <= cb.top || b.r.left >= cb.right || b.r.top >= cb.bottom { continue; }
+            let head = RECT { left: b.r.left, top: b.r.top, right: b.r.right, bottom: b.r.top + b.band };
             // the name sits in the middle of the title bar and stays there when the box is widened or narrowed (GDI
             // centres it inside the band on every paint, so a resize moves it without any stored offset); the count
             // keeps the right end, and a name long enough to reach it falls back to the left with an ellipsis
             let (al, ar) = (head.left + ui::sc(9), head.right - ui::sc(7));
             let old = SelectObject(dc, f_txt as _);
-            SetBkMode(dc, TRANSPARENT as i32);
-            let nw = text_w(dc, &name);
+            let nw = text_w(dc, &b.name);
             SelectObject(dc, f_dim as _);
-            let cs = count.to_string();
+            let cs = b.count.to_string();
             let cw = text_w(dc, &cs);
             SelectObject(dc, f_txt as _);
             let fits = nw + cw + ui::sc(14) <= ar - al;
@@ -4363,50 +4375,134 @@ mod desk {
             } else {
                 RECT { left: al, right: (ar - cw - ui::sc(8)).max(al + 1), top: head.top, bottom: head.bottom + ui::sc(2) }
             };
-            ui::text(dc, &name, txt, pal.text, if fits { DT_CENTER } else { DT_LEFT });
+            ui::text(dc, &b.name, txt, pal.text, if fits { DT_CENTER } else { DT_LEFT });
             let cr = RECT { left: ar - cw, top: head.top, right: ar, bottom: head.bottom + ui::sc(2) };
             SelectObject(dc, f_dim as _);
             ui::text(dc, &cs, cr, pal.dim, DT_RIGHT);
             SelectObject(dc, old);
-            let gs = ui::sc(13);
+        }
+        DeleteObject(f_txt as _);
+        DeleteObject(f_dim as _);
+    }
+
+    /// The shapes into a layer and out to `dc` with their edges mixed against the wallpaper; false when no layer could
+    /// be made, so the caller still has a way to show the boxes.
+    unsafe fn layer_paint(dc: HDC, cb: RECT, fw: HWND, boxes: &[FBox]) -> bool {
+        use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, CreateCompatibleDC, DeleteDC, GetPixel};
+        let Some(l) = ui::Layer::new(cb.left, cb.top, cb.right - cb.left, cb.bottom - cb.top) else { return false };
+        let pal = ui::pal();
+        let line = mixc(pal.bg, pal.line, 0.55);
+        let rad = ui::sc(12);
+        let gs = ui::sc(13);
+        for b in boxes {
+            if b.r.right <= cb.left || b.r.bottom <= cb.top || b.r.left >= cb.right || b.r.top >= cb.bottom { continue; }
+            let (on, rr, rb) = (b.on, b.r.right, b.r.bottom);
+            let head = RECT { left: b.r.left, top: b.r.top, right: rr, bottom: b.r.top + b.band };
+            // the title bar first, then the frame on top of its edges; a selected box takes the theme accent, so it is
+            // obvious which one a menu or a drag is about
+            l.fill_round(head, if on { mixc(pal.bg, pal.accent, 0.42) } else { mixc(pal.bg, pal.accent, 0.10) }, rad);
+            l.stroke_round(b.r, if on { pal.accent } else { line }, rad, if on { 2 } else { 1 });
             // more icons than fit: a thin bar down the right side (the gap at the right is kept for exactly this)
-            if rows > view {
+            if b.rows > b.view {
                 let (bw, inset) = (ui::sc(3).max(3), ui::sc(5));
                 let (bt, bb) = (head.bottom + ui::sc(4), rb - gs - ui::sc(6));
                 if bb - bt > ui::sc(16) {
                     let bx = rr - inset - bw;
-                    let track = RECT { left: bx, top: bt, right: bx + bw, bottom: bb };
-                    let tb = CreateSolidBrush(mixc(pal.bg, line, 0.30));
-                    FillRect(dc, &track, tb);
-                    DeleteObject(tb as _);
+                    l.fill_rect(RECT { left: bx, top: bt, right: bx + bw, bottom: bb }, mixc(pal.bg, line, 0.30));
                     let span = (bb - bt) as f32;
-                    let th = (span * view as f32 / rows as f32).max(ui::sc(18) as f32).min(span);
-                    let maxs = (rows - view).max(1) as f32;
-                    let ty = bt as f32 + (span - th) * (scroll as f32 / maxs);
-                    let thumb = RECT { left: bx, top: ty as i32, right: bx + bw, bottom: (ty + th) as i32 };
-                    let cb2 = CreateSolidBrush(mixc(line, pal.text, 0.45));
-                    FillRect(dc, &thumb, cb2);
-                    DeleteObject(cb2 as _);
+                    let th = (span * b.view as f32 / b.rows as f32).max(ui::sc(18) as f32).min(span);
+                    let maxs = (b.rows - b.view).max(1) as f32;
+                    let ty = bt as f32 + (span - th) * (b.scroll as f32 / maxs);
+                    l.fill_rect(RECT { left: bx, top: ty as i32, right: bx + bw, bottom: (ty + th) as i32 }, mixc(line, pal.text, 0.45));
                 }
             }
             // the corner that resizes the box: a small patch with three dots, so it is also a pixel to click (a rolled-up
-            // box has no corner to pull, so it keeps just the frame)
-            let gr = RECT { left: rr - gs, top: rb - gs, right: rr, bottom: rb };
-            if !fold {
-                let gb = CreateSolidBrush(mixc(pal.bg, line, 0.45));
-                FillRect(dc, &gr, gb);
-                DeleteObject(gb as _);
+            // box has no corner to pull, so it keeps just the frame). The corner it sits in is round now, so the patch
+            // is round too: a square one would look like it was stuck on from outside
+            if !b.fold {
+                let gr = RECT { left: rr - gs, top: rb - gs, right: rr, bottom: rb };
+                // its bottom-right corner is the box's own: the patch is cut with the same radius, so it fills the
+                // wedge the round corner leaves instead of sticking out past it
+                l.fill_corners(gr, mixc(pal.bg, line, 0.45), [0, 0, rad, 0]);
                 let s = ui::sc(2);
                 for d in 0..3 {
                     let o = ui::sc(3 + d * 4);
                     let dot = RECT { left: rr - o - s, top: rb - o - s, right: rr - o, bottom: rb - o };
-                    FillRect(dc, &dot, br);
+                    l.fill_rect(dot, if on { pal.accent } else { pal.dim });
+                }
+            }
+        }
+        // what the edge pixels are mixed with: the very picture the boxes are laid on. A live wallpaper is a window
+        // behind the desk rather than this bitmap, so there the edge keeps the plain key blend it had before.
+        let (vx, vy, _, _) = virt();
+        let (wbm, ww, wh) = WALL.get();
+        let mut o = POINT { x: 0, y: 0 };
+        ClientToScreen(fw, &mut o);
+        let (dx, dy) = (o.x - vx, o.y - vy);
+        let wdc = if wbm == 0 || LIVE.get() { std::ptr::null_mut() } else { CreateCompatibleDC(dc) };
+        let wold = if wdc.is_null() { std::ptr::null_mut() } else { SelectObject(wdc, wbm as _) };
+        l.commit(dc, KEY, |x: i32, y: i32| {
+            if wdc.is_null() { return None; }
+            let (wx, wy) = (x + dx, y + dy);
+            if wx < 0 || wy < 0 || wx >= ww || wy >= wh { return None; }
+            let c = GetPixel(wdc, wx, wy);
+            if c == CLR_NONE as u32 { None } else { Some(c) }
+        });
+        if !wdc.is_null() {
+            SelectObject(wdc, wold);
+            DeleteDC(wdc);
+        }
+        true
+    }
+
+    /// The plain way out, whole pixels only: what this paint did before the layer existed. Only reached when GDI+ hands
+    /// out no bitmap, and the boxes then simply keep their hard corners instead of vanishing.
+    unsafe fn flat_paint(dc: HDC, boxes: &[FBox]) {
+        let pal = ui::pal();
+        let line = mixc(pal.bg, pal.line, 0.55);
+        let rad = ui::sc(12);
+        let gs = ui::sc(13);
+        for b in boxes {
+            let (on, rr, rb) = (b.on, b.r.right, b.r.bottom);
+            let head = RECT { left: b.r.left, top: b.r.top, right: rr, bottom: b.r.top + b.band };
+            let hr = CreateRoundRectRgn(head.left, head.top, head.right + 1, head.bottom + 1, rad * 2, rad * 2);
+            let hb = CreateSolidBrush(if on { mixc(pal.bg, pal.accent, 0.42) } else { mixc(pal.bg, pal.accent, 0.10) });
+            FillRgn(dc, hr, hb);
+            DeleteObject(hb as _);
+            DeleteObject(hr as _);
+            let rgn = CreateRoundRectRgn(b.r.left, b.r.top, rr, rb, rad * 2, rad * 2);
+            let br = CreateSolidBrush(if on { pal.accent } else { line });
+            FrameRgn(dc, rgn, br, if on { 2 } else { 1 }, 1);
+            DeleteObject(rgn as _);
+            if b.rows > b.view {
+                let (bw, inset) = (ui::sc(3).max(3), ui::sc(5));
+                let (bt, bb) = (head.bottom + ui::sc(4), rb - gs - ui::sc(6));
+                if bb - bt > ui::sc(16) {
+                    let bx = rr - inset - bw;
+                    let tb = CreateSolidBrush(mixc(pal.bg, line, 0.30));
+                    FillRect(dc, &RECT { left: bx, top: bt, right: bx + bw, bottom: bb }, tb);
+                    DeleteObject(tb as _);
+                    let span = (bb - bt) as f32;
+                    let th = (span * b.view as f32 / b.rows as f32).max(ui::sc(18) as f32).min(span);
+                    let maxs = (b.rows - b.view).max(1) as f32;
+                    let ty = bt as f32 + (span - th) * (b.scroll as f32 / maxs);
+                    let cb2 = CreateSolidBrush(mixc(line, pal.text, 0.45));
+                    FillRect(dc, &RECT { left: bx, top: ty as i32, right: bx + bw, bottom: (ty + th) as i32 }, cb2);
+                    DeleteObject(cb2 as _);
+                }
+            }
+            if !b.fold {
+                let gb = CreateSolidBrush(mixc(pal.bg, line, 0.45));
+                FillRect(dc, &RECT { left: rr - gs, top: rb - gs, right: rr, bottom: rb }, gb);
+                DeleteObject(gb as _);
+                let s = ui::sc(2);
+                for d in 0..3 {
+                    let o = ui::sc(3 + d * 4);
+                    FillRect(dc, &RECT { left: rr - o - s, top: rb - o - s, right: rr - o, bottom: rb - o }, br);
                 }
             }
             DeleteObject(br as _);
         }
-        DeleteObject(f_txt as _);
-        DeleteObject(f_dim as _);
     }
 
     /// Messages of the box window: the title drags its box, a double click renames it, the frame has the menu, and
