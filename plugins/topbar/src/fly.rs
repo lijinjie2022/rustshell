@@ -35,7 +35,8 @@ enum Act {
     CalToday,
     Note(u32), // dismiss this notification
     NoteClear,
-    App(usize), // index into the filtered list
+    App(usize), // a row of the filtered list: index into that list (an app row or one of a folder's apps)
+    Grp(usize), // a folder row of the filtered list, by its index there: opens into its apps
     Power(u8),  // 0 lock, 1 sleep, 2 restart, 3 shut down
     Media(u8),  // quick settings' player: 0 previous, 1 play / pause, 2 next
     Keyboard,   // the on-screen keyboard button in the Start search field
@@ -106,7 +107,35 @@ fn phy_name(t: i32) -> &'static str {
     }
 }
 
-static APPS: Mutex<Vec<(String, Vec<u16>)>> = Mutex::new(Vec::new()); // Start menu shortcuts: (name, .lnk path)
+/// One Start menu shortcut: what the row says, what it opens, and the folder row it is folded under (`NO_GROUP`: it stands
+/// on its own).
+struct App {
+    name: String,
+    target: Vec<u16>,
+    group: usize,
+}
+const NO_GROUP: usize = usize::MAX;
+
+/// One line of the app list that stands for several shortcuts of one folder — a folder of the Start menu tree, or a set of
+/// shortcuts that point into one program's own folder. Windows folds the same way; a list that repeats one program four
+/// times (360压缩, 360压缩官网, ...) is a list nobody reads.
+struct Grp {
+    name: String,
+    icon: Vec<u16>,   // the folder to take the icon from; empty = the first app's own icon
+    apps: Vec<usize>, // indices into APPS, in name order
+}
+
+/// A row of the app list: a shortcut that stands on its own, a folder row, or a shortcut shown under the folder row that
+/// was just opened.
+#[derive(Clone, Copy, PartialEq)]
+enum Entry {
+    App(usize),
+    Grp(usize),
+    Sub(usize),
+}
+
+static APPS: Mutex<Vec<App>> = Mutex::new(Vec::new());
+static GROUPS: Mutex<Vec<Grp>> = Mutex::new(Vec::new());
 pub static PREVIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // `--preview`: stays open without focus
 static BRIGHT: AtomicI32 = AtomicI32::new(-1); // -1 = no controllable display (desktop PC)
 const ROWS: usize = 10;
@@ -140,7 +169,8 @@ thread_local! {
     static CARET: Cell<bool> = const { Cell::new(true) }; // the caret's blink phase
     // What the last filtered() answered, with the state it was computed for. A paint asks three or four times (the rows,
     // the hit rects, the selected app): the list is only rebuilt when the query, the pinned set or the app list changed.
-    static FILT: RefCell<Option<(u64, usize, usize, std::rc::Rc<Vec<usize>>)>> = const { RefCell::new(None) };
+    static FILT: RefCell<Option<(u64, usize, usize, std::rc::Rc<Vec<Entry>>)>> = const { RefCell::new(None) };
+    static OPENED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) }; // Start: the folder rows opened, by GROUPS index
     static FILT_GEN: Cell<u64> = const { Cell::new(0) }; // bumped whenever the query or what the list is made of changes
     static PAINTER: RefCell<Option<Painter>> = RefCell::new(None); // the panel's bitmap, DC and fonts, kept between paints
     static IN_PAINT: Cell<bool> = const { Cell::new(false) }; // a paint is on the stack: a shell call inside it pumped a message
@@ -187,17 +217,20 @@ fn weekday_initials() -> [&'static str; 7] {
 
 // ---------- data ----------
 
-/// Background: collects the Start menu shortcuts once.
+/// Background: collects the Start menu shortcuts once, folded into the folders they belong to.
 pub fn load_apps() {
-    fn walk(dir: &std::path::Path, depth: u8, out: &mut Vec<(String, Vec<u16>)>) {
+    // (name, .lnk path, folder inside Programs ("" at the tree's top), that folder's own path)
+    fn walk(dir: &std::path::Path, rel: &str, depth: u8, out: &mut Vec<(String, Vec<u16>, String, PathBuf)>) {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
             if p.is_dir() && depth < 4 {
-                walk(&p, depth + 1, out);
+                let name = e.file_name().to_string_lossy().to_string();
+                let sub = if rel.is_empty() { name } else { format!("{rel}\\{name}") };
+                walk(&p, &sub, depth + 1, out);
             } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
                 let name = p.file_stem().unwrap_or_default().to_string_lossy().to_string();
                 if !name.to_lowercase().contains("uninstall") {
-                    out.push((name, wide(&p.to_string_lossy())));
+                    out.push((name, wide(&p.to_string_lossy()), rel.to_string(), dir.to_path_buf()));
                 }
             }
         }
@@ -205,7 +238,7 @@ pub fn load_apps() {
     let mut v = Vec::new();
     for (var, sub) in [("ProgramData", r"Microsoft\Windows\Start Menu\Programs"), ("APPDATA", r"Microsoft\Windows\Start Menu\Programs")] {
         if let Some(b) = std::env::var_os(var) {
-            walk(&PathBuf::from(b).join(sub), 0, &mut v);
+            walk(&PathBuf::from(b).join(sub), "", 0, &mut v);
         }
     }
     // Store apps (Settings, Calculator, Terminal, Photos...) have no .lnk: the shell's Apps folder lists them
@@ -213,12 +246,74 @@ pub fn load_apps() {
     for (name, id) in apps_folder() {
         let ok = id.contains('!') || id.to_lowercase().ends_with(".exe") || id.starts_with("Microsoft.Windows."); // apps, not docs / web links
         if ok && !have.contains(&name.to_lowercase()) && !name.to_lowercase().contains("uninstall") {
-            v.push((name, wide(&format!(r"shell:AppsFolder\{id}"))));
+            v.push((name, wide(&format!(r"shell:AppsFolder\{id}")), String::new(), PathBuf::new()));
         }
     }
     v.sort_by_key(|a| a.0.to_lowercase());
     v.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
-    *APPS.lock().unwrap() = v;
+
+    // What shares a line: shortcuts of one folder of the Start menu tree (Windows' own grouping), and — for the ones left
+    // loose at the top of that tree — shortcuts that point into one program's own folder, which is how 360压缩 and
+    // 360压缩官网 (two shortcuts of one install, both at the top) become one row. A folder of one is not folded: a row that
+    // opens into a single row costs a click and saves nothing.
+    let mut by_folder: HashMap<String, (String, Vec<u16>, Vec<usize>)> = HashMap::new();
+    for (i, item) in v.iter().enumerate() {
+        if item.2.is_empty() {
+            continue;
+        }
+        let leaf = item.2.rsplit('\\').next().unwrap_or_default().to_string();
+        let dir = wide(&item.3.to_string_lossy());
+        by_folder.entry(item.2.to_lowercase()).or_insert_with(|| (leaf, dir, Vec::new())).2.push(i);
+    }
+    let mut by_target: HashMap<String, (String, Vec<usize>)> = HashMap::new();
+    for (i, item) in v.iter().enumerate() {
+        if !item.2.is_empty() || wstr(&item.1).starts_with("shell:") {
+            continue;
+        }
+        // the target as the shortcut names it (lower case); "" for a shortcut that has none, a web link among them
+        let t = unsafe { lnk_target(&item.1) };
+        let Some(dir) = std::path::Path::new(&t).parent().filter(|d| d.components().count() > 1) else { continue };
+        let leaf = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
+        by_target.entry(dir.to_string_lossy().to_lowercase()).or_insert_with(|| (leaf, Vec::new())).1.push(i);
+    }
+    let mut groups: Vec<Grp> = Vec::new();
+    let mut g_of = vec![NO_GROUP; v.len()];
+    // One name, one row: a Start menu folder and the program folder its loose shortcuts point into answer to the same name
+    // ("Circuit Design Suite 13.0" and "circuit design suite 13.0" from two hives, or a folder and its own top-level
+    // shortcuts), and two rows with one name read as a bug. Their apps share one row.
+    let mut merged: HashMap<String, usize> = HashMap::new();
+    for (name, icon, idx) in by_folder.into_values().chain(by_target.into_iter().map(|(_, (name, idx))| (name, Vec::new(), idx))) {
+        if idx.len() < 2 {
+            continue;
+        }
+        match merged.get(&name.to_lowercase()) {
+            Some(&gi) => {
+                groups[gi].apps.extend(idx.iter().copied());
+                if groups[gi].icon.is_empty() {
+                    groups[gi].icon = icon;
+                }
+            }
+            None => {
+                merged.insert(name.to_lowercase(), groups.len());
+                groups.push(Grp { name, icon, apps: idx }); // the apps keep the list's order: it is sorted by name
+            }
+        }
+    }
+    for g in groups.iter_mut() {
+        g.apps.sort_unstable();
+        g.apps.dedup();
+    }
+    groups.retain(|g| g.apps.len() >= 2); // a merge may leave one app: then it goes back to being a plain row
+    for (gi, g) in groups.iter().enumerate() {
+        for &i in &g.apps {
+            g_of[i] = gi;
+        }
+    }
+    let apps: Vec<App> = v.into_iter().enumerate().map(|(i, (name, target, ..))| App { name, target, group: g_of[i] }).collect();
+    *APPS.lock().unwrap() = apps;
+    *GROUPS.lock().unwrap() = groups;
+    OPENED.with_borrow_mut(|o| o.clear());
+    FILT_GEN.set(FILT_GEN.get() + 1);
 }
 
 /// (display name, app id) of everything in the shell's Apps folder (what the Windows Start menu lists).
@@ -371,11 +466,11 @@ fn add_loose(found: &[String]) -> bool {
     let mut added = false;
     for line in found.iter().filter(|l| l.to_lowercase().ends_with(".exe")).take(12) {
         let w = wide(line);
-        if apps.iter().any(|a| a.1 == w) {
+        if apps.iter().any(|a| a.target == w) {
             continue;
         }
         let name = std::path::Path::new(line).file_stem().unwrap_or_default().to_string_lossy().to_string();
-        apps.push((name, w));
+        apps.push(App { name, target: w, group: NO_GROUP });
         added = true;
     }
     added
@@ -427,7 +522,7 @@ fn find_loose_exes(hw: HWND) {
     });
 }
 
-fn filtered() -> std::rc::Rc<Vec<usize>> {
+fn filtered() -> std::rc::Rc<Vec<Entry>> {
     let q = QUERY.with_borrow(|q| q.to_lowercase());
     let (gen_, ak, pk) = (FILT_GEN.get(), APPS.lock().unwrap().len(), PINNED.lock().unwrap().len());
     if let Some((g, a, p, v)) = FILT.with_borrow(|f| f.clone()) {
@@ -441,41 +536,65 @@ fn filtered() -> std::rc::Rc<Vec<usize>> {
     v
 }
 
-fn filter_build(q: &str) -> Vec<usize> {
+fn filter_build(q: &str) -> Vec<Entry> {
     let mut apps = APPS.lock().unwrap();
     if q.is_empty() {
         let pinned = PINNED.lock().unwrap();
         // nothing pinned yet: every app, A to Z, like Windows' "All apps" (an empty Start read as "no apps found", #72)
         if pinned.is_empty() {
-            return (0..apps.len()).collect();
+            // folder rows and single apps share one alphabetical order, the way "all apps" reads; the apps of an opened
+            // folder follow right under it, in the same order they have in the list
+            let groups = GROUPS.lock().unwrap();
+            let mut v: Vec<(String, Entry)> = Vec::with_capacity(apps.len());
+            for (gi, g) in groups.iter().enumerate() {
+                v.push((g.name.to_lowercase(), Entry::Grp(gi)));
+            }
+            for (ai, a) in apps.iter().enumerate() {
+                if a.group == NO_GROUP {
+                    v.push((a.name.to_lowercase(), Entry::App(ai)));
+                }
+            }
+            v.sort_by(|a, b| a.0.cmp(&b.0));
+            let opened = OPENED.with_borrow(|o| o.clone());
+            let mut out = Vec::with_capacity(v.len());
+            for (_, e) in v {
+                out.push(e);
+                if let Entry::Grp(gi) = e {
+                    if opened.contains(&gi) {
+                        out.extend(groups[gi].apps.iter().map(|&ai| Entry::Sub(ai)));
+                    }
+                }
+            }
+            return out;
         }
         // nothing typed: only what the user pinned (an app that is not a Start menu shortcut joins the list on demand)
         return pinned
             .iter()
             .map(|p| {
                 let w = wide(p);
-                apps.iter().position(|a| a.1 == w).unwrap_or_else(|| {
+                Entry::App(apps.iter().position(|a| a.target == w).unwrap_or_else(|| {
                     let stem = std::path::Path::new(p).file_stem().unwrap_or_default().to_string_lossy().to_string();
                     let name: String = stem.chars().take(1).flat_map(char::to_uppercase).chain(stem.chars().skip(1)).collect();
-                    apps.push((name, w));
+                    apps.push(App { name, target: w, group: NO_GROUP });
                     apps.len() - 1
-                })
+                }))
             })
             .collect();
     }
+    // A search reads flat: what is typed is a name, and a name found should be one press away, not behind a folder row.
     // typed in the wrong layout: those matches come after the direct ones
     let fq = flip_layout(q);
     let mut v: Vec<(u8, u32, usize)> = apps
         .iter()
         .enumerate()
         .filter_map(|(i, a)| {
-            let n = a.0.to_lowercase();
+            let n = a.name.to_lowercase();
             let s = score(&n, q).or_else(|| score(&n, &fq).map(|s| s + 4))?;
             Some((s, u32::MAX - uses(&n), i))
         })
         .collect();
     v.sort_unstable(); // best match, then most launched, then alphabetical (the list is sorted by name)
-    v.into_iter().map(|x| x.2).collect()
+    v.into_iter().map(|x| Entry::App(x.2)).collect()
 }
 
 /// The built-in panel through the video driver (`\\.\LCD`, what Windows' own slider talks to): needs no admin rights and no
@@ -971,7 +1090,17 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
         Kind::Start => {
             let f = filtered();
             let s = SCROLL.get();
-            let mut v: Vec<_> = (0..ROWS).filter(|i| s + i < f.len()).map(|i| (r(12, LIST_Y + 40 * i as i32, w - 12, LIST_Y + 40 * (i as i32 + 1)), Act::App(s + i))).collect();
+            let mut v: Vec<_> = (0..ROWS)
+                .filter(|i| s + i < f.len())
+                .map(|i| {
+                    let rc = r(12, LIST_Y + 40 * i as i32, w - 12, LIST_Y + 40 * (i as i32 + 1));
+                    let act = match f[s + i] {
+                        Entry::Grp(_) => Act::Grp(s + i),
+                        _ => Act::App(s + i),
+                    };
+                    (rc, act)
+                })
+                .collect();
             v.push((r(20, 66, w - 20, 118), Act::Store));
             v.extend((0..4u8).map(|i| (r(w - 16 - 4 * 44 + 44 * i as i32, h - 52, w - 16 - 4 * 44 + 44 * (i as i32 + 1) - 4, h - 12), Act::Power(i))));
             v.push((r(w - 58, 24, w - 26, 52), Act::Keyboard)); // inside the search field, at its right end
@@ -1388,19 +1517,51 @@ unsafe fn wifi_radio_wlan(on: bool) {
     });
 }
 
-/// Starts the i-th app of the filtered Start list and counts the launch (search ranks by it). false = no such row.
-unsafe fn launch(i: usize) -> bool {
-    let Some(app) = filtered().get(i).and_then(|&ai| APPS.lock().unwrap().get(ai).cloned()) else { return false };
-    if wstr(&app.1).starts_with("shell:") {
-        bump_name(&app.0); // open() counts only .lnk files
+/// Acts on the i-th row of the filtered Start list: an app row starts its app (true, the panel closes), a folder row folds
+/// open or shut (false, the panel stays and just repaints).
+unsafe fn activate(i: usize) -> bool {
+    match filtered().get(i).copied() {
+        Some(Entry::App(ai) | Entry::Sub(ai)) => launch(ai),
+        Some(Entry::Grp(gi)) => {
+            fold(gi);
+            false
+        }
+        None => false,
     }
-    open(&app.1);
+}
+
+/// Opens or shuts the folder row `gi`: its apps fold out under it, the selection stays on the row that was clicked, and a
+/// list that just got shorter pulls its scroll and selection back inside.
+fn fold(gi: usize) {
+    OPENED.with_borrow_mut(|o| match o.iter().position(|g| *g == gi) {
+        Some(p) => drop(o.remove(p)),
+        None => o.push(gi),
+    });
+    FILT_GEN.set(FILT_GEN.get() + 1);
+    let n = filtered().len();
+    SCROLL.set(SCROLL.get().min(n.saturating_sub(ROWS)));
+    if n > 0 {
+        SEL.set(SEL.get().min(n - 1));
+    }
+}
+
+/// Starts the i-th app of the app list and counts the launch (search ranks by it). false = no such app.
+unsafe fn launch(ai: usize) -> bool {
+    let Some((name, target)) = APPS.lock().unwrap().get(ai).map(|a| (a.name.clone(), a.target.clone())) else { return false };
+    if wstr(&target).starts_with("shell:") {
+        bump_name(&name); // open() counts only .lnk files
+    }
+    open(&target);
     true
 }
 
 /// Right-click menu of a Start app: open, open as administrator, show the shortcut's folder.
 unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
-    let Some(lnk) = filtered().get(i).and_then(|&ai| APPS.lock().unwrap().get(ai).map(|a| a.1.clone())) else { return };
+    let Some(ai) = filtered().get(i).and_then(|e| match e {
+        Entry::App(ai) | Entry::Sub(ai) => Some(*ai),
+        Entry::Grp(_) => None, // a folder row has no shortcut of its own to open or pin
+    }) else { return };
+    let Some(lnk) = APPS.lock().unwrap().get(ai).map(|a| a.target.clone()) else { return };
     let m = CreatePopupMenu();
     let path = wstr(&lnk);
     let file = !path.starts_with("shell:"); // Store apps have no file to run elevated or to show in a folder
@@ -1421,7 +1582,7 @@ unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
     let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hw, null());
     DestroyMenu(m);
     match cmd {
-        1 => _ = launch(i),
+        1 => _ = launch(ai),
         2 => {
             ShellExecuteW(null_mut(), wide("runas").as_ptr(), lnk.as_ptr(), null(), null(), SW_SHOWNORMAL);
         }
@@ -1579,8 +1740,13 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             }
         }
         Act::App(i) => {
-            if launch(i) {
+            if activate(i) {
                 close();
+            }
+        }
+        Act::Grp(i) => {
+            if let Some(Entry::Grp(gi)) = filtered().get(i).copied() {
+                fold(gi); // the panel stays open: the list just grew or shrank under the pointer
             }
         }
         Act::Power(p) => {
@@ -2227,23 +2393,44 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 }
             }
             let rs = rects(k);
-            // The rows' names and paths, copied out from under the lock: looking an icon up goes to the shell, and that
+            // The rows' names and paths, copied out from under the locks: looking an icon up goes to the shell, and that
             // call can take a while (a slow disk, a busy shell). Holding the app list through it stalled every other
             // user of the list, the search's own filter among them — the panel froze while typing.
-            let rows: Vec<(usize, String, Vec<u16>)> = {
+            let mut rows: Vec<(usize, String, Vec<u16>, bool)> = Vec::new(); // row, name, .lnk, indented (inside a folder row)
+            // row, name, how many apps it holds, opened, the folder to take the icon from, and the first app's .lnk for when
+            // there is no folder of its own (a row folded by the program folder its shortcuts point into)
+            let mut folders: Vec<(usize, String, usize, bool, Vec<u16>, Vec<u16>)> = Vec::new();
+            {
                 let apps = APPS.lock().unwrap();
-                rs.iter()
-                    .filter_map(|(_, a)| match *a {
-                        Act::App(i) => f.get(i).and_then(|&ai| apps.get(ai)).map(|ap| (i, ap.0.clone(), ap.1.clone())),
-                        _ => None,
-                    })
-                    .collect()
-            };
+                let groups = GROUPS.lock().unwrap();
+                let opened = OPENED.with_borrow(|o| o.clone());
+                for (_, a) in &rs {
+                    match *a {
+                        Act::App(i) => {
+                            let (ai, ind) = match f.get(i) {
+                                Some(Entry::App(ai)) => (*ai, false),
+                                Some(Entry::Sub(ai)) => (*ai, true),
+                                _ => continue,
+                            };
+                            if let Some(ap) = apps.get(ai) {
+                                rows.push((i, ap.name.clone(), ap.target.clone(), ind));
+                            }
+                        }
+                        Act::Grp(i) => {
+                            let Some(Entry::Grp(gi)) = f.get(i).copied() else { continue };
+                            let Some(g) = groups.get(gi) else { continue };
+                            let first = g.apps.first().and_then(|&x| apps.get(x)).map(|a| a.target.clone()).unwrap_or_default();
+                            folders.push((i, g.name.clone(), g.apps.len(), opened.contains(&gi), g.icon.clone(), first));
+                        }
+                        _ => {}
+                    }
+                }
+            }
             for (rc, a) in &rs {
                 match *a {
                     Act::App(i) => {
                         // the list is reloaded on a background thread: an index from a moment ago may be gone
-                        let Some((_, name, path)) = rows.iter().find(|r| r.0 == i) else { continue };
+                        let Some((_, name, path, ind)) = rows.iter().find(|r| r.0 == i) else { continue };
                         let app = (name, path);
                         // the row that was just pinned pulses in the accent colour for a moment
                         let pulse = JUST.with_borrow(|j| {
@@ -2270,14 +2457,45 @@ unsafe fn paint(hw: HWND, k: Kind) {
                                 ICONS.with_borrow_mut(|m| *m.entry(app.1.clone()).or_insert(ic))
                             }
                         };
+                        // an app shown under its folder row sits one step in, so the two are never read as siblings
+                        let dx = if *ind { sc(26) } else { 0 };
                         if !ic.is_null() {
-                            DrawIconEx(dc, rc.left + sc(13), (rc.top + rc.bottom - icon_px()) / 2, ic, icon_px(), icon_px(), 0, null_mut(), DI_NORMAL); // at its loaded size: no stretching
+                            DrawIconEx(dc, rc.left + sc(13) + dx, (rc.top + rc.bottom - icon_px()) / 2, ic, icon_px(), icon_px(), 0, null_mut(), DI_NORMAL); // at its loaded size: no stretching
                         }
                         let store = wstr(app.1).starts_with("shell:");
-                        text(dc, app.0, RECT { left: rc.left + sc(52), top: rc.top, right: rc.right - sc(110), bottom: rc.bottom }, pal().text, DT_LEFT);
+                        text(dc, app.0, RECT { left: rc.left + sc(52) + dx, top: rc.top, right: rc.right - sc(110), bottom: rc.bottom }, pal().text, DT_LEFT);
                         SelectObject(dc, f_small);
                         let kind = if sel && !q.is_empty() { "Enter ↵" } else if store { t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用") } else { "" };
                         text(dc, kind, RECT { left: rc.right - sc(110), top: rc.top, right: rc.right - sc(14), bottom: rc.bottom }, pal().dim, DT_RIGHT);
+                        SelectObject(dc, f_txt);
+                    }
+                    Act::Grp(i) => {
+                        let Some((_, name, n, open, folder, first)) = folders.iter().find(|r| r.0 == i) else { continue };
+                        let sel = i == SEL.get(); // Enter opens or shuts it, like a click
+                        g(*a, *rc, if sel { mix(pal().bg, pal().accent, 0.14) } else { pal().bg }, if sel { mix(pal().hover, pal().accent, 0.18) } else { pal().hover }, sc(8));
+                        if sel {
+                            fill(dc, RECT { left: rc.left, top: rc.top + sc(10), right: rc.left + sc(3), bottom: rc.bottom - sc(10) }, pal().accent, sc(3));
+                        }
+                        // a folder of the Start menu tree carries its own icon; a row folded by program folder has none and
+                        // borrows the icon of the app it holds first
+                        let key = if folder.is_empty() { first.as_slice() } else { folder.as_slice() };
+                        let ic = match ICONS.with_borrow(|m| m.get(key).copied()) {
+                            Some(ic) => ic,
+                            None => {
+                                let t = lnk_target(key);
+                                let ic = lnk_icon(key, &t);
+                                ICONS.with_borrow_mut(|m| *m.entry(key.to_vec()).or_insert(ic))
+                            }
+                        };
+                        if !ic.is_null() {
+                            DrawIconEx(dc, rc.left + sc(13), (rc.top + rc.bottom - icon_px()) / 2, ic, icon_px(), icon_px(), 0, null_mut(), DI_NORMAL);
+                        }
+                        SelectObject(dc, f_semi); // a folder row reads as a heading: same size, heavier weight
+                        text(dc, name, RECT { left: rc.left + sc(52), top: rc.top, right: rc.right - sc(78), bottom: rc.bottom }, pal().text, DT_LEFT);
+                        SelectObject(dc, f_small);
+                        text(dc, &n.to_string(), RECT { left: rc.right - sc(76), top: rc.top, right: rc.right - sc(44), bottom: rc.bottom }, pal().dim, DT_RIGHT);
+                        SelectObject(dc, f_gs);
+                        text(dc, if *open { "\u{E70D}" } else { "\u{E76C}" }, RECT { left: rc.right - sc(42), top: rc.top, right: rc.right - sc(12), bottom: rc.bottom }, pal().dim, DT_CENTER);
                         SelectObject(dc, f_txt);
                     }
                     Act::Power(p) => {
@@ -2514,7 +2732,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 SetTimer(hw, 12, 530, None); // typing (or a click) re-arms the caret, which is showing while a key is hit
                 CARET.set(true);
                 if c == 13 {
-                    if launch(SEL.get()) {
+                    if activate(SEL.get()) {
                         close();
                         return 0;
                     }
