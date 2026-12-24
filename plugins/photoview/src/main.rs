@@ -4,8 +4,9 @@
 // double click, F: fit <-> 100%    1: 100%    Del: to the Recycle Bin    Esc: close
 // H / V: flip left-right / top-down    R: back to the file as it is    C: copy    W: set as desktop background
 // right click: the same actions as a menu
-// toolbar: the same actions as buttons, and the status line under the picture says what each one does before it is pressed,
-// then what the last action did, and otherwise the format, size, resolution and place in the folder of the picture shown
+// toolbar: the same actions as buttons; a plate under the button the pointer rests on says what it does and its key, and the
+// status line under the picture says what the last action did, and otherwise the format, size, resolution and place in the
+// folder of the picture shown
 // shortcuts: files sorted by plain case-insensitive name (no "2 before 10" ordering), only the shown picture is decoded
 // (no preloading of neighbours), downscaling is GDI halftone; upgrade if browsing 40 MP photos feels slow.
 mod decode;
@@ -382,7 +383,7 @@ unsafe fn paint(hwnd: HWND) {
         }
         let hover = APP.with_borrow(|a| a.hover);
         SetBkMode(mem, TRANSPARENT as _);
-        for (id, r) in buttons {
+        for &(id, r) in &buttons {
             let on = APP.with_borrow(|a| enabled(a, id));
             if on && hover == Some(id) {
                 fill_round(mem, r, p.hover, 7 * u);
@@ -402,18 +403,11 @@ unsafe fn paint(hwnd: HWND) {
             DrawTextW(mem, w.as_ptr(), -1, &mut t, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         }
 
-        // the status line: what the pointer is on, or what the last action did, or what this picture is — and at the right where
-        // it stands in the folder with its zoom
+        // the status line: what the last action did, or what this picture is — and at the right where it stands in the folder with
+        // its zoom. What a button does is said on the button itself, so it is not repeated here
         let (left, right) = APP.with_borrow(|a| status(a, cw, ch));
         let toast = APP.with_borrow(|a| a.toast.clone());
-        let hint = hover.map(hint).filter(|h| !h.is_empty());
-        let (text, color) = if !toast.is_empty() {
-            (toast, p.accent)
-        } else if let Some(h) = hint {
-            (h, p.text)
-        } else {
-            (left, p.dim)
-        };
+        let (text, color) = if toast.is_empty() { (left, p.dim) } else { (toast, p.accent) };
         fill_rect(mem, RECT { left: 0, top: ch - sb, right: cw, bottom: ch }, p.bg);
         fill_rect(mem, RECT { left: 0, top: ch - sb, right: cw, bottom: ch - sb + 1 }, p.line);
         SelectObject(mem, APP.with_borrow(|a| a.small) as _);
@@ -427,6 +421,29 @@ unsafe fn paint(hwnd: HWND) {
         SetTextColor(mem, color);
         let w = wide(&text);
         DrawTextW(mem, w.as_ptr(), -1, &mut lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+        // the hint: a plate under the button the pointer is on, saying what it does and the key that does the same. The toolbar
+        // is icons only, so a control that cannot speak for itself is a control nobody uses
+        if let Some(id) = hover.filter(|id| buttons.iter().any(|(i, _)| i == id)) {
+            let h = hint(id);
+            if !h.is_empty() {
+                let w = wide(&h);
+                let mut sz: SIZE = std::mem::zeroed();
+                SelectObject(mem, APP.with_borrow(|a| a.label) as _);
+                GetTextExtentPoint32W(mem, w.as_ptr(), w.len() as i32 - 1, &mut sz);
+                let (ph, ip) = (24 * u, 11 * u); // the plate, and the room its text keeps at either end
+                let pw = sz.cx + ip * 2;
+                let b = buttons.iter().find(|(i, _)| *i == id).map(|(_, r)| *r).unwrap_or_default();
+                let x = (b.left + (b.right - b.left - pw) / 2).clamp(8 * u, (cw - pw - 8 * u).max(8 * u));
+                let tip = RECT { left: x, top: tb + 6 * u, right: x + pw, bottom: tb + 6 * u + ph };
+                let frame = RECT { left: tip.left - 1, top: tip.top - 1, right: tip.right + 1, bottom: tip.bottom + 1 };
+                fill_round(mem, frame, p.line, 7 * u); // a line around it, so it reads against a picture of any colour
+                fill_round(mem, tip, p.active, 6 * u); // a step deeper than the hover plate, which is under it at the same time
+                let mut t = tip;
+                SetTextColor(mem, p.text);
+                DrawTextW(mem, w.as_ptr(), -1, &mut t, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            }
+        }
 
         BitBlt(dc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
         SelectObject(mem, old);
@@ -785,8 +802,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             WM_MOUSEMOVE => {
                 let (x, y) = ((lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32);
-                let (cw, ch) = client();
-                // the button under the pointer lights up, and the status line says what it does: the toolbar carries no labels
+                let cw = client().0;
+                // the button under the pointer lights up, and a plate under it says what it does: the toolbar carries no labels
                 let (hot, track) = APP.with_borrow(|a| (if y < bars(a).0 { hit(a, cw as i32, x, y) } else { None }, !a.tracking));
                 let changed = APP.with_borrow_mut(|a| (hot != a.hover).then(|| a.hover = hot).is_some());
                 if track {
@@ -795,12 +812,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     APP.with_borrow_mut(|a| a.tracking = true);
                 }
                 if changed {
-                    // both strips, since the status line also changed what it says
-                    let (tb, sb) = APP.with_borrow(|a| bars(a));
-                    let top = RECT { left: 0, top: 0, right: cw as i32, bottom: tb };
-                    let bottom = RECT { left: 0, top: ch as i32 - sb, right: cw as i32, bottom: ch as i32 };
-                    InvalidateRect(hwnd, &top, 0);
-                    InvalidateRect(hwnd, &bottom, 0);
+                    // the whole window: the hint is a plate under the button, and it lies over the picture
+                    InvalidateRect(hwnd, null(), 0);
                 }
                 let moved = APP.with_borrow_mut(|a| {
                     let Some((px, py)) = a.drag else { return false };

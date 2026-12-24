@@ -52,11 +52,12 @@ It also has a toolbar now: a strip above the picture with the same actions as bu
 fit, 1:1, the two flips, back to the file, copy, wallpaper, delete — drawn in the shell's own plate and colours (rounded hover
 plates that go square with a square style, glyphs from Segoe Fluent Icons / MDL2 Assets, the two flip arrows from Segoe UI
 Symbol, which is the only one of the two with a vertical double arrow), dimmed when there is nothing to do, separated into
-groups, and dropped from the right when the window is too narrow for them. The toolbar carries no labels, so the status line
-says what the button under the pointer does; the same line reports what the last action did, and otherwise what the picture
-is: format, file size, resolution, whether it is shown flipped, and at the right where it stands in the folder with its zoom.
-The picture is clipped to its area, so a zoomed one no longer runs under either strip, and the field behind it follows the
-style instead of being a fixed graphite.
+groups, and dropped from the right when the window is too narrow for them. A plate under the button the pointer rests on says
+in words what that button does, and the key that does the same, because an icon alone is a guess; it is drawn in the window,
+so it needs no tooltip control and no second window. The status line under the picture reports what the last action did, and
+otherwise what the picture is: format, file size, resolution, whether it is shown flipped, and at the right where it stands in
+the folder with its zoom. The picture is clipped to its area, so a zoomed one no longer runs under either strip, and the field
+behind it follows the style instead of being a fixed graphite.
 
 ## 2026-12-24 — 0.12.06 (withdrawn): no strip on the other screens
 
