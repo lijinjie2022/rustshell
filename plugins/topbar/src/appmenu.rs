@@ -541,9 +541,16 @@ unsafe fn follow_front() {
     }
     // a window that moved itself -- it was restored, dragged or laid out anew -- takes its bar back and is left alone
     let mut lost = Vec::new();
+    let mut moved = Vec::new();
     HELD.with_borrow_mut(|v| {
         v.retain(|h| {
             if IsWindow(h.win) == 0 {
+                return false;
+            }
+            if !ours(h.win) {
+                // carried to another screen: this bar answers for its own screen only, and what it holds there it must let go
+                // of -- take it over again on every tick and an app that lays itself out on each move (an IDE) never settles
+                moved.push(h.clone());
                 return false;
             }
             if IsZoomed(h.win) != 0 {
@@ -564,6 +571,12 @@ unsafe fn follow_front() {
         })
     });
 
+    for h in moved {
+        give_back_here(&h);
+        if CUR.get() == h.win as isize {
+            CUR.set(0);
+        }
+    }
     for h in lost {
         give_back(&h);
         let w = h.win as isize;
@@ -625,16 +638,29 @@ pub(crate) unsafe fn waiting() -> bool {
         return false;
     }
     let fg = GetForegroundWindow();
-    if fg.is_null() || fg == BAR.load(Relaxed) as HWND || own_window(fg) || holds(fg) {
-        return false;
+    if fg.is_null() || fg == BAR.load(Relaxed) as HWND || own_window(fg) || holds(fg) || !ours(fg) {
+        return false; // a window on another screen: this bar has nothing to take from it
     }
     grown(fg)
+}
+
+/// Whether this bar answers for `win` at all: the window stands on the bar's own screen. A window maximized on another
+/// screen keeps the caption it has there, so nothing is going to be taken over for it.
+unsafe fn ours(win: HWND) -> bool {
+    let bar = BAR.load(Relaxed) as HWND;
+    if win.is_null() || bar.is_null() {
+        return false;
+    }
+    MonitorFromWindow(win, MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(bar, MONITOR_DEFAULTTONEAREST)
 }
 
 /// Whether this very window has just been maximized: the cheapest possible answer for a window event, which carries one
 /// window at a time and must not read the whole row for it.
 pub(crate) unsafe fn growing(win: HWND) -> bool {
-    if win.is_null() || !menubar::wanted() || GetForegroundWindow() != win || holds(win) {
+    // `ours` first: the caller locks the window on a true answer, and a window on another screen is never taken over. Locking
+    // it stops it drawing until the lock is lifted, and an app that lays itself out again on every move (an IDE with a dozen
+    // forms, say) then spends the whole relayout with its painting suppressed: it flickers and stops answering the eye.
+    if win.is_null() || !menubar::wanted() || GetForegroundWindow() != win || holds(win) || !ours(win) {
         return false;
     }
     grown(win)
@@ -665,6 +691,22 @@ pub(crate) unsafe fn give_all_back() {
         give_back(&h);
     }
     CUR.set(0);
+}
+
+/// Gives a window its caption and its frame back where it stands, without moving it to the rectangle it was taken at: what a
+/// window needs when it has been carried to another screen. Maximized, it goes back to being maximized on the screen it is
+/// on; one the shell had laid onto a work area keeps the shape it has.
+unsafe fn give_back_here(h: &Held) {
+    if IsWindow(h.win) == 0 {
+        return;
+    }
+    strip_home(h);
+    SetWindowLongW(h.win, GWL_STYLE, h.style);
+    if h.style as u32 & WS_MAXIMIZE != 0 {
+        drop(ShowWindow(h.win, SW_MAXIMIZE));
+    } else {
+        SetWindowPos(h.win, null_mut(), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
+    }
 }
 
 /// Gives one window its caption and its menu back, maximized as it was.

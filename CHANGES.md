@@ -4,6 +4,26 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-24 — 0.12.07 (not released): the macOS menu bar reached for windows on other screens
+
+**What a user saw.** With the bar at the top in a macOS style, maximizing an application on a second or third screen made
+it flicker, stop redrawing and stop answering the pointer; the same maximized window on the primary screen was fine, and
+switching the bar to the bottom made it go away.
+
+**Why.** Two places in the app-menu takeover worked from "the window in front" without asking which screen it stands on,
+although the takeover itself (`take`) does ask and refuses windows on another screen:
+
+- `growing` answers the LOCATIONCHANGE hook, and its caller locks the window (`LockWindowUpdate`) so it goes straight from
+  its old shape to the one the bar gives it. A window on another screen was locked for a takeover that never came: it
+  stopped drawing until the lock was lifted, and an app that lays itself out on every move spends that time unpainted.
+- `follow_front` kept such a window in `HELD`: taken when it stood on the primary screen and then carried to another one,
+  every tick put it back at the rectangle it had been taken at — across the desk — and the app maximized it again where it
+  was, over and over.
+
+**The fix.** Both ask `ours(win)` first: a window that stands on another screen is never locked, and one that has been
+carried away is let go of in place (`give_back_here`: caption and frame back, maximized again on the screen it is on,
+without moving it).
+
 ## 2026-12-24 — 0.12.06: a window maximized on a second screen kept jumping, and the bar took a strip there
 
 **What a user saw.** On a monitor other than the primary one, maximizing a window made it flash and jump between two
