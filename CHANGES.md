@@ -24,7 +24,19 @@ although the takeover itself (`take`) does ask and refuses windows on another sc
 carried away is let go of in place (`give_back_here`: caption and frame back, maximized again on the screen it is on,
 without moving it).
 
-## 2026-12-24 — 0.12.06: a window maximized on a second screen kept jumping, and the bar took a strip there
+The same pass made the bar a single instance. Nothing stopped a second `topbar.exe` from starting while the shell's own
+supervisor was bringing one up — a manual start, or an update that leaves the old process alive for a moment — and two bars
+place bars on every screen and fight over the work areas, so windows are pushed between two rectangles. The bar now takes a
+name at startup (`Global\RustShellTopbar`) and a second one leaves at once; the name goes back to the system when the
+process ends, so a killed bar never blocks the next one.
+
+**What 0.12.06 got wrong, and is undone here.** It read the same complaint as "these screens should reserve no strip" and
+removed the reservation: a window maximized on a second screen then took the whole monitor and the bar floated over its
+title bar, so the window had no visible caption to drag or double-click. These screens reserve their strip again; the
+maximized window stops under the bar with its caption in place, and the flash it was meant to cure came from the app menu
+above, not from the reservation.
+
+## 2026-12-24 — 0.12.06 (withdrawn): no strip on the other screens
 
 **What a user saw.** On a monitor other than the primary one, maximizing a window made it flash and jump between two
 sizes; on the primary screen the same window was fine.
@@ -41,6 +53,11 @@ appbar. The same pass also stops a maximized window from being read as "fullscre
 bar's own band, which used to hide the bar), gives back a strip an earlier version left on those screens, and sends the
 minimize / restore animation to the button on the screen the window lives on instead of across the desk to the primary
 bar.
+
+**Withdrawn.** The release was pulled and the reservation is back (see 0.12.07): taking the whole monitor left a maximized
+window with no caption the user could see or reach, and the flashing it was meant to cure came from the app menu reaching
+for windows on those screens. The two parts that still stand are kept — a maximized window there is no longer read as
+"fullscreen", and the minimize / restore animation goes to the button on its own screen.
 
 ## 2026-12-24 — 0.12.05: the calendar was drawn twice as large as its panel on a scaled display
 

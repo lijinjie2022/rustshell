@@ -70,12 +70,11 @@ pub(crate) unsafe fn sync() {
         apply_opacity(w);
         let b = bar_rect(m, height(), at_top());
         SetWindowPos(w, HWND_TOPMOST, b[0], b[1], b[2] - b[0], b[3] - b[1], SWP_NOACTIVATE);
-        // Nothing is reserved on these screens: a window maximized here takes the whole monitor and this bar floats over it.
-        // Reserving a strip and letting Windows maximize into it fought each other — the work area on a screen without an
-        // appbar registered is not what a maximizing app reads back, so the window kept being pushed between the two rects.
-        // The primary screen keeps its strip (there the shell answers for the appbar). This also gives back a strip an
-        // earlier version left here.
-        set_work_area(rect(work(m, 0, at_top())));
+        // These screens reserve their strip as well: a window maximized here starts under the bar, so its caption stays
+        // where the user can reach it. Taking the whole monitor instead put the caption behind this bar, which floats over
+        // the screen -- a window with no visible title bar reads as broken. The jumping that came with reserving was the app
+        // menu reaching for windows on these screens, not the reservation itself, and that is fixed in appmenu.
+        set_work_area(rect(work(m, height(), at_top())));
         InvalidateRect(w, null(), 0);
     }
     update(BAR.load(Relaxed) as HWND);

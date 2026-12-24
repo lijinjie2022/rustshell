@@ -67,7 +67,7 @@ use windows_sys::Win32::{
         LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW},
         Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
         SystemInformation::{GetLocalTime, GetTickCount64},
-        Threading::{OpenProcess, QueryFullProcessImageNameW, TerminateProcess},
+        Threading::{CreateMutexW, OpenProcess, QueryFullProcessImageNameW, TerminateProcess},
     },
     UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
@@ -4534,6 +4534,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     0
 }
 
+/// A name the desktop hands out once, and the process that gets it is the bar. A second bar would place its own bars on every
+/// screen and fight the first over the work areas, which reads as windows jumping between two rectangles -- so the later
+/// process leaves instead. The system gives the name back when the process ends, so a killed bar never blocks the next one and
+/// the shell's own supervisor can still bring one up after a crash.
+unsafe fn single_instance() -> Option<HANDLE> {
+    let h = CreateMutexW(null(), 0, wide("Global\\RustShellTopbar").as_ptr());
+    if h.is_null() {
+        return Some(null_mut()); // cannot tell one way or the other: a bar is better than no bar at all
+    }
+    if GetLastError() == ERROR_ALREADY_EXISTS {
+        CloseHandle(h);
+        return None;
+    }
+    Some(h)
+}
+
 fn main() {
     unsafe {
         if std::env::args().any(|a| a == "--restore") {
@@ -4685,6 +4701,9 @@ fn main() {
         GdiplusStartup(&mut gtok, &gin, null_mut()); // anti-aliased shapes; fill() falls back to GDI if this failed
         TB_MSG.set(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()));
         SH_MSG.set(RegisterWindowMessageW(wide("SHELLHOOK").as_ptr()));
+        if single_instance().is_none() {
+            return;
+        }
         SetProcessDPIAware();
         let dc = GetDC(null_mut());
         SCALE.set(GetDeviceCaps(dc, LOGPIXELSX as i32) as f32 / 96.0);
