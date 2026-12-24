@@ -4,6 +4,8 @@
 // double click, F: fit <-> 100%    1: 100%    Del: to the Recycle Bin    Esc: close
 // H / V: flip left-right / top-down    R: back to the file as it is    C: copy    W: set as desktop background
 // right click: the same actions as a menu
+// toolbar: the same actions as buttons, and the status line under the picture says what each one does before it is pressed,
+// then what the last action did, and otherwise the format, size, resolution and place in the folder of the picture shown
 // shortcuts: files sorted by plain case-insensitive name (no "2 before 10" ordering), only the shown picture is decoded
 // (no preloading of neighbours), downscaling is GDI halftone; upgrade if browsing 40 MP photos feels slow.
 mod decode;
@@ -37,13 +39,42 @@ const CF_HDROP: u32 = 15;
 pub const EXTS: [&str; 11] = ["jpg", "jpeg", "jfif", "png", "bmp", "gif", "tif", "tiff", "webp", "heic", "avif"];
 const WM_IMG: u32 = WM_APP + 1; // lparam = Box<(u32, Result<Img, String>)>
 const TOAST_TIMER: usize = 1; // clears the line that says what the last action did
+const WM_MOUSELEAVE_MSG: u32 = 0x02A3; // windows-sys has TME_LEAVE but not the message it produces
 const MENU_FLIP_H: usize = 1;
 const MENU_FLIP_V: usize = 2;
 const MENU_RESET: usize = 3;
 const MENU_COPY: usize = 4;
 const MENU_WALLPAPER: usize = 5;
 const MENU_DELETE: usize = 6;
-const BG: [u8; 3] = [24, 22, 22]; // BGR of rgb(22, 22, 24), the shared graphite
+/// Actions the toolbar offers that the menu does not: walking the folder and zooming.
+const CMD_PREV: usize = 10;
+const CMD_NEXT: usize = 11;
+const CMD_ZOOM_OUT: usize = 12;
+const CMD_ZOOM_IN: usize = 13;
+const CMD_FIT: usize = 14;
+const CMD_ONE: usize = 15;
+
+/// The toolbar, left to right; `None` is a separator between groups. The pictures are Segoe Fluent Icons (the same code
+/// points in Segoe MDL2 Assets on Windows 10), except the two flip arrows, which come from Segoe UI Symbol: the icon font has
+/// no vertical one, and a pair has to match.
+const TOOLBAR: [Option<(usize, &str)>; 16] = [
+    Some((CMD_PREV, "\u{E76B}")),
+    Some((CMD_NEXT, "\u{E76C}")),
+    None,
+    Some((CMD_ZOOM_OUT, "\u{E71F}")),
+    Some((CMD_ZOOM_IN, "\u{E8A3}")),
+    Some((CMD_FIT, "\u{E92C}")),
+    Some((CMD_ONE, "1:1")),
+    None,
+    Some((MENU_FLIP_H, "\u{2B0C}")),
+    Some((MENU_FLIP_V, "\u{2B0D}")),
+    Some((MENU_RESET, "\u{E81C}")),
+    None,
+    Some((MENU_COPY, "\u{E8C8}")),
+    Some((MENU_WALLPAPER, "\u{E790}")),
+    None,
+    Some((MENU_DELETE, "\u{E74D}")),
+];
 
 static GEN: AtomicU32 = AtomicU32::new(0); // newest load; older decodes that finish late are dropped
 
@@ -57,9 +88,15 @@ struct App {
     off: (f64, f64),
     drag: Option<(i32, i32)>,
     font: isize,
+    small: isize,     // the status line
+    label: isize,     // the "1:1" button, which is a word rather than a glyph
+    icon: isize,      // Segoe Fluent Icons / MDL2, for the toolbar
+    sym: isize,       // Segoe UI Symbol, for the two flip arrows
     dpi: i32,
-    flipped: bool,   // the pixels on screen no longer match the file (a copy or the wallpaper has to follow the screen)
-    toast: String,   // what the last action did, drawn for a moment over the picture
+    hover: Option<usize>, // the toolbar button under the pointer
+    tracking: bool,       // a WM_MOUSELEAVE is on its way, so hover can be cleared
+    flipped: bool,        // the pixels on screen no longer match the file (a copy or the wallpaper has to follow the screen)
+    toast: String,        // what the last action did, shown in the status line for a moment
 }
 thread_local! { static APP: RefCell<App> = RefCell::new(App::default()) }
 
@@ -69,6 +106,17 @@ fn wide(s: &str) -> Vec<u16> {
 
 fn is_pic(p: &Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// The colour of the picture field, and of what lies behind a picture with transparent parts: the style's own background, so the
+/// chrome and the canvas never disagree about which theme is on.
+fn field() -> u32 {
+    rustshell_common::style::pal().bg
+}
+
+/// A style colour as the bytes GDI wants (blue, green, red).
+fn bgr(c: u32) -> [u8; 3] {
+    [(c >> 16) as u8, (c >> 8) as u8, c as u8]
 }
 
 fn open(hwnd: HWND, path: &Path) {
@@ -95,7 +143,7 @@ fn load(hwnd: HWND) {
     let h = hwnd as isize;
     std::thread::spawn(move || {
         decode::com_init();
-        let r = decode::decode(&path.to_string_lossy(), BG).map_err(|e| e.message());
+        let r = decode::decode(&path.to_string_lossy(), bgr(field())).map_err(|e| e.message());
         unsafe { PostMessageW(h as HWND, WM_IMG, 0, Box::into_raw(Box::new((g, r))) as isize) };
     });
     unsafe { InvalidateRect(hwnd, null(), 0) };
@@ -112,24 +160,181 @@ fn go(hwnd: HWND, to: impl FnOnce(usize, usize) -> usize) {
     }
 }
 
-/// (scale, x, y) of the picture inside a client area of cw x ch.
-fn view(a: &App, cw: f64, ch: f64) -> Option<(f64, f64, f64)> {
+/// (scale, x, y) of the picture inside a picture area of `area`: centred, then moved by the user's panning.
+fn view(a: &App, area: RECT) -> Option<(f64, f64, f64)> {
     let i = a.img.as_ref()?;
-    let z = a.zoom.unwrap_or_else(|| (cw / i.w as f64).min(ch / i.h as f64).min(1.0));
-    Some((z, (cw - i.w as f64 * z) / 2.0 + a.off.0, (ch - i.h as f64 * z) / 2.0 + a.off.1))
+    let (aw, ah) = ((area.right - area.left) as f64, (area.bottom - area.top) as f64);
+    let z = a.zoom.unwrap_or_else(|| (aw / i.w as f64).min(ah / i.h as f64).min(1.0));
+    Some((z, area.left as f64 + (aw - i.w as f64 * z) / 2.0 + a.off.0, area.top as f64 + (ah - i.h as f64 * z) / 2.0 + a.off.1))
 }
 
+/// Height of the toolbar and of the status line.
+fn bars(a: &App) -> (i32, i32) {
+    let u = (a.dpi / 96).max(1);
+    (44 * u, 26 * u)
+}
+
+/// The client area the picture is drawn in: between the toolbar and the status line.
+fn picture(a: &App, cw: i32, ch: i32) -> RECT {
+    let (tb, sb) = bars(a);
+    RECT { left: 0, top: tb, right: cw, bottom: (ch - sb).max(tb) }
+}
+
+/// The toolbar buttons, and the x of each separator, for a window `cw` wide. A window too narrow for the last buttons shows
+/// the first ones only, rather than overlapping them.
+fn layout(a: &App, cw: i32) -> (Vec<(usize, RECT)>, Vec<i32>) {
+    let u = (a.dpi / 96).max(1);
+    let (tb, _) = bars(a);
+    let (pad, gap, h) = (8 * u, 6 * u, 32 * u);
+    let mut x = pad;
+    let mut out = Vec::new();
+    let mut seps = Vec::new();
+    for e in TOOLBAR {
+        match e {
+            None => {
+                if !out.is_empty() && x + 1 + gap + pad * 2 < cw {
+                    x += gap;
+                    seps.push(x);
+                    x += gap + 1;
+                }
+            }
+            Some((id, s)) => {
+                let w = if s.chars().count() > 1 { 42 * u } else { 32 * u };
+                if x + w + pad > cw {
+                    break;
+                }
+                out.push((id, RECT { left: x, top: (tb - h) / 2, right: x + w, bottom: (tb - h) / 2 + h }));
+                x += w;
+            }
+        }
+    }
+    (out, seps)
+}
+
+fn hit(a: &App, cw: i32, x: i32, y: i32) -> Option<usize> {
+    layout(a, cw).0.into_iter().find(|(_, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|(id, _)| id)
+}
+
+/// Whether a button does anything now: there is nothing to flip, copy or zoom without a picture, and nothing before the first
+/// picture or after the last one.
+fn enabled(a: &App, id: usize) -> bool {
+    match id {
+        CMD_PREV => a.idx > 0,
+        CMD_NEXT => a.idx + 1 < a.files.len(),
+        MENU_DELETE => !a.files.is_empty(),
+        _ => a.img.is_some(),
+    }
+}
+
+/// What a button does, said in the status line while the pointer is on it: the toolbar is icons only, and no tooltip control is
+/// worth adding for a dozen buttons.
+fn hint(id: usize) -> String {
+    match id {
+        CMD_PREV => rustshell_common::t!("Предыдущее фото  ←", "Previous picture  ←", ja: "前の画像  ←", pt: "Imagem anterior  ←", zh: "上一张  ←"),
+        CMD_NEXT => rustshell_common::t!("Следующее фото  →", "Next picture  →", ja: "次の画像  →", pt: "Próxima imagem  →", zh: "下一张  →"),
+        CMD_ZOOM_OUT => rustshell_common::t!("Уменьшить  −", "Zoom out  −", ja: "縮小  −", pt: "Diminuir  −", zh: "缩小  −"),
+        CMD_ZOOM_IN => rustshell_common::t!("Увеличить  +", "Zoom in  +", ja: "拡大  +", pt: "Aumentar  +", zh: "放大  +"),
+        CMD_FIT => rustshell_common::t!("По размеру окна  F", "Fit to the window  F", ja: "ウィンドウに合わせる  F", pt: "Ajustar à janela  F", zh: "适应窗口  F"),
+        CMD_ONE => rustshell_common::t!("Настоящий размер  1", "Actual size  1", ja: "実際のサイズ  1", pt: "Tamanho real  1", zh: "原始大小  1"),
+        MENU_FLIP_H => rustshell_common::t!("Отразить слева направо  H", "Flip left to right  H", ja: "左右に反転  H", pt: "Inverter da esquerda para a direita  H", zh: "左右翻转  H"),
+        MENU_FLIP_V => rustshell_common::t!("Отразить сверху вниз  V", "Flip top to bottom  V", ja: "上下に反転  V", pt: "Inverter de cima para baixo  V", zh: "上下翻转  V"),
+        MENU_RESET => rustshell_common::t!("Как в файле  R", "Back to the file  R", ja: "ファイルのまま  R", pt: "Como no arquivo  R", zh: "恢复原图  R"),
+        MENU_COPY => rustshell_common::t!("Копировать  C", "Copy to clipboard  C", ja: "クリップボードにコピー  C", pt: "Copiar  C", zh: "复制到剪贴板  C"),
+        MENU_WALLPAPER => rustshell_common::t!("На рабочий стол  W", "Set as desktop background  W", ja: "デスクトップの背景に設定  W", pt: "Definir como plano de fundo  W", zh: "设为桌面背景  W"),
+        MENU_DELETE => rustshell_common::t!("В корзину  Del", "Delete  Del", ja: "ごみ箱へ  Del", pt: "Excluir  Del", zh: "删除到回收站  Del"),
+        _ => "",
+    }
+    .into()
+}
+
+fn human(n: u64) -> String {
+    const K: f64 = 1024.0;
+    let n = n as f64;
+    if n < K {
+        format!("{n:.0} B")
+    } else if n < K * K {
+        format!("{:.1} KB", n / K)
+    } else {
+        format!("{:.1} MB", n / K / K)
+    }
+}
+
+/// The status line: at the left what this picture is (format, size, resolution, and whether it is shown turned over — the file
+/// is untouched), at the right where it stands in the folder and the zoom it is shown at.
+fn status(a: &App, cw: i32, ch: i32) -> (String, String) {
+    let Some(p) = a.files.get(a.idx) else { return (a.note.clone(), String::new()) };
+    let fmt = p.extension().map(|e| e.to_string_lossy().to_ascii_uppercase()).unwrap_or_default();
+    let bytes = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    let mut left = format!("{fmt}  ·  {}", human(bytes));
+    if let Some(i) = &a.img {
+        left.push_str(&format!("  ·  {} × {}", i.w, i.h));
+    }
+    if a.flipped {
+        left.push_str("  ·  ");
+        left.push_str(rustshell_common::t!("отражено, файл не изменён", "flipped, file untouched", ja: "反転・ファイルはそのまま", pt: "invertido, arquivo intacto", zh: "已翻转，文件未改动"));
+    }
+    let zoom = view(a, picture(a, cw, ch)).map_or(String::new(), |(z, _, _)| format!("{:.0}%", z * 100.0));
+    let right = format!("{}/{}  ·  {zoom}", a.idx + 1, a.files.len());
+    (left, right)
+}
+
+
+/// The caption: which picture, where it stands in the folder. Format, size and resolution belong to the status line, which is
+/// where a viewer keeps them, and where they do not need room in the taskbar.
 fn title(hwnd: HWND) {
-    let t = APP.with_borrow(|a| match (a.files.get(a.idx), &a.img) {
-        (Some(p), img) => {
+    let t = APP.with_borrow(|a| match a.files.get(a.idx) {
+        Some(p) => {
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let size = img.as_ref().map_or(String::new(), |i| format!("  {}x{}", i.w, i.h));
-            format!("{name}  ({}/{}){size}  - {}", a.idx + 1, a.files.len(), rustshell_common::t!("Просмотр фото", "Photo viewer", ja: "フォト ビューアー", pt: "Visualizador de fotos", zh: "图片查看器"))
+            format!("{name}  ({}/{})  - {}", a.idx + 1, a.files.len(), rustshell_common::t!("Просмотр фото", "Photo viewer", ja: "フォト ビューアー", pt: "Visualizador de fotos", zh: "图片查看器"))
         }
         _ => rustshell_common::t!("Просмотр фото", "Photo viewer", ja: "フォト ビューアー", pt: "Visualizador de fotos", zh: "图片查看器").into(),
     });
     unsafe { SetWindowTextW(hwnd, wide(&t).as_ptr()) };
 }
+
+/// Fills `r` in `c`.
+fn fill_rect(dc: HDC, r: RECT, c: u32) {
+    unsafe {
+        let b = CreateSolidBrush(c);
+        FillRect(dc, &r, b);
+        DeleteObject(b as _);
+    }
+}
+
+/// Fills `r` in `c` with its corners rounded by `rad` (a corner diameter), anti-aliased through GDI+ — the same plate the rest of
+/// the shell draws under a button. A square style gets square corners, and a GDI+ that will not start gets a plain one.
+fn fill_round(dc: HDC, r: RECT, c: u32, rad: i32) {
+    use windows_sys::Win32::Graphics::GdiPlus::*;
+    let rad = if rustshell_common::style::style().square() { 0 } else { rad };
+    let (wd, ht) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+    if wd <= 0.0 || ht <= 0.0 {
+        return;
+    }
+    unsafe {
+        let mut g: *mut GpGraphics = null_mut();
+        if rad <= 0 || GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
+            fill_rect(dc, r, c);
+            return;
+        }
+        GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+        GdipSetPixelOffsetMode(g, PixelOffsetModeHalf); // pixel i spans [i, i+1): straight edges stay crisp
+        let (x, y, d) = (r.left as f32, r.top as f32, (rad as f32).min(wd).min(ht));
+        let mut path: *mut GpPath = null_mut();
+        GdipCreatePath(FillModeAlternate, &mut path);
+        GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
+        GdipAddPathArc(path, x + wd - d, y, d, d, 270.0, 90.0);
+        GdipAddPathArc(path, x + wd - d, y + ht - d, d, d, 0.0, 90.0);
+        GdipAddPathArc(path, x, y + ht - d, d, d, 90.0, 90.0);
+        GdipClosePathFigure(path);
+        let mut br: *mut GpSolidFill = null_mut();
+        GdipCreateSolidFill(0xFF00_0000 | (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255), &mut br); // COLORREF -> ARGB
+        GdipFillPath(g, br as *mut GpBrush, path);
+        GdipDeleteBrush(br as *mut GpBrush);
+        GdipDeletePath(path);
+        GdipDeleteGraphics(g);
+    }
+}
+
 
 unsafe fn paint(hwnd: HWND) {
     unsafe {
@@ -141,46 +346,88 @@ unsafe fn paint(hwnd: HWND) {
         let mem = CreateCompatibleDC(dc);
         let bmp = CreateCompatibleBitmap(dc, cw, ch);
         let old = SelectObject(mem, bmp);
-        let b = CreateSolidBrush(BG[2] as u32 | (BG[1] as u32) << 8 | (BG[0] as u32) << 16);
-        FillRect(mem, &rc, b);
-        DeleteObject(b as _);
+        let p = rustshell_common::style::pal();
+        let u = APP.with_borrow(|a| (a.dpi / 96).max(1));
+        let (tb, sb) = APP.with_borrow(|a| bars(a));
+        let area = APP.with_borrow(|a| picture(a, cw, ch));
+        fill_rect(mem, rc, field());
+
+        // the picture, clipped to its own area so a zoomed one does not run under the toolbar or the status line
         APP.with_borrow(|a| {
-            if let (Some(i), Some((z, x, y))) = (&a.img, view(a, cw as f64, ch as f64)) {
+            if let (Some(i), Some((z, x, y))) = (&a.img, view(a, area)) {
+                let saved = SaveDC(mem);
+                IntersectClipRect(mem, area.left, area.top, area.right, area.bottom);
                 let mut bi: BITMAPINFO = std::mem::zeroed();
                 bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: i.w, biHeight: -i.h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..std::mem::zeroed() };
                 SetStretchBltMode(mem, if z < 1.0 { HALFTONE } else { COLORONCOLOR } as _);
                 SetBrushOrgEx(mem, 0, 0, null_mut());
                 StretchDIBits(mem, x as i32, y as i32, (i.w as f64 * z).round() as i32, (i.h as f64 * z).round() as i32, 0, 0, i.w, i.h, i.bgra.as_ptr() as _, &bi, DIB_RGB_COLORS, SRCCOPY);
+                RestoreDC(mem, saved);
             } else {
                 SelectObject(mem, a.font as _);
                 SetBkMode(mem, TRANSPARENT as _);
-                SetTextColor(mem, 0x93_8e_8e);
-                let mut r = rc;
+                SetTextColor(mem, p.dim);
+                let mut r = area;
                 let t = wide(if a.files.is_empty() { rustshell_common::t!("Откройте фото этой программой или перетащите его сюда", "Open a picture with this program, or drop one here", ja: "このプログラムで画像を開くか、ここにドロップしてください", pt: "Abra uma imagem com este programa ou solte uma aqui", zh: "用它打开一张图片，或把图片拖到这里") } else { &a.note });
                 DrawTextW(mem, t.as_ptr(), -1, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             }
         });
-        // what the last action did, along the bottom edge for a moment (a copy makes no sound, a wallpaper change is behind
-        // this window, and a flip can be hard to see on a symmetrical picture)
-        let (msg, font, dpi) = APP.with_borrow(|a| (a.toast.clone(), a.font, a.dpi.max(96)));
-        if !msg.is_empty() {
-            let u = dpi / 96;
-            SelectObject(mem, font as _);
-            SetBkMode(mem, TRANSPARENT as _);
-            let t = wide(&msg);
-            let mut size = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-            DrawTextW(mem, t.as_ptr(), -1, &mut size, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-            let pad = 14 * u;
-            let x0 = rc.left + 20 * u;
-            let y0 = rc.bottom - 20 * u - size.bottom;
-            let bk = RECT { left: x0, top: y0 - pad, right: x0 + size.right + 2 * pad, bottom: y0 + size.bottom + pad };
-            let back = CreateSolidBrush(0x1a_1a_1a);
-            FillRect(mem, &bk, back);
-            DeleteObject(back as _);
-            let mut r = RECT { left: bk.left + pad, ..bk };
-            SetTextColor(mem, 0xE6_E1_E1);
-            DrawTextW(mem, t.as_ptr(), -1, &mut r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+        // the toolbar: a strip of its own above the picture, one plate under the button the pointer is on
+        fill_rect(mem, RECT { left: 0, top: 0, right: cw, bottom: tb }, p.bg);
+        fill_rect(mem, RECT { left: 0, top: tb - 1, right: cw, bottom: tb }, p.line);
+        let (buttons, seps) = APP.with_borrow(|a| layout(a, cw));
+        for x in seps {
+            fill_rect(mem, RECT { left: x, top: tb / 2 - 9 * u, right: x + 1, bottom: tb / 2 + 9 * u }, p.line);
         }
+        let hover = APP.with_borrow(|a| a.hover);
+        SetBkMode(mem, TRANSPARENT as _);
+        for (id, r) in buttons {
+            let on = APP.with_borrow(|a| enabled(a, id));
+            if on && hover == Some(id) {
+                fill_round(mem, r, p.hover, 7 * u);
+            }
+            let Some(s) = TOOLBAR.iter().flatten().find(|(i, _)| *i == id).map(|(_, s)| *s) else { continue };
+            // one character is a glyph: from the icon font above the private-use area, from the symbol font below it. The byte
+            // length would call every icon a label, since a code point above U+07FF takes three bytes
+            let (f, c) = match (s.chars().count() > 1, s.chars().next().unwrap_or(' ') as u32) {
+                (true, _) => (APP.with_borrow(|a| a.label), if on { p.text } else { p.dim }),
+                (false, cp) if cp >= 0xE000 => (APP.with_borrow(|a| a.icon), if on { p.text } else { p.dim }),
+                _ => (APP.with_borrow(|a| a.sym), if on { p.text } else { p.dim }),
+            };
+            SelectObject(mem, f as _);
+            SetTextColor(mem, c);
+            let mut t = r;
+            let w = wide(s);
+            DrawTextW(mem, w.as_ptr(), -1, &mut t, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
+
+        // the status line: what the pointer is on, or what the last action did, or what this picture is — and at the right where
+        // it stands in the folder with its zoom
+        let (left, right) = APP.with_borrow(|a| status(a, cw, ch));
+        let toast = APP.with_borrow(|a| a.toast.clone());
+        let hint = hover.map(hint).filter(|h| !h.is_empty());
+        let (text, color) = if !toast.is_empty() {
+            (toast, p.accent)
+        } else if let Some(h) = hint {
+            (h, p.text)
+        } else {
+            (left, p.dim)
+        };
+        fill_rect(mem, RECT { left: 0, top: ch - sb, right: cw, bottom: ch }, p.bg);
+        fill_rect(mem, RECT { left: 0, top: ch - sb, right: cw, bottom: ch - sb + 1 }, p.line);
+        SelectObject(mem, APP.with_borrow(|a| a.small) as _);
+        SetBkMode(mem, TRANSPARENT as _);
+        let pad = 12 * u;
+        let mut rr = RECT { left: cw / 2, top: ch - sb, right: cw - pad, bottom: ch };
+        SetTextColor(mem, p.dim);
+        let w = wide(&right);
+        DrawTextW(mem, w.as_ptr(), -1, &mut rr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        let mut lr = RECT { left: pad, top: ch - sb, right: cw / 2 - pad, bottom: ch };
+        SetTextColor(mem, color);
+        let w = wide(&text);
+        DrawTextW(mem, w.as_ptr(), -1, &mut lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
         BitBlt(dc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
         SelectObject(mem, old);
         DeleteObject(bmp as _);
@@ -369,6 +616,33 @@ unsafe fn wallpaper(hwnd: HWND) {
 /// What the keys and the menu both call: `id` is one of the MENU_ constants.
 unsafe fn action(hwnd: HWND, id: usize) {
     match id {
+        CMD_PREV => go(hwnd, |i, _| i.saturating_sub(1)),
+        CMD_NEXT => go(hwnd, |i, n| (i + 1).min(n.saturating_sub(1))),
+        CMD_ZOOM_OUT | CMD_ZOOM_IN | CMD_FIT | CMD_ONE => {
+            let mut rc: RECT = unsafe { std::mem::zeroed() };
+            unsafe { GetClientRect(hwnd, &mut rc) };
+            let k = match id {
+                CMD_ZOOM_IN => 1.25,
+                CMD_ZOOM_OUT => 0.8,
+                _ => 1.0,
+            };
+            APP.with_borrow_mut(|a| {
+                if id == CMD_FIT {
+                    (a.zoom, a.off) = (None, (0.0, 0.0));
+                    return;
+                }
+                if id == CMD_ONE {
+                    (a.zoom, a.off) = (Some(1.0), (0.0, 0.0));
+                    return;
+                }
+                // a step around the middle of the picture area: the same picture point stays in the middle
+                let area = picture(a, rc.right, rc.bottom);
+                if let Some((z, _, _)) = view(a, area) {
+                    (a.zoom, a.off) = (Some((z * k).clamp(0.02, 32.0)), (a.off.0 * k, a.off.1 * k));
+                }
+            });
+            unsafe { InvalidateRect(hwnd, null(), 0) };
+        }
         MENU_FLIP_H | MENU_FLIP_V => {
             let empty = APP.with_borrow(|a| a.img.is_none());
             if empty {
@@ -433,8 +707,14 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         match msg {
             WM_CREATE => {
                 let dpi = GetDpiForSystem() as i32;
-                let f = CreateFontW(-(18 * dpi / 96), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(rustshell_common::style::sans_face()).as_ptr());
-                APP.with_borrow_mut(|a| (a.dpi, a.font) = (dpi, f as isize));
+                let u = (dpi / 96).max(1);
+                let mk = |face: &str, px: i32, weight: i32| {
+                    CreateFontW(-(px * u), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr()) as isize
+                };
+                let (f, small) = (mk(rustshell_common::style::sans_face(), 18, 400), mk(rustshell_common::style::sans_face(), 12, 400));
+                let label = mk(rustshell_common::style::sans_face(), 13, 400);
+                let (icon, sym) = (mk(rustshell_common::style::icon_face(), 18, 400), mk("Segoe UI Symbol", 19, 400));
+                APP.with_borrow_mut(|a| (a.dpi, a.font, a.small, a.label, a.icon, a.sym) = (dpi, f, small, label, icon, sym));
                 DragAcceptFiles(hwnd, 1);
                 0
             }
@@ -471,13 +751,16 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 let mut p = POINT { x: (lp & 0xFFFF) as i16 as i32, y: (lp >> 16) as i16 as i32 };
                 ScreenToClient(hwnd, &mut p);
                 let (cw, ch) = client();
+                let (cw, ch) = (cw as i32, ch as i32);
                 let k = if (wp >> 16) as i16 > 0 { 1.15 } else { 1.0 / 1.15 };
                 APP.with_borrow_mut(|a| {
-                    if let (Some(i), Some((z, x, y))) = (&a.img, view(a, cw, ch)) {
+                    let area = picture(a, cw, ch);
+                    if let (Some(i), Some((z, x, y))) = (&a.img, view(a, area)) {
                         let z2 = (z * k).clamp(0.02, 32.0);
                         // keep the image point under the cursor where it is
                         let (u, v) = ((p.x as f64 - x) / z, (p.y as f64 - y) / z);
-                        a.off = (p.x as f64 - u * z2 - (cw - i.w as f64 * z2) / 2.0, p.y as f64 - v * z2 - (ch - i.h as f64 * z2) / 2.0);
+                        let (aw, ah) = ((area.right - area.left) as f64, (area.bottom - area.top) as f64);
+                        a.off = (p.x as f64 - u * z2 - (aw - i.w as f64 * z2) / 2.0, p.y as f64 - v * z2 - (ah - i.h as f64 * z2) / 2.0);
                         a.zoom = Some(z2);
                     }
                 });
@@ -485,12 +768,40 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 0
             }
             WM_LBUTTONDOWN => {
+                let (x, y) = ((lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32);
+                let (cw, ch) = client();
+                let in_bar = APP.with_borrow(|a| y < bars(a).0 || y >= ch as i32 - bars(a).1);
+                if in_bar {
+                    // a click on the toolbar is an action, not the start of a drag
+                    let id = APP.with_borrow(|a| hit(a, cw as i32, x, y));
+                    if let Some(id) = id.filter(|id| APP.with_borrow(|a| enabled(a, *id))) {
+                        action(hwnd, id);
+                    }
+                    return 0;
+                }
                 SetCapture(hwnd);
-                APP.with_borrow_mut(|a| a.drag = Some(((lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32)));
+                APP.with_borrow_mut(|a| a.drag = Some((x, y)));
                 0
             }
             WM_MOUSEMOVE => {
                 let (x, y) = ((lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32);
+                let (cw, ch) = client();
+                // the button under the pointer lights up, and the status line says what it does: the toolbar carries no labels
+                let (hot, track) = APP.with_borrow(|a| (if y < bars(a).0 { hit(a, cw as i32, x, y) } else { None }, !a.tracking));
+                let changed = APP.with_borrow_mut(|a| (hot != a.hover).then(|| a.hover = hot).is_some());
+                if track {
+                    let mut tm = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                    TrackMouseEvent(&mut tm);
+                    APP.with_borrow_mut(|a| a.tracking = true);
+                }
+                if changed {
+                    // both strips, since the status line also changed what it says
+                    let (tb, sb) = APP.with_borrow(|a| bars(a));
+                    let top = RECT { left: 0, top: 0, right: cw as i32, bottom: tb };
+                    let bottom = RECT { left: 0, top: ch as i32 - sb, right: cw as i32, bottom: ch as i32 };
+                    InvalidateRect(hwnd, &top, 0);
+                    InvalidateRect(hwnd, &bottom, 0);
+                }
                 let moved = APP.with_borrow_mut(|a| {
                     let Some((px, py)) = a.drag else { return false };
                     a.off = (a.off.0 + (x - px) as f64, a.off.1 + (y - py) as f64);
@@ -502,14 +813,23 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }
                 0
             }
+            WM_MOUSELEAVE_MSG => {
+                APP.with_borrow_mut(|a| (a.tracking, a.hover) = (false, None));
+                InvalidateRect(hwnd, null(), 0);
+                0
+            }
             WM_LBUTTONUP => {
                 ReleaseCapture();
                 APP.with_borrow_mut(|a| a.drag = None);
                 0
             }
             WM_LBUTTONDBLCLK => {
-                APP.with_borrow_mut(|a| (a.zoom, a.off) = (a.zoom.is_none().then_some(1.0), (0.0, 0.0)));
-                InvalidateRect(hwnd, null(), 0);
+                // on the picture only: a double click on the toolbar is two clicks, and those are actions
+                let y = (lp >> 16) as i16 as i32;
+                if APP.with_borrow(|a| y >= bars(a).0) {
+                    APP.with_borrow_mut(|a| (a.zoom, a.off) = (a.zoom.is_none().then_some(1.0), (0.0, 0.0)));
+                    InvalidateRect(hwnd, null(), 0);
+                }
                 0
             }
             WM_RBUTTONDOWN => {
