@@ -4,6 +4,37 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-24 — 0.12.08: the Start list folds into its folders, and keeps what was started lately
+
+**What a user saw.** The Start panel was one flat run of every shortcut the Start menu holds. A package that ships ten
+shortcuts (360压缩 and its site, an installer per version, a debugger per compiler) filled the page with rows that repeat one
+program, and the app you wanted was a scroll away; nothing remembered which apps are actually used.
+
+**Why it was written that way, and what replaced it.** The list was built by walking the two `Programs` folders and pushing
+every `.lnk` into one vector, sorted by name: the folder an item sits in was thrown away, which is exactly the structure
+Windows' own Start menu shows as groups. Rows are now one per folder — a subfolder of `Programs`, or, for the shortcuts left
+loose at the top of the tree, the program folder their targets point into (`lnk_target` + its parent) — and a folder of one
+is not folded, because a row that opens into a single row costs a click and saves nothing. The two sources are merged by
+name, so a `Start Menu` folder and the loose shortcuts that point into the same install (`Circuit Design Suite 13.0` and
+`circuit design suite 13.0` from the two hives) read as one row instead of two identical ones.
+
+A folder row carries the folder's own icon, or the first app's when it was folded by target folder, the number of apps it
+holds and an arrow; clicking it opens the apps under it, indented one step, and several folders can stand open at once. The
+row's members are ordinary app rows — Enter, right-click and the same launch path — so a group only changes what is drawn,
+not what a click means. Search still lists plain apps: a folder row cannot answer a name query, and folding results away
+under a row that must then be opened would cost a click per result. Opening or shutting a folder bumps a generation counter
+that the filtered list is cached against, and the scroll and the selection are pulled back inside a list that just got
+shorter.
+
+**The empty space on the right became a place for what is used.** The panel grew from 560 to 800 logical px: the list keeps
+452 and the rest is a card of the apps started from Start lately, three tiles across with the app's own icon and name,
+newest first — the thing Windows puts under "Recommended", except that it lists what was actually started rather than
+suggestions. Launching an app from the list or a tile moves it to the front; a right-click on a tile starts it again, shows
+its shortcut, or drops it from the card; the wheel over the card does nothing, because that column does not scroll and a
+list creeping under a pointer that is not on it reads as a glitch (the wheel's `lParam` is in screen coordinates, so the
+panel asks for the cursor and maps it in). The record is `%APPDATA%\topbar-recent.txt`, one path per line, so it survives
+a restart of the bar.
+
 ## 2026-12-24 — 0.12.07: the macOS menu bar let go of other screens, and the photo viewer grew tools
 
 **What a user saw.** With the bar at the top in a macOS style, maximizing an application on a second or third screen made

@@ -39,14 +39,26 @@ if ($signer) {
         throw "signing failed for $f : $($r.StatusMessage)"
     }
     Get-ChildItem "$root\payload" -Filter *.exe -File | ForEach-Object { & $sign $_.FullName }
-    cargo build --release -p plugin-launcher; if ($LASTEXITCODE) { throw 'launcher rebuild after signing failed' }
+    # see build-plugins.ps1: cargo's warnings arrive on stderr, which Windows PowerShell 5.1 turns into errors that stop
+    # the script under $ErrorActionPreference = 'Stop'; the exit code decides instead
+    $eap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    cargo build --release -p plugin-launcher 2>&1 | Out-String | Write-Host
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = $eap
+    if ($code) { throw 'launcher rebuild after signing failed' }
     & $sign "$root\target\release\plugin-launcher.exe"
     Copy-Item $cerPath "$root\target\release\RustShell-selfsigned.cer" -Force
     Write-Host 'release: plugins and RustShell.exe signed with the self-signed certificate'
 } elseif (Test-Path $cerPath) {
     Write-Host 'release: no private key for certs\RustShell-selfsigned.cer in this account - the release stays UNSIGNED'
 }
-cargo build --release -p rustshell-sign; if ($LASTEXITCODE) { throw 'rustshell-sign build failed' }
+$eap = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+cargo build --release -p rustshell-sign 2>&1 | Out-String | Write-Host
+$code = $LASTEXITCODE
+$ErrorActionPreference = $eap
+if ($code) { throw 'rustshell-sign build failed' }
 # signed before anything is pushed or tagged: a missing key must not leave a half-made release
 $dir = Join-Path $env:TEMP "rustshell-release-$Version"
 if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }

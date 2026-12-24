@@ -12,5 +12,10 @@ if (-not $env:RUSTFLAGS -or $env:RUSTFLAGS -notmatch 'remap-path-prefix') {
 
 & "$PSScriptRoot\build-plugins.ps1"
 Push-Location $root
-try { cargo build --release -p plugin-launcher; if ($LASTEXITCODE) { throw 'launcher build failed' } } finally { Pop-Location }
+# cargo's warnings arrive on stderr, which Windows PowerShell 5.1 turns into error records; with
+# $ErrorActionPreference = 'Stop' the first warning aborted the build (see build-plugins.ps1)
+$eap = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try { cargo build --release -p plugin-launcher 2>&1 | Out-String | Write-Host; $code = $LASTEXITCODE } finally { Pop-Location; $ErrorActionPreference = $eap }
+if ($code) { throw 'launcher build failed' }
 Write-Host "done: $root\target\release\plugin-launcher.exe"

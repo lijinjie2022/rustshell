@@ -930,7 +930,7 @@ fn mag_file(name: &str) -> Option<PathBuf> {
 pub fn desk_plate() -> u8 {
     if now_ms().saturating_sub(PLATE_AT.load(Relaxed)) > 1000 {
         let v = mag_file("desk-plate.txt").and_then(|f| std::fs::read_to_string(f).ok())
-            .and_then(|s| s.trim().parse::<u8>().ok()).filter(|v| *v <= 255).unwrap_or(PLATE_DEFAULT);
+            .and_then(|s| s.trim().parse::<u8>().ok()).unwrap_or(PLATE_DEFAULT); // a value over 255 cannot be an u8 at all
         PLATE.store(v, Relaxed);
         PLATE_AT.store(now_ms(), Relaxed);
     }

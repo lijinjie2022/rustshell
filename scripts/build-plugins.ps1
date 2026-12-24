@@ -5,7 +5,13 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 function Build([string]$dir, [string[]]$a) {
     Push-Location $dir
-    try { cargo build --release @a; if ($LASTEXITCODE) { throw "cargo build failed in $dir" } } finally { Pop-Location }
+    # Windows PowerShell 5.1 turns every line cargo writes to stderr into an error record, and with
+    # $ErrorActionPreference = 'Stop' the first of them (a warning, not a failure) ends the build here. The preference is
+    # lowered for the call only, and the exit code decides.
+    $eap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { cargo build --release @a 2>&1 | Out-String | Write-Host; $code = $LASTEXITCODE } finally { Pop-Location; $ErrorActionPreference = $eap }
+    if ($code) { throw "cargo build failed in $dir" }
 }
 Build $root '--workspace', '--exclude', 'plugin-launcher' # the launcher embeds payload\, so it is built after the copy
 Build "$root\plugins\rust-search" @()                     # outside the workspace (needs panic = unwind, see Cargo.toml)
