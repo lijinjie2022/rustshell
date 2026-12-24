@@ -147,7 +147,8 @@ fn clock_w() -> i32 {
     sc(96)
 }
 
-unsafe fn geometry(width: i32) -> (i32, i32, i32) {
+/// Where the buttons of this bar start, how wide one is, and how many there are, for a bar `width` wide.
+pub(crate) unsafe fn geometry(width: i32) -> (i32, i32, i32) {
     let n = BTNS.with_borrow(|b| b.len()) as i32;
     let (x0, bw) = row(width, n, sc(4), sc(44), clock_w(), i18n::style::align_left());
     (x0, bw, n)

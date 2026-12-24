@@ -30,6 +30,10 @@ place bars on every screen and fight over the work areas, so windows are pushed 
 name at startup (`Global\RustShellTopbar`) and a second one leaves at once; the name goes back to the system when the
 process ends, so a killed bar never blocks the next one.
 
+The Start panel on a second bar opened in the middle of that screen, with its button standing at the left: it was centred on
+the bar instead of hung off the button. It now follows the Start button of the bar it was opened from — centred when the
+buttons are centred, at the edge when they are aligned left — and stays on that monitor.
+
 **What 0.12.06 got wrong, and is undone here.** It read the same complaint as "these screens should reserve no strip" and
 removed the reservation: a window maximized on a second screen then took the whole monitor and the bar floated over its
 title bar, so the window had no visible caption to drag or double-click. These screens reserve their strip again; the

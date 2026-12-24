@@ -1250,7 +1250,16 @@ pub(crate) fn move_to_bar(k: Kind, bar: RECT, top: bool) {
         return;
     }
     let (w, h) = (sc(size(k).0), sc(size(k).1));
-    let x = if k == Kind::Start { (bar.left + bar.right - w) / 2 } else { bar.right - w - sc(8) };
+    // Start hangs off the Start button of this bar, the way it does on the primary one: centring it on the bar put it in the
+    // middle of the screen while the button stood at the left. Where that button sits is the bar's own business (the row is
+    // laid out from the bar's width and the alignment setting), so ask it rather than assume either end.
+    let x = match k {
+        Kind::Start => {
+            let (x0, bw, _) = unsafe { crate::second::geometry(bar.right - bar.left) };
+            (bar.left + x0 + bw / 2 - w / 2).min(bar.right - w - sc(8)).max(bar.left + sc(8))
+        }
+        _ => bar.right - w - sc(8),
+    };
     let y = if top { bar.bottom + sc(8) } else { bar.top - sc(8) - h };
     FIN.set((x, y));
     unsafe { SetWindowPos(FH.get(), null_mut(), x, y + sc(14), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
