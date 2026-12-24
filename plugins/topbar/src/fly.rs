@@ -1627,7 +1627,11 @@ unsafe fn launch(ai: usize) -> bool {
         bump_name(&name); // open() counts only .lnk files
     }
     recent_push(&path);
-    open(&target);
+    if !start(&target) {
+        // a Store app Windows would not activate: the click still counts as a launch (search ranks by it), and the panel
+        // closes on a message of our own instead of on Explorer's nameless "class not registered" dialog
+        failed(&name);
+    }
     true
 }
 
@@ -1637,8 +1641,33 @@ unsafe fn launch_recent(path: &str) -> bool {
         crate::bump(path); // the same counter the app rows use: a launch is a launch wherever it came from
     }
     recent_push(path);
-    open(&wide(path));
+    if !start(&wide(path)) {
+        // the name the tile showed: the app list's when it still holds the shortcut, else the shortcut's own
+        let (name, _) = recent_view(path);
+        failed(&name);
+    }
     true
+}
+
+/// A launch Windows refused. Said in the bar's own words, because the alternative was worse: Explorer answers an app id it
+/// cannot resolve with a dialog titled "explorer.exe" reading "class not registered" — it names neither the app the user
+/// just clicked nor anything to do about it. A package that starts and dies at once fails in exactly this way, and the
+/// cure is on the Store side, so the sentence ends there.
+fn failed(name: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW};
+    // the templates are picked at run time (the language is a setting), so the name goes in by hand: format! insists on a
+    // literal of its own
+    let text = t!(
+        "Приложение «{}» не запустилось: Windows отказала ему в активации.\nСкорее всего, его нужно восстановить или переустановить из Microsoft Store.",
+        "\"{}\" did not start: Windows refused to activate it.\nIt most likely has to be repaired or reinstalled from the Microsoft Store.",
+        ja: "「{}」は起動できませんでした。Windows がこのアプリのアクティブ化を拒否しました。\nMicrosoft Store で修復するか、再インストールしてください。",
+        pt: "\"{}\" não iniciou: o Windows recusou ativar o aplicativo.\nProvavelmente ele precisa ser reparado ou reinstalado pela Microsoft Store.",
+        zh: "“{}” 没能启动：Windows 拒绝激活这个应用。\n它大概需要在 Microsoft Store 里修复或重新安装。"
+    )
+    .replacen("{}", name, 1);
+    unsafe {
+        MessageBoxW(null_mut(), wide(&text).as_ptr(), wide("RustShell").as_ptr(), MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
+    }
 }
 
 /// Right-click menu of a Start app: open, open as administrator, show the shortcut's folder.

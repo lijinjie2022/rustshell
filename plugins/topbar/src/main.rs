@@ -3442,9 +3442,19 @@ unsafe fn activate_app(aumid: &str) -> bool {
         .is_ok()
 }
 
+/// Opens `path` and drops the answer: what most callers can do about a launch that did not happen is nothing.
+unsafe fn open(path: &[u16]) {
+    let _ = start(path);
+}
+
 /// Opens a file, shortcut, URI or program with the desktop user's normal token: the bar itself may run elevated (see the
 /// launcher), and everything started from it must not inherit that.
-unsafe fn open(path: &[u16]) {
+///
+/// false = Windows refused to activate the Store app the target names, and that answer is final. Handing the app id on to
+/// Explorer earns a system dialog titled "explorer.exe" that says "class not registered" — it names neither the app nor a
+/// cure, and the app it is about is the one thing the user just clicked. A package that starts and dies at once (an app
+/// built for a newer Windows, or a broken install) fails exactly here, so the caller gets to say so in the bar's words.
+unsafe fn start(path: &[u16]) -> bool {
     let n = path.iter().position(|&c| c == 0).unwrap_or(path.len());
     let p = String::from_utf16_lossy(&path[..n]);
     // the bar never takes the foreground (WS_EX_NOACTIVATE), so what it starts (via explorer / runas) may not come to the
@@ -3454,19 +3464,21 @@ unsafe fn open(path: &[u16]) {
         bump(&p);
     }
     if p.to_lowercase().starts_with("ms-settings:") {
-        return rustshell_common::settings::open(&p); // needs Explorer as shell: it is started for the time Settings is open
+        rustshell_common::settings::open(&p); // needs Explorer as shell: it is started for the time Settings is open
+        return true;
     }
     // Store (MSIX) apps: by app id through the activation manager. A path into the protected package folder ("no app
-    // associated") and shell:AppsFolder via explorer ("class not registered" when Explorer is not the shell) both fail.
+    // associated") and shell:AppsFolder via explorer ("class not registered") both fail, so there is nothing to fall back
+    // to once the activation manager has said no.
     let aumid = if p.to_lowercase().starts_with(r"shell:appsfolder\") { Some(p[r"shell:appsfolder\".len()..].to_string()) } else { msix_app_id(&p) };
-    if aumid.is_some_and(|id| activate_app(&id)) {
-        return;
+    if let Some(id) = aumid {
+        return activate_app(&id);
     }
     // A program is a path to Explorer, and Explorer is not the shell on a RustShell machine: `explorer.exe wt.exe` only
     // opens a folder window, so the Win+X "Terminal" item showed the file manager and a task manager never started.
     if rustshell_common::launch::is_program(&p) {
         rustshell_common::launch::program(&p);
-        return;
+        return true;
     }
     // Everything else through explorer.exe: it hands paths, shortcuts, shell addresses and URIs to the shell with the
     // desktop user's normal token. ShellExecuteW from here would inherit this bar's admin rights, and an elevated app
@@ -3476,6 +3488,7 @@ unsafe fn open(path: &[u16]) {
     if Command::new("explorer.exe").arg(&p).spawn().is_err() {
         ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(&p).as_ptr(), null(), null(), SW_SHOWNORMAL);
     }
+    true
 }
 
 /// Starts the disk cleaner (rs-du, installed next to the task manager) elevated: it reads the raw volume.
