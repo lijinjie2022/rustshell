@@ -41,6 +41,7 @@ enum Act {
     Media(u8),  // quick settings' player: 0 previous, 1 play / pause, 2 next
     Keyboard,   // the on-screen keyboard button in the Start search field
     Store,      // the mod store banner, always at the top of Start
+    Recent(usize), // a tile of Start's recent pane: index into RECENT
 }
 
 /// Start's banner: the mod store lives in the search card (rs-launcher), opened on its "mods" page (hotkey id 3).
@@ -140,6 +141,10 @@ pub static PREVIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 static BRIGHT: AtomicI32 = AtomicI32::new(-1); // -1 = no controllable display (desktop PC)
 const ROWS: usize = 10;
 const LIST_Y: i32 = 128; // the app list starts under the store banner
+const LIST_R: i32 = 452; // the app list's right edge: the recent pane takes the rest of the panel
+const RECENT_X: i32 = 468; // where that pane starts
+const RECENT_MAX: usize = 12;
+const RECENT_COLS: i32 = 3;
 
 thread_local! {
     static FLY: Cell<Option<Kind>> = const { Cell::new(None) };
@@ -389,6 +394,72 @@ fn pin_file() -> PathBuf {
 
 fn pinned_load() {
     *PINNED.lock().unwrap() = std::fs::read_to_string(pin_file()).map(|s| s.lines().filter(|l| !l.is_empty()).map(str::to_string).collect()).unwrap_or_default();
+}
+
+// ---------- the apps started from Start lately (the pane on the right of the panel) ----------
+
+static RECENT: Mutex<Vec<String>> = Mutex::new(Vec::new()); // .lnk paths (or shell: ids), most recent first
+
+fn recent_file() -> PathBuf {
+    appdata_file("topbar-recent.txt")
+}
+
+pub fn recent_load() {
+    *RECENT.lock().unwrap() = std::fs::read_to_string(recent_file()).map(|s| s.lines().filter(|l| !l.is_empty()).take(RECENT_MAX).map(str::to_string).collect()).unwrap_or_default();
+}
+
+/// Moves the app to the front of the recent list (one entry per app, the newest first), and writes it out.
+fn recent_push(path: &str) {
+    let mut r = RECENT.lock().unwrap();
+    r.retain(|p| !p.eq_ignore_ascii_case(path));
+    r.insert(0, path.to_string());
+    r.truncate(RECENT_MAX);
+    let _ = std::fs::write(recent_file(), r.join("\n"));
+}
+
+fn recent_forget(i: usize) {
+    let mut r = RECENT.lock().unwrap();
+    if i < r.len() {
+        drop(r.remove(i));
+        let _ = std::fs::write(recent_file(), r.join("\n"));
+    }
+}
+
+/// The name and the icon key of a recent entry: what the app list calls it when it still holds the shortcut, else the
+/// shortcut's own file name — the list is reloaded in the background and a shortcut may be gone by the time it is drawn.
+fn recent_view(path: &str) -> (String, Vec<u16>) {
+    if let Some(a) = APPS.lock().unwrap().iter().find(|a| wstr(&a.target) == path) {
+        return (a.name.clone(), a.target.clone());
+    }
+    let name = if path.starts_with("shell:") {
+        path.rsplit('\\').next().unwrap_or(path).to_string()
+    } else {
+        std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string())
+    };
+    (name, wide(path))
+}
+
+/// The recent pane's card: the whole right column, from the top of the list down to the power row.
+fn recent_card(w: i32, h: i32) -> RECT {
+    r(RECENT_X, LIST_Y - 8, w - 16, h - 64)
+}
+
+/// The pane's tiles, in reading order, paired with their index in RECENT: three across, as many rows as the card holds.
+fn recent_rects(w: i32, h: i32) -> Vec<(RECT, usize)> {
+    let card = recent_card(w, h);
+    let (pad, gap, th) = (sc(10), sc(8), sc(84));
+    let tw = (card.right - card.left - 2 * pad - gap * (RECENT_COLS - 1)) / RECENT_COLS;
+    let top = card.top + sc(38);
+    let rows_n = ((card.bottom - sc(14) - top) / (th + gap)).max(1);
+    let n = RECENT.lock().unwrap().len().min(RECENT_MAX).min((rows_n * RECENT_COLS) as usize);
+    (0..n)
+        .map(|i| {
+            let (c, rw) = (i as i32 % RECENT_COLS, i as i32 / RECENT_COLS);
+            let x = card.left + pad + c * (tw + gap);
+            let y = top + rw * (th + gap);
+            (RECT { left: x, top: y, right: x + tw, bottom: y + th }, i)
+        })
+        .collect()
 }
 
 fn wstr(w: &[u16]) -> String {
@@ -840,7 +911,7 @@ fn size(k: Kind) -> (i32, i32) {
         Kind::Quick => (360, 252 + 84 + MEDIA_H + 44 * sliders()),
         Kind::Cal => (330, CAL_H + NOTES_H),
         Kind::Wifi => (360, wifi_rows().2),
-        Kind::Start => (560, 640),
+        Kind::Start => (800, 640),
         Kind::Menu => (MW, menu_rows().1),
     }
 }
@@ -1093,7 +1164,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             let mut v: Vec<_> = (0..ROWS)
                 .filter(|i| s + i < f.len())
                 .map(|i| {
-                    let rc = r(12, LIST_Y + 40 * i as i32, w - 12, LIST_Y + 40 * (i as i32 + 1));
+                    let rc = r(12, LIST_Y + 40 * i as i32, LIST_R, LIST_Y + 40 * (i as i32 + 1));
                     let act = match f[s + i] {
                         Entry::Grp(_) => Act::Grp(s + i),
                         _ => Act::App(s + i),
@@ -1101,9 +1172,10 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                     (rc, act)
                 })
                 .collect();
-            v.push((r(20, 66, w - 20, 118), Act::Store));
+            v.push((r(20, 66, LIST_R, 118), Act::Store));
             v.extend((0..4u8).map(|i| (r(w - 16 - 4 * 44 + 44 * i as i32, h - 52, w - 16 - 4 * 44 + 44 * (i as i32 + 1) - 4, h - 12), Act::Power(i))));
             v.push((r(w - 58, 24, w - 26, 52), Act::Keyboard)); // inside the search field, at its right end
+            v.extend(recent_rects(w, h).into_iter().map(|(rc, i)| (rc, Act::Recent(i))));
             v
         }
     }
@@ -1117,6 +1189,7 @@ fn act_at(k: Kind, x: i32, y: i32) -> Option<(RECT, Act)> {
 
 pub fn init(hi: HINSTANCE) {
     pinned_load();
+    recent_load();
     unsafe {
         let class = wide("topbar_fly");
         let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: class.as_ptr(), ..zeroed() };
@@ -1545,13 +1618,26 @@ fn fold(gi: usize) {
     }
 }
 
-/// Starts the i-th app of the app list and counts the launch (search ranks by it). false = no such app.
+/// Starts the i-th app of the app list and counts the launch (search ranks by it, and the recent pane is built from it).
+/// false = no such app.
 unsafe fn launch(ai: usize) -> bool {
     let Some((name, target)) = APPS.lock().unwrap().get(ai).map(|a| (a.name.clone(), a.target.clone())) else { return false };
-    if wstr(&target).starts_with("shell:") {
+    let path = wstr(&target);
+    if path.starts_with("shell:") {
         bump_name(&name); // open() counts only .lnk files
     }
+    recent_push(&path);
     open(&target);
+    true
+}
+
+/// Starts a path the recent pane holds (a .lnk of the Start menu tree, or a shell: app id), and keeps it the newest entry.
+unsafe fn launch_recent(path: &str) -> bool {
+    if !path.starts_with("shell:") {
+        crate::bump(path); // the same counter the app rows use: a launch is a launch wherever it came from
+    }
+    recent_push(path);
+    open(&wide(path));
     true
 }
 
@@ -1597,6 +1683,35 @@ unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
         _ => return,
     }
     close();
+}
+
+/// Right-click menu of a recent tile: start it again, show where it lives, or drop it from the pane. The path is kept as
+/// one string: the recent list changes under the menu (a launch by the user's other hand), so the index would not hold.
+unsafe fn recent_menu(hw: HWND, i: usize, x: i32, y: i32) {
+    let Some(path) = RECENT.lock().unwrap().get(i).cloned() else { return };
+    let file = !path.starts_with("shell:"); // a Store app has no file to show in a folder
+    let m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING, 1, wide(t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开")).as_ptr());
+    if file {
+        AppendMenuW(m, MF_STRING, 2, wide(t!("Расположение файла", "Open file location", ja: "ファイルの場所を開く", pt: "Abrir local do arquivo", zh: "打开文件所在位置")).as_ptr());
+    }
+    AppendMenuW(m, MF_SEPARATOR, 0, null());
+    AppendMenuW(m, MF_STRING, 3, wide(t!("Убрать из недавних", "Remove from recent", ja: "最近使った項目から削除", pt: "Remover dos recentes", zh: "从最近使用中移除")).as_ptr());
+    let mut pt = POINT { x, y };
+    ClientToScreen(hw, &mut pt);
+    let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hw, null());
+    DestroyMenu(m);
+    match cmd {
+        1 => {
+            launch_recent(&path);
+            close();
+            return;
+        }
+        2 => rustshell_common::reveal(&path),
+        3 => recent_forget(i),
+        _ => return,
+    }
+    InvalidateRect(hw, null(), 0); // the pane changed, the panel stays
 }
 
 unsafe fn run_act(a: Act, rect: RECT, x: i32) {
@@ -1747,6 +1862,15 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         Act::Grp(i) => {
             if let Some(Entry::Grp(gi)) = filtered().get(i).copied() {
                 fold(gi); // the panel stays open: the list just grew or shrank under the pointer
+            }
+        }
+        Act::Recent(i) => {
+            // the path is copied out first: recent_push takes the same lock again, and std's mutex is not reentrant (the
+            // guard of an `if let` on the lock lives to the end of its block, which hung the panel on the first click)
+            let path = RECENT.lock().unwrap().get(i).cloned();
+            if let Some(p) = path {
+                launch_recent(&p);
+                close();
             }
         }
         Act::Power(p) => {
@@ -2385,11 +2509,11 @@ unsafe fn paint(hw: HWND, k: Kind) {
             let f = filtered();
             if f.is_empty() {
                 if q.is_empty() {
-                    text(dc, t!("Здесь пока пусто", "Nothing here yet", ja: "まだ何もありません", pt: "Nada aqui ainda", zh: "这里还什么都没有"), r(24, LIST_Y, w - 24, LIST_Y + 30), pal().text, DT_LEFT);
-                    text(dc, t!("Перетащите приложение или файл на кнопку «Пуск», чтобы добавить", "Drag an app or file onto the Start button to add it", ja: "スタート ボタンにアプリやファイルをドラッグして追加します", pt: "Arraste um app ou arquivo para o botão Iniciar para adicionar", zh: "把应用或文件拖到“开始”按钮即可添加"), r(24, LIST_Y + 30, w - 24, LIST_Y + 58), pal().dim, DT_LEFT);
-                    text(dc, t!("Или найдите приложение и добавьте его из меню по правой кнопке", "Or search an app and right-click it → Add to Start", ja: "またはアプリを検索し、右クリックして「スタートに追加」を選びます", pt: "Ou pesquise um app e use o menu do botão direito → Adicionar ao Iniciar", zh: "或者搜索应用，右键点击 → 添加到开始菜单"), r(24, LIST_Y + 58, w - 24, LIST_Y + 86), pal().dim, DT_LEFT);
+                    text(dc, t!("Здесь пока пусто", "Nothing here yet", ja: "まだ何もありません", pt: "Nada aqui ainda", zh: "这里还什么都没有"), r(24, LIST_Y, LIST_R, LIST_Y + 30), pal().text, DT_LEFT);
+                    text(dc, t!("Перетащите приложение или файл на кнопку «Пуск», чтобы добавить", "Drag an app or file onto the Start button to add it", ja: "スタート ボタンにアプリやファイルをドラッグして追加します", pt: "Arraste um app ou arquivo para o botão Iniciar para adicionar", zh: "把应用或文件拖到“开始”按钮即可添加"), r(24, LIST_Y + 30, LIST_R, LIST_Y + 58), pal().dim, DT_LEFT);
+                    text(dc, t!("Или найдите приложение и добавьте его из меню по правой кнопке", "Or search an app and right-click it → Add to Start", ja: "またはアプリを検索し、右クリックして「スタートに追加」を選びます", pt: "Ou pesquise um app e use o menu do botão direito → Adicionar ao Iniciar", zh: "或者搜索应用，右键点击 → 添加到开始菜单"), r(24, LIST_Y + 58, LIST_R, LIST_Y + 86), pal().dim, DT_LEFT);
                 } else {
-                    text(dc, t!("Приложения не найдены", "No apps found", ja: "アプリが見つかりません", pt: "Nenhum app encontrado", zh: "未找到应用"), r(24, LIST_Y, w - 24, LIST_Y + 40), pal().dim, DT_LEFT);
+                    text(dc, t!("Приложения не найдены", "No apps found", ja: "アプリが見つかりません", pt: "Nenhum app encontrado", zh: "未找到应用"), r(24, LIST_Y, LIST_R, LIST_Y + 40), pal().dim, DT_LEFT);
                 }
             }
             let rs = rects(k);
@@ -2507,6 +2631,38 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     _ => {}
                 }
             }
+            // ---- the recent pane: one tile per app started from Start lately ----
+            let card_rc = recent_card(w, h);
+            surface(dc, card_rc, card, sc(12));
+            SelectObject(dc, f_small);
+            text(dc, t!("Недавние", "Recent", ja: "最近使った", pt: "Recentes", zh: "最近使用"), RECT { left: card_rc.left + sc(12), top: card_rc.top + sc(9), right: card_rc.right - sc(12), bottom: card_rc.top + sc(31) }, pal().dim, DT_LEFT);
+            let paths: Vec<String> = RECENT.lock().unwrap().clone();
+            if paths.is_empty() {
+                text(dc, t!("Started apps show up here", "Started apps show up here", ja: "起動したアプリがここに並びます", pt: "Os apps iniciados aparecem aqui", zh: "从这里启动过的应用会列在这里"), RECT { left: card_rc.left + sc(12), top: card_rc.top + sc(44), right: card_rc.right - sc(12), bottom: card_rc.top + sc(88) }, mix(pal().dim, pal().bg, 0.35), DT_LEFT | DT_WORDBREAK);
+            }
+            for (tr, i) in recent_rects(w, h) {
+                let Some(path) = paths.get(i) else { continue };
+                let (name, key) = recent_view(path);
+                let a = Act::Recent(i);
+                let hv = hot(a);
+                g(a, tr, if hv { mix(card, pal().text, 0.08) } else { card }, mix(card, pal().text, 0.16), sc(8));
+                // the icon goes through the same cache the app rows use, and is fetched with the map left alone (see there)
+                let ic = match ICONS.with_borrow(|m| m.get(key.as_slice()).copied()) {
+                    Some(ic) => ic,
+                    None => {
+                        let t = lnk_target(&key);
+                        let ic = lnk_icon(&key, &t);
+                        ICONS.with_borrow_mut(|m| *m.entry(key.clone()).or_insert(ic))
+                    }
+                };
+                let ip = sc(38);
+                if !ic.is_null() {
+                    DrawIconEx(dc, (tr.left + tr.right - ip) / 2, tr.top + sc(11), ic, ip, ip, 0, null_mut(), DI_NORMAL);
+                }
+                SelectObject(dc, f_small);
+                text(dc, &name, RECT { left: tr.left + sc(3), top: tr.top + sc(55), right: tr.right - sc(3), bottom: tr.bottom - sc(5) }, pal().text, DT_CENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+            }
+            SelectObject(dc, f_txt);
             SelectObject(dc, f_small);
             let note = NOTE.with_borrow(|n| n.clone());
             let hint = match CONFIRM.get() {
@@ -2640,6 +2796,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_RBUTTONUP => {
             match (k, act_at(k, x, y)) {
                 (Kind::Start, Some((_, Act::App(i)))) => app_menu(hw, i, x, y),
+                (Kind::Start, Some((_, Act::Recent(i)))) => recent_menu(hw, i, x, y),
                 (Kind::Wifi, Some((_, Act::Net(_) | Act::NetOff))) if PASS.with_borrow(|p| p.is_none()) => {
                     let i = if let Some((_, Act::Net(i))) = act_at(k, x, y) { i } else { NETS.with_borrow(|n| n.iter().position(|n| n.connected)).unwrap_or(0) };
                     if let Some(ssid) = NETS.with_borrow(|n| n.get(i).map(|n| n.ssid.clone())) {
@@ -2681,7 +2838,17 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             let up = (wp >> 16) as i16 > 0;
             match k {
                 Kind::Quick => add_volume(if up { 2 } else { -2 }),
-                Kind::Start => SCROLL.set(if up { SCROLL.get().saturating_sub(2) } else { (SCROLL.get() + 2).min(filtered().len().saturating_sub(ROWS)) }),
+                Kind::Start => {
+                    // over the recent pane the wheel does nothing: that column does not scroll, and a list creeping under a
+                    // pointer that is not on it reads as a glitch. The wheel's lParam is in screen coordinates, so the
+                    // pointer is asked for and mapped into the panel first.
+                    let mut pt = POINT::default();
+                    GetCursorPos(&mut pt);
+                    ScreenToClient(hw, &mut pt);
+                    if pt.x < sc(RECENT_X) {
+                        SCROLL.set(if up { SCROLL.get().saturating_sub(2) } else { (SCROLL.get() + 2).min(filtered().len().saturating_sub(ROWS)) })
+                    }
+                }
                 _ => {}
             }
             InvalidateRect(hw, null(), 0);
