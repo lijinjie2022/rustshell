@@ -145,6 +145,7 @@ pub(crate) fn install_plugin(i: usize) -> Result<String, String> {
         return Err(format!("{e} ({rollback})"));
     }
     updater_sync(); // first install: the RustShell-update task appears (a failure is a warning)
+    soft(t!("вход не проверен", "the logon wiring was not checked", ja: "ログオン設定を確認できませんでした", pt: "a inicialização não foi verificada", zh: "未能校对登录接线"), overlay_sync().map(|_| ())); // an update must not leave the logon task missing
     soft(t!("обои по умолчанию не применены", "the default wallpaper was not applied", ja: "既定の壁紙を適用できませんでした", pt: "o papel de parede padrão não foi aplicado", zh: "未能应用默认壁纸"), apply_default().map(|_| ()));
     let w = WARN.lock().unwrap().clone();
     log(&format!("{}: {} {}", p.name, if was { t!("обновлён", "updated", ja: "更新済み", pt: "atualizado", zh: "已更新") } else { t!("установлен", "installed", ja: "インストール済み", pt: "instalado", zh: "已安装") }, w.join(" | ")));

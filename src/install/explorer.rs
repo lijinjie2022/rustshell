@@ -348,6 +348,26 @@ fn remove_dword((key, name): Dword<'_>) -> Result<(), String> {
     Ok(())
 }
 
+/// After every install / update: rs-shell re-writes the logon wiring it depends on (`ReplaceExplorer`, the `rs-overlay`
+/// task). Only the rust-explorer install used to write those, so a plain reinstall or an "update all" over a machine
+/// where the task had been removed (that is how the restart loop was broken by hand) came up at the next logon with the
+/// stock Windows desktop, until rs-shell was started by hand. rs-shell's own `--ensure` does the work: it runs in the
+/// user's context and writes only what is missing.
+pub(crate) fn overlay_sync() -> Result<String, String> {
+    let sh = rx_dir().join("rs-shell.exe");
+    if !sh.is_file() || !rx_dir().join("rust-explorer.exe").is_file() {
+        return Ok(t!("rust-explorer не установлен: рабочий стол остаётся у Проводника", "rust-explorer is not installed: the desktop stays Explorer's", ja: "rust-explorer が未インストール: デスクトップはエクスプローラーのままです", pt: "o rust-explorer não está instalado: a área de trabalho continua a do Explorer", zh: "rust-explorer 未安装：桌面仍归资源管理器").into());
+    }
+    Command::new(&sh)
+        .arg("--ensure")
+        .creation_flags(0x0800_0000)
+        .status()
+        .ok()
+        .filter(|s| s.success())
+        .map(|_| t!("вход проверен", "the logon wiring was checked", ja: "ログオン設定を確認しました", pt: "a inicialização foi verificada", zh: "登录接线已校对").to_string())
+        .ok_or_else(|| format!("{} --ensure", sh.display()))
+}
+
 pub(crate) fn rx_installed() -> bool {
     // An interrupted or damaged installation can still have registry changes to undo.
     rx_dir().join("rust-explorer.exe").is_file()

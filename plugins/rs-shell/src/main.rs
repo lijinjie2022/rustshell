@@ -3,6 +3,8 @@
 // rs-shell --enable     make it THIS user's shell (HKCU Winlogon\Shell; other users and the system are untouched)
 // rs-shell --disable    back to the normal shell (deletes that one value)
 // rs-shell --dry-run    print what it would start, change nothing
+// rs-shell --ensure     write the logon wiring again when it is missing: HKCU\Software\rs-shell\ReplaceExplorer = 1 and the
+//                       rs-overlay task (this exe, --overlay). Does nothing while rust-explorer.exe is not next to it.
 // rs-shell --overlay    run NEXT TO explorer.exe (it stays the shell): topbar + desktop + keep the bar alive. Started at logon by the "rs-overlay" scheduled task (HKCU Run as the fallback).
 // Put it next to topbar.exe. Recovery from a black screen: Ctrl+Alt+Del -> Task Manager -> run explorer.exe,
 // then `rs-shell --disable`; or sign in as another admin and run `reg delete` on the key printed by --enable.
@@ -16,6 +18,7 @@ use windows_sys::{core::BOOL, Win32::{Foundation::{HWND, LPARAM, RECT}, UI::{Inp
 use rustshell_common::reg;
 
 const WINLOGON: &str = r"HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
+const TASK: &str = "rs-overlay";
 const NO_WINDOW: u32 = 0x0800_0000;
 
 /// A Command with null std handles. After FreeConsole() the shell has no valid ones, and spawn() inheriting
@@ -371,6 +374,62 @@ fn clear_gave_up() {
     }
 }
 
+/// `rs-shell --ensure`: write the logon wiring again when it is missing.
+///
+/// A reinstall or an "update all" replaces the exes, but `HKCU\...\ReplaceExplorer` and the `rs-overlay` task are
+/// written only by the rust-explorer install. On a machine where the task had been removed (that is how a restart loop
+/// gets broken by hand), the next logon therefore came up with the stock Windows desktop until rs-shell was started by
+/// hand — and `--overlay` hands the desktop over only while that value is 1. Idempotent: it writes what is missing and
+/// nothing else, and does nothing at all while rust-explorer is not installed (then Explorer's desktop is the right one).
+fn ensure() {
+    let sh = dir().join("rs-shell.exe");
+    if !dir().join("rust-explorer.exe").exists() {
+        log("ensure: rust-explorer is not installed, the desktop stays explorer's");
+        return;
+    }
+    const SWITCH: &str = r"HKCU\Software\rs-shell";
+    if reg::get_dword(SWITCH, "ReplaceExplorer") != Some(1) {
+        log(&format!("ensure: ReplaceExplorer = 1 -> {}", reg::set_dword(SWITCH, "ReplaceExplorer", 1)));
+    }
+    // The task is ours only while it starts this exe with --overlay: one left over from an older layout (or a hand-made
+    // "start it at logon" entry) would start something else or nothing.
+    let ours = Command::new("schtasks")
+        .args(["/query", "/tn", TASK, "/xml"])
+        .creation_flags(NO_WINDOW)
+        .output()
+        .is_ok_and(|o| {
+            let x = String::from_utf8_lossy(&o.stdout).to_lowercase();
+            o.status.success() && x.contains(&sh.display().to_string().to_lowercase()) && x.contains("--overlay")
+        });
+    if !ours {
+        // The definition the rust-explorer install writes: this user, at logon, never elevated.
+        let task = format!(
+            "$u=[Security.Principal.WindowsIdentity]::GetCurrent().Name; \
+             Register-ScheduledTask -TaskName {TASK} -Force -Action (New-ScheduledTaskAction -Execute '{}' -Argument '--overlay') \
+             -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $u) \
+             -Principal (New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Limited) \
+             -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)) | Out-Null",
+            sh.display()
+        );
+        let ok = Command::new("powershell")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &task])
+            .creation_flags(NO_WINDOW)
+            .status()
+            .is_ok_and(|s| s.success());
+        log(&format!("ensure: rs-overlay task written -> {ok}"));
+        const RUN: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        if ok {
+            let _ = quiet("reg").args(["delete", RUN, "/v", TASK, "/f"]).status();
+        } else {
+            // the fallback the install uses when the task cannot be registered: it starts later, but it starts
+            let _ = quiet("reg").args(["add", RUN, "/v", TASK, "/t", "REG_SZ", "/d", &format!("\"{}\" --overlay", sh.display()), "/f"]).status();
+        }
+    }
+    // a build that kept dying left a cool-down behind: the wiring repaired now must not be muted by it
+    clear_gave_up();
+    log("ensure: logon wiring checked");
+}
+
 /// Keeps topbar alive; if it will not stay up, hands the session to explorer.exe and ends the shell.
 fn supervise() {
     if gave_up_recently() {
@@ -624,6 +683,7 @@ fn main() {
             println!("explorer ran this session's autostart: {}", startup_run());
             0
         }
+        ["--ensure"] => { ensure(); 0 }
         ["--enable"] => {
             let exe = std::env::current_exe().unwrap_or_default();
             if !find_exe("topbar.exe").exists() {
@@ -640,7 +700,7 @@ fn main() {
             println!("done: normal shell at the next sign-in");
             0
         }
-        _ => { eprintln!("usage: rs-shell [--enable | --disable | --dry-run]"); 2 }
+        _ => { eprintln!("usage: rs-shell [--ensure | --enable | --disable | --dry-run]"); 2 }
     };
     std::process::exit(code);
 }

@@ -4,8 +4,32 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
-## 2026-12-24 — 0.12.03: a Run key that Windows tolerated and `start` did not
+## 2026-12-24 — 0.12.04: an install put the exes back but not the logon wiring
 
+**What a user saw.** After the 0.12.03 fix was installed on the machine that had been looping, RustShell ran, but the
+desktop at the next sign-in was still the stock Windows one — icons, taskbar, nothing of ours. Starting `rs-shell.exe`
+by hand brought the RustShell desktop up at once.
+
+**Why.** Two values decide whether the overlay owns the desktop, and only the *rust-explorer* install writes them:
+`HKCU\Software\rs-shell\ReplaceExplorer = 1` (`--overlay` hands the desktop over only while it is 1) and the `rs-overlay`
+task (`rs-shell.exe --overlay`, the single thing that starts all of this at logon). Breaking a restart loop by hand means
+removing that task, and an update — a new zip over `Program Files`, or "update all" — replaced the exes without putting
+it back. `rs-shell` without arguments is a different path: shell mode spawns the bar and `rust-explorer.exe --desktop`
+without consulting either value, which is why the manual start "fixed" it.
+
+**The fix.** `rs-shell --ensure` writes the missing wiring and nothing else: `ReplaceExplorer` when it is not 1, the
+`rs-overlay` task when it is absent or does not start *this* exe with `--overlay` (same definition the install writes:
+this user, at logon, never elevated; the HKCU Run entry as the fallback), and it clears a cool-down marker left by a
+build that kept dying, which would otherwise mute the copy installed now. It does nothing at all while
+`rust-explorer.exe` is not next to it — then Explorer's desktop is the right one.
+
+**Where it runs.** `install_plugin` calls it after every install and update (`overlay_sync`, a warning if it fails), so
+"update all" repairs a machine whose task had been removed. `RustShell.exe ensure` does the same for a copy replaced by
+hand, which is how the zip gets installed.
+
+
+
+## 2026-12-24 — 0.12.03: a Run key that Windows tolerated and `start` did not
 **What a user saw.** On a Windows 11 machine, after the update, RustShell kept restarting itself; signing out of
 `rs-shell.exe` in Task Manager made the system behave, starting it again brought the loop back, with a dialog in the
 foreground: *Windows cannot find 'C:\Program'. Make sure you typed the name correctly, and then try again.*
