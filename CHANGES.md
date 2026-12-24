@@ -4,6 +4,24 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-24 — 0.12.06: a window maximized on a second screen kept jumping, and the bar took a strip there
+
+**What a user saw.** On a monitor other than the primary one, maximizing a window made it flash and jump between two
+sizes; on the primary screen the same window was fine.
+
+**Why.** Each per-monitor bar reserved a strip of its own screen (`SPI_SETWORKAREA` with the monitor's top edge pushed
+down by the bar's height) so that a maximized window would stop below the bar. On the primary screen that reservation is
+confirmed by the shell's appbar registration, so Windows and the shell agree on one rectangle. On a screen with no appbar
+registered, a maximizing application does not read that reserved strip back: it maximizes to the monitor, gets trimmed to
+the reserved work area by us, maximizes again — two rectangles chasing each other, which is the flashing.
+
+**The fix.** These bars reserve nothing now: a window maximized on a second screen takes the whole monitor and the bar
+floats over it, the way the dock already behaves. Only the primary screen keeps its strip, where the shell answers for the
+appbar. The same pass also stops a maximized window from being read as "fullscreen" on those screens (it now covers the
+bar's own band, which used to hide the bar), gives back a strip an earlier version left on those screens, and sends the
+minimize / restore animation to the button on the screen the window lives on instead of across the desk to the primary
+bar.
+
 ## 2026-12-24 — 0.12.05: the calendar was drawn twice as large as its panel on a scaled display
 
 **What a user saw.** On a Windows 11 laptop (display scaling 125 %) the month in the clock panel came apart: the day

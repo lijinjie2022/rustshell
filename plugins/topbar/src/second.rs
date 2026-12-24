@@ -70,7 +70,12 @@ pub(crate) unsafe fn sync() {
         apply_opacity(w);
         let b = bar_rect(m, height(), at_top());
         SetWindowPos(w, HWND_TOPMOST, b[0], b[1], b[2] - b[0], b[3] - b[1], SWP_NOACTIVATE);
-        set_work_area(rect(work(m, if i18n::style::autohide() { 0 } else { height() }, at_top())));
+        // Nothing is reserved on these screens: a window maximized here takes the whole monitor and this bar floats over it.
+        // Reserving a strip and letting Windows maximize into it fought each other — the work area on a screen without an
+        // appbar registered is not what a maximizing app reads back, so the window kept being pushed between the two rects.
+        // The primary screen keeps its strip (there the shell answers for the appbar). This also gives back a strip an
+        // earlier version left here.
+        set_work_area(rect(work(m, 0, at_top())));
         InvalidateRect(w, null(), 0);
     }
     update(BAR.load(Relaxed) as HWND);
@@ -82,7 +87,12 @@ pub(crate) unsafe fn update(main: HWND) {
     if list.is_empty() {
         return;
     }
-    let covered = fg_covers(main).map(|m| [m.left, m.top, m.right, m.bottom]);
+    // A window maximized on one of these screens reaches the top of it, since nothing is reserved here: read as it is, that
+    // would make the bar vanish on every maximize. The bar floats over a maximized window; only a real fullscreen window
+    // (no caption, not zoomed: a game, F11) takes the screen and with it the bar.
+    let fg = GetForegroundWindow();
+    let zoomed = !fg.is_null() && IsZoomed(fg) != 0;
+    let covered = if zoomed { None } else { fg_covers(main).map(|m| [m.left, m.top, m.right, m.bottom]) };
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
     for (w, m) in list {
@@ -142,6 +152,21 @@ unsafe fn geometry(width: i32) -> (i32, i32, i32) {
     let n = BTNS.with_borrow(|b| b.len()) as i32;
     let (x0, bw) = row(width, n, sc(4), sc(44), clock_w(), i18n::style::align_left());
     (x0, bw, n)
+}
+
+/// Where a window's button sits on the bar of the screen it lives on, if it lives on one of these screens: the minimize and
+/// restore animation flies there instead of across the desk to the primary bar.
+pub(crate) unsafe fn button_on(w: HWND) -> Option<[i32; 4]> {
+    let here = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
+    let (bar, m) = bars().into_iter().find(|&(_, r)| MonitorFromRect(&rect(r), MONITOR_DEFAULTTONEAREST) == here)?;
+    let i = BTNS.with_borrow(|b| b.iter().position(|b| b.wins.contains(&w)))?;
+    let mut cr: RECT = zeroed();
+    GetClientRect(bar, &mut cr);
+    let (x0, bw, _) = geometry(cr.right);
+    // the first button is Start, which has no icon of its own: the middle of the bar is the best target there
+    let x = if i == 0 { (cr.right - clock_w()) / 2 } else { x0 + i as i32 * (bw + sc(4)) + bw / 2 };
+    let (top, h) = (if at_top() { m[1] } else { m[3] - height() }, height());
+    Some([x - bw / 2, top + sc(4), x + bw / 2, top + h - sc(8)])
 }
 
 /// CLOCK, a button index (0 = Start) or NONE.

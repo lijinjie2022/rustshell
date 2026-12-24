@@ -4176,7 +4176,13 @@ struct ShellHookInfo {
 /// HSHELL_GETMINRECT: a window is minimizing / restoring and asks where its taskbar button is: the shrink animation
 /// flies there instead of to the bottom left corner of the screen.
 unsafe fn min_rect(info: *mut ShellHookInfo, bar: HWND) {
-    let (w, l) = ((*info).hwnd, bar_layout(bar));
+    let w = (*info).hwnd;
+    // a window on another screen: its animation goes to the button on that screen's bar, not across the desk to this one
+    if let Some([l, t, r, b]) = second::button_on(w) {
+        (*info).rc = RECT { left: l, top: t, right: r, bottom: b };
+        return;
+    }
+    let l = bar_layout(bar);
     let exe = exe_of(w);
     let i = BTNS.with_borrow(|b| b.iter().position(|b| b.wins.contains(&w)).or_else(|| b.iter().position(|b| !exe.is_empty() && b.wins.first().is_some_and(|&x| exe_of(x) == exe))));
     let x = match i {
