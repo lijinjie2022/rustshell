@@ -40,6 +40,14 @@ title bar, so the window had no visible caption to drag or double-click. These s
 maximized window stops under the bar with its caption in place, and the flash it was meant to cure came from the app menu
 above, not from the reservation.
 
+**The photo viewer got the actions a picture usually needs.** Right-click, or a key: `H` flips it left to right, `V` top to
+bottom, `C` copies it, `W` sets it as the desktop background, `R` goes back to the file, and the menu lists the same actions
+with the keys beside them. A flip changes only the pixels on screen — the file is never rewritten — so a copy hands over
+both the picture as it looks now (`CF_DIB`) and the path it came from (`CF_HDROP`, so pasting into an explorer window still
+gives the file), and a flipped picture is written out (`%LOCALAPPDATA%\rs-shell\photo-wallpaper.bmp`) before it becomes the
+background, which is otherwise handed to Windows as the original file. Every action says what it did in a short line for a
+moment, because a copy makes no sound and a flip is invisible on a symmetrical picture.
+
 ## 2026-12-24 — 0.12.06 (withdrawn): no strip on the other screens
 
 **What a user saw.** On a monitor other than the primary one, maximizing a window made it flash and jump between two
