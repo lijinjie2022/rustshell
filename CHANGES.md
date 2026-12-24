@@ -4,7 +4,7 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
-## 2026-12-24 — 0.12.07 (not released): the macOS menu bar reached for windows on other screens
+## 2026-12-24 — 0.12.07: the macOS menu bar let go of other screens, and the photo viewer grew tools
 
 **What a user saw.** With the bar at the top in a macOS style, maximizing an application on a second or third screen made
 it flicker, stop redrawing and stop answering the pointer; the same maximized window on the primary screen was fine, and
