@@ -250,7 +250,19 @@ pub fn load_apps() {
     let have: std::collections::HashSet<String> = v.iter().map(|a| a.0.to_lowercase()).collect();
     for (name, id) in apps_folder() {
         let ok = id.contains('!') || id.to_lowercase().ends_with(".exe") || id.starts_with("Microsoft.Windows."); // apps, not docs / web links
-        if ok && !have.contains(&name.to_lowercase()) && !name.to_lowercase().contains("uninstall") {
+        if !ok || name.to_lowercase().contains("uninstall") {
+            continue;
+        }
+        // 本机 UAC 关掉后纯 UWP 应用一律激活失败，点开只会弹「没有注册类」。有本地替代程序的（商店计算器 → 自研
+        // rscalc）就用本地那份顶上，名字也换成本地程序的；没有可替代的就干脆不列这一条，别在开始面板里留死图标。
+        if let Some((alt_name, alt_path)) = store_fallback(&id) {
+            if have.contains(&alt_name.to_lowercase()) {
+                continue;
+            }
+            v.push((alt_name.to_string(), wide(&alt_path), String::new(), PathBuf::new()));
+            continue;
+        }
+        if !have.contains(&name.to_lowercase()) {
             v.push((name, wide(&format!(r"shell:AppsFolder\{id}")), String::new(), PathBuf::new()));
         }
     }
@@ -319,6 +331,26 @@ pub fn load_apps() {
     *GROUPS.lock().unwrap() = groups;
     OPENED.with_borrow_mut(|o| o.clear());
     FILT_GEN.set(FILT_GEN.get() + 1);
+}
+
+/// 商店应用在本机起不来时（UAC 关闭 ⇒ 纯 UWP 无法激活），用本地替代程序顶上去：返回（名字, 启动目标）。
+/// 优先给 Start 菜单里的快捷方式（名字和图标都是自己的），没有就退回 exe 本身。
+/// 只登记确实装好的替代品，别再往面板里放点不开的图标。
+fn store_fallback(id: &str) -> Option<(&'static str, String)> {
+    if id.to_ascii_lowercase().starts_with("microsoft.windowscalculator") {
+        let exe = r"C:\Program Files\rscalc\rscalc.exe";
+        if !std::path::Path::new(exe).exists() {
+            return None;
+        }
+        let lnk = std::env::var_os("APPDATA")
+            .map(|b| PathBuf::from(b).join(r"Microsoft\Windows\Start Menu\Programs\计算器.lnk"))
+            .filter(|p| p.exists());
+        return Some(match lnk {
+            Some(l) => ("计算器", l.to_string_lossy().to_string()),
+            None => ("计算器", exe.to_string()),
+        });
+    }
+    None
 }
 
 /// (display name, app id) of everything in the shell's Apps folder (what the Windows Start menu lists).
@@ -405,7 +437,24 @@ fn recent_file() -> PathBuf {
 }
 
 pub fn recent_load() {
-    *RECENT.lock().unwrap() = std::fs::read_to_string(recent_file()).map(|s| s.lines().filter(|l| !l.is_empty()).take(RECENT_MAX).map(str::to_string).collect()).unwrap_or_default();
+    let mut list: Vec<String> = std::fs::read_to_string(recent_file())
+        .map(|s| s.lines().filter(|l| !l.is_empty()).take(RECENT_MAX).map(str::to_string).collect())
+        .unwrap_or_default();
+    // 最近列表里如果留着起不来的商店应用（本机 UAC 关闭 ⇒ 纯 UWP 无法激活），换成本地替代程序，顺手写回文件
+    let mut changed = false;
+    for p in list.iter_mut() {
+        if let Some(rest) = p.strip_prefix(r"shell:AppsFolder\") {
+            if let Some((_, alt)) = store_fallback(rest) {
+                *p = alt;
+                changed = true;
+            }
+        }
+    }
+    list.dedup();
+    if changed {
+        let _ = std::fs::write(recent_file(), list.join("\n"));
+    }
+    *RECENT.lock().unwrap() = list;
 }
 
 /// Moves the app to the front of the recent list (one entry per app, the newest first), and writes it out.
