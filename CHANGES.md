@@ -4,6 +4,42 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-25 — the calculator grows scientific and programmer modes, and a keypad
+
+**What a user saw.** `calc.rhai` was one window of `+ - * / %` and brackets. It also had to be clicked: typing a digit
+did nothing on a numeric keypad, and `Enter` did not count as `=`.
+
+**The expression engine learned the rest of a calculator.** `calc()` now parses `sum → term → power → unary → atom`, so
+`^` exists and is right-associative (`2^3^2` is `512`); `π` (and `pi`), `e`, the prefix `√` (`√9`, `√(9)`), `sqrt(`, and
+`sin cos tan asin acos atan ln log(=log10) exp abs(` are atoms of their own. A result that is not finite — `tan(90)` —
+comes back as empty text instead of `inf`, the same way a parse error already did.
+
+`calc_prog(expr, base)` is the whole-number twin for the programmer window: literals are read in the given base (or with a
+`0x` / `0o` / `0b` prefix), and the operators are `+ - * / % & | ^ ~ << >>`. Division and remainder are `checked_*` and
+shifts wrap with the count clamped to 0..64, so `1/0` and `1<<99` return empty text rather than panicking the launcher;
+a digit the base does not have (`7` in base 2) is refused by `i64::from_str_radix` and also comes back empty.
+`fmt_base(dec, base)` writes the same number in another base, which is what the two label lines under the field show.
+
+**A mod window is now used from the keyboard like a calculator.** `WM_KEYDOWN` reads the numeric keypad (`VK_NUMPAD0..9`,
+`* / - + .`), `Enter` as `=`, `Backspace` as `←` and `Delete` as `AC`; `WM_CHAR` routes a typed character to the button
+whose text it is, with `* / -` standing for `× ÷ −` and a letter tried in both cases. With NumLock on a keypad key sends
+both a key and its character, so the key branch stays out of the way when NumLock is on (`GetKeyState`) instead of the digit
+counting twice. Both branches pass a 0-based leaf index to `fire()` — the click path already did, and the first version of
+the key path passed the 1-based one, which pressed the button next to the intended one (`1` typed `2`).
+
+**`calc.rhai` became three windows.** 标准 / 科学 / 程序 at the top switch between them (`hide` the other two, `show` the
+one asked for, remember the choice in `mode`); `Alt+C` and the search card's `计算器` command reopen the last one. The
+programmer window adds a `HEX DEC OCT BIN` row for the input base, `A`–`F`, the bit operators and `<< >>`, and two label
+lines that show the current result in all four bases at once. The clear key is `AC` rather than `C`, so `C` can be the hex
+digit. Everything else still lives in the mod's data file (`expr`, `dec`, `base`, `mode`), so a reload keeps the numbers.
+
+**The launcher no longer dies when Alt+Space is somebody else's.** The global hotkey used to double as the single-instance
+guard: `RegisterHotKey` failing put up a modal "Alt+Space is taken (is the launcher already running?)" box and returned,
+which is what a user saw after another program (an IME, a screenshot tool) had taken the combination — and no mod ran at
+all. Now a second instance goes away silently (the window class is the lock) and a failed hotkey is only logged, with a
+background retry every 5 s until the key is free: mods, the topbar's search button (it posts `WM_HOTKEY` directly) and
+everything else keep working meanwhile.
+
 ## 2026-12-25 — 0.12.10: a mod can draw its own window, and a calculator that does
 
 **What a user saw.** Mods could put a number on the bar, rows in the search card, a message box on the screen — and

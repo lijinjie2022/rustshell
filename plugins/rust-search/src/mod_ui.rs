@@ -369,18 +369,39 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
             InvalidateRect(h, null(), 0);
             0
         }
+        // the numeric keypad, Enter and Backspace: a calculator is used with the keypad, not only with the mouse
+        WM_KEYDOWN => {
+            let vk = wp as u32 & 0xffff;
+            // with NumLock on a keypad key also sends its character: let WM_CHAR do it, or a digit counts twice
+            let twice = matches!(vk, 0x60..=0x6F) && (GetKeyState(VK_NUMLOCK as i32) & 1) != 0;
+            match key_text(vk) {
+                Some(t) if !twice => match leaf_of(h, t) {
+                    Some(i) => {
+                        fire(h, i - 1);
+                        InvalidateRect(h, null(), 0);
+                        0
+                    }
+                    None => DefWindowProcW(h, m, wp, lp),
+                },
+                _ => DefWindowProcW(h, m, wp, lp),
+            }
+        }
         // typing goes to the button with that text, so a mod's calculator can be used from the keyboard too
         WM_CHAR => {
             if let Some(c) = char::from_u32(wp as u32) {
                 if !c.is_control() {
                     let t = c.to_string();
-                    let i = uw(|u| {
-                        u.iter()
-                            .find(|x| x.hwnd == h as isize)
-                            .and_then(|u| u.leaves.iter().position(|l| l.kind == L_BUTTON && l.text == t))
+                    // the plain keys of a keyboard, for the glyphs a calculator's buttons are written with
+                    let i = leaf_of(h, &t).or_else(|| match c {
+                        '*' => leaf_of(h, "×"),
+                        '/' => leaf_of(h, "÷"),
+                        '-' => leaf_of(h, "−"),
+                        // a hex digit is written in capitals, and "E" is not "e"
+                        _ if c.is_alphabetic() => leaf_of(h, &c.to_uppercase().to_string()).or_else(|| leaf_of(h, &c.to_lowercase().to_string())),
+                        _ => None,
                     });
                     if let Some(i) = i {
-                        fire(h, i);
+                        fire(h, i - 1);
                         InvalidateRect(h, null(), 0);
                     }
                 }
@@ -402,6 +423,33 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
         }
         _ => DefWindowProcW(h, m, wp, lp),
     }
+}
+
+/// The button whose text is `t`, as `hit` numbers them (1-based); the keyboard finds a button this way.
+fn leaf_of(h: HWND, t: &str) -> Option<usize> {
+    uw(|u| {
+        u.iter()
+            .find(|x| x.hwnd == h as isize)
+            .and_then(|u| u.leaves.iter().position(|l| l.kind == L_BUTTON && l.text == t))
+            .map(|i| i + 1)
+    })
+}
+
+/// The button text a key stands for: the keypad a calculator is typed on, and Enter / Backspace / Delete.
+fn key_text(vk: u32) -> Option<&'static str> {
+    Some(match vk {
+        0x60..=0x69 => ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"][(vk - 0x60) as usize],
+        0x6A => "×",  // multiply
+        0x6B => "+",  // add
+        0x6C => ".",  // separator
+        0x6D => "−",  // subtract
+        0x6E => ".",  // decimal
+        0x6F => "÷",  // divide
+        0x0D => "=",  // Enter: a calculator's equals
+        0x08 => "←",  // Backspace: rub out one character
+        0x2E => "AC", // Delete: clear the entry
+        _ => return None,
+    })
 }
 
 fn hit(u: &Ui, x: i32, y: i32) -> usize {

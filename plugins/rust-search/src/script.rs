@@ -788,8 +788,13 @@ fn engine(host: Arc<dyn Host>, ctx: Ctx, perms: Perms, reg: Option<Arc<Mutex<Reg
     e.register_fn("row", |kids: Array| node("row", "", kids, 0));
     e.register_fn("col", |kids: Array| node("col", "", kids, 0));
     e.register_fn("space", |h: i64| node("space", "", Array::new(), h as i32));
-    // a calculator's engine: + - * / % and brackets, decimal numbers
+    // a calculator's engine: what a standard and a scientific calculator needs, plus whole numbers in a base with the
+    // bit operators for a programmer's one (the base may come back from load() as text)
     e.register_fn("calc", |expr: &str| calc(expr));
+    e.register_fn("calc_prog", |expr: &str, base: i64| calc_prog(expr, base.max(0) as u32));
+    e.register_fn("calc_prog", |expr: &str, base: &str| calc_prog(expr, base.trim().parse().unwrap_or(10)));
+    e.register_fn("fmt_base", |dec: &str, base: i64| fmt_base(dec, base.max(0) as u32));
+    e.register_fn("fmt_base", |dec: &str, base: &str| fmt_base(dec, base.trim().parse().unwrap_or(10)));
     e
 }
 
@@ -804,6 +809,8 @@ fn node(kind: &str, text: &str, kids: Array, h: i32) -> Map {
 }
 
 /// `calc("(1+2)*3/4")` → `"2.25"`: a small arithmetic evaluator (Rhai has no eval, and a mod's calculator needs one).
+/// Brackets, `+ - * / %`, `^` for powers, `π` / `pi` and `e`, `√` or `sqrt(`, and the functions a scientific
+/// calculator has: `sin( cos( tan( asin( acos( atan( ln( log(` (=log10) `exp( abs(`.
 /// An empty string comes back when the expression does not parse.
 pub fn calc(expr: &str) -> String {
     struct P<'a> {
@@ -828,6 +835,7 @@ pub fn calc(expr: &str) -> String {
                 b'*' => Some(('*', 1)),
                 b'/' => Some(('/', 1)),
                 b'%' => Some(('%', 1)),
+                b'^' => Some(('^', 1)),
                 0xC3 if self.c.get(self.i + 1) == Some(&0xB7) => Some(('÷', 2)),
                 0xC3 if self.c.get(self.i + 1) == Some(&0x97) => Some(('×', 2)),
                 0xE2 if self.c.get(self.i + 1..self.i + 3) == Some(&[0x88, 0x92][..]) => Some(('−', 3)),
@@ -848,15 +856,15 @@ pub fn calc(expr: &str) -> String {
             }
             Some(v)
         }
-        // term := unary (('*'|'×'|'/'|'÷'|'%') unary)*
+        // term := power (('*'|'×'|'/'|'÷'|'%') power)*
         fn term(&mut self) -> Option<f64> {
-            let mut v = self.unary()?;
+            let mut v = self.power()?;
             while let Some((op, n)) = self.op() {
                 if !matches!(op, '*' | '×' | '/' | '÷' | '%') {
                     break;
                 }
                 self.i += n;
-                let r = self.unary()?;
+                let r = self.power()?;
                 v = match op {
                     '*' | '×' => v * r,
                     '/' | '÷' if r != 0.0 => v / r,
@@ -865,6 +873,21 @@ pub fn calc(expr: &str) -> String {
                 };
             }
             Some(v)
+        }
+        /// The bytes at the cursor are exactly `s` (whitespace already skipped).
+        fn starts(&self, s: &[u8]) -> bool {
+            self.c.len() >= self.i + s.len() && &self.c[self.i..self.i + s.len()] == s
+        }
+        // power := unary ('^' power)?   — right-associative, so 2^3^2 is 2^9
+        fn power(&mut self) -> Option<f64> {
+            let v = self.unary()?;
+            match self.op() {
+                Some(('^', n)) => {
+                    self.i += n;
+                    Some(v.powf(self.power()?))
+                }
+                _ => Some(v),
+            }
         }
         // unary := ('-'|'−'|'+') unary | atom
         fn unary(&mut self) -> Option<f64> {
@@ -880,7 +903,7 @@ pub fn calc(expr: &str) -> String {
                 _ => self.atom(),
             }
         }
-        // atom := number | '(' sum ')'
+        // atom := number | '(' sum ')' | π | √ power | name '(' sum ')' | pi | e
         fn atom(&mut self) -> Option<f64> {
             match self.peek()? {
                 b'(' => {
@@ -897,6 +920,47 @@ pub fn calc(expr: &str) -> String {
                     }
                     std::str::from_utf8(&self.c[s..self.i]).ok()?.parse().ok()
                 }
+                // π (U+03C0) is a constant; √ (U+221A) is a prefix, so √9 and √(9) both read
+                0xCF if self.c.get(self.i + 1) == Some(&0x80) => {
+                    self.i += 2;
+                    Some(std::f64::consts::PI)
+                }
+                0xE2 if self.starts(&[0xE2, 0x88, 0x9A]) => {
+                    self.i += 3;
+                    Some(self.power()?.sqrt())
+                }
+                b'a'..=b'z' | b'A'..=b'Z' => {
+                    let s = self.i;
+                    while self.i < self.c.len() && self.c[self.i].is_ascii_alphabetic() {
+                        self.i += 1;
+                    }
+                    let name = std::str::from_utf8(&self.c[s..self.i]).ok()?.to_ascii_lowercase();
+                    match name.as_str() {
+                        "pi" => return Some(std::f64::consts::PI),
+                        "e" => return Some(std::f64::consts::E),
+                        _ => {}
+                    }
+                    let f: fn(f64) -> f64 = match name.as_str() {
+                        "sin" => f64::sin,
+                        "cos" => f64::cos,
+                        "tan" => f64::tan,
+                        "asin" => f64::asin,
+                        "acos" => f64::acos,
+                        "atan" => f64::atan,
+                        "sqrt" => f64::sqrt,
+                        "ln" => f64::ln,
+                        "log" => f64::log10,
+                        "exp" => f64::exp,
+                        "abs" => f64::abs,
+                        _ => return None,
+                    };
+                    (self.peek()? == b'(').then_some(())?;
+                    self.i += 1;
+                    let v = self.sum()?;
+                    (self.peek()? == b')').then_some(())?;
+                    self.i += 1;
+                    Some(f(v))
+                }
                 _ => None,
             }
         }
@@ -904,6 +968,8 @@ pub fn calc(expr: &str) -> String {
     let mut p = P { c: expr.trim().as_bytes(), i: 0 };
     let v = p.sum().filter(|_| p.peek().is_none());
     match v {
+        // tan(90°) is not a number, and a calculator shows nothing rather than "inf"
+        Some(v) if !v.is_finite() => String::new(),
         // a trailing ".0" is noise in a calculator display
         Some(v) if v.fract() == 0.0 && v.abs() < 1e15 => format!("{}", v as i64),
         Some(v) => format!("{v:.10}").trim_end_matches('0').trim_end_matches('.').to_string(),
@@ -911,9 +977,222 @@ pub fn calc(expr: &str) -> String {
     }
 }
 
+/// `calc_prog("FF & 0F", 16)` → `"15"`: whole numbers read in a base, with the operators a programmer's calculator
+/// has (`+ - * / %`, `& | ^ ~ << >>`, brackets, unary minus). Digits are read in `base`, `0x` / `0o` / `0b` override
+/// it. An empty string comes back when the expression does not parse or divides by zero.
+pub fn calc_prog(expr: &str, base: u32) -> String {
+    let base = match base {
+        2 | 8 | 16 => base,
+        _ => 10,
+    };
+    struct Q<'a> {
+        c: &'a [u8],
+        i: usize,
+        base: u32,
+    }
+    impl Q<'_> {
+        fn ws(&mut self) {
+            while self.i < self.c.len() && self.c[self.i].is_ascii_whitespace() {
+                self.i += 1;
+            }
+        }
+        fn at(&mut self) -> Option<u8> {
+            self.ws();
+            self.c.get(self.i).copied()
+        }
+        fn starts(&self, s: &[u8]) -> bool {
+            self.c.len() >= self.i + s.len() && &self.c[self.i..self.i + s.len()] == s
+        }
+        fn eat(&mut self, b: u8) -> bool {
+            if self.at() == Some(b) {
+                self.i += 1;
+                true
+            } else {
+                false
+            }
+        }
+        /// A binary operator at the cursor, in the form the reader below works with: the buttons write ÷ × −.
+        fn op(&mut self) -> Option<(char, usize)> {
+            match self.at()? {
+                b'+' => Some(('+', 1)),
+                b'-' => Some(('-', 1)),
+                b'*' => Some(('*', 1)),
+                b'/' => Some(('/', 1)),
+                b'%' => Some(('%', 1)),
+                b'&' => Some(('&', 1)),
+                b'^' => Some(('^', 1)),
+                0xC3 if self.c.get(self.i + 1) == Some(&0xB7) => Some(('/', 2)),
+                0xC3 if self.c.get(self.i + 1) == Some(&0x97) => Some(('*', 2)),
+                0xE2 if self.c.get(self.i + 1..self.i + 3) == Some(&[0x88, 0x92][..]) => Some(('-', 3)),
+                0xE2 if self.c.get(self.i + 1..self.i + 3) == Some(&[0x80, 0x93][..]) => Some(('-', 3)),
+                _ => None,
+            }
+        }
+        // bor := bxor ('|' bxor)*
+        fn bor(&mut self) -> Option<i64> {
+            let mut v = self.bxor()?;
+            while self.at() == Some(b'|') && !self.starts(&[b'|', b'|']) {
+                self.i += 1;
+                v |= self.bxor()?;
+            }
+            Some(v)
+        }
+        // bxor := band ('^' band)*
+        fn bxor(&mut self) -> Option<i64> {
+            let mut v = self.band()?;
+            while self.eat(b'^') {
+                v ^= self.band()?;
+            }
+            Some(v)
+        }
+        // band := shift ('&' shift)*
+        fn band(&mut self) -> Option<i64> {
+            let mut v = self.shift()?;
+            while self.eat(b'&') {
+                v &= self.shift()?;
+            }
+            Some(v)
+        }
+        // shift := add (('<<'|'>>') add)*
+        fn shift(&mut self) -> Option<i64> {
+            let mut v = self.add()?;
+            loop {
+                let left = if self.starts(&[b'<', b'<']) {
+                    true
+                } else if self.starts(&[b'>', b'>']) {
+                    false
+                } else {
+                    return Some(v);
+                };
+                self.i += 2;
+                let r = self.add()?;
+                if !(0..64).contains(&r) {
+                    return None;
+                }
+                v = if left { v.wrapping_shl(r as u32) } else { v.wrapping_shr(r as u32) };
+            }
+        }
+        // add := mul (('+'|'-'|'−') mul)*
+        fn add(&mut self) -> Option<i64> {
+            let mut v = self.mul()?;
+            loop {
+                match self.op() {
+                    Some(('+', n)) => {
+                        self.i += n;
+                        v = v.wrapping_add(self.mul()?);
+                    }
+                    Some(('-', n)) => {
+                        self.i += n;
+                        v = v.wrapping_sub(self.mul()?);
+                    }
+                    _ => return Some(v),
+                }
+            }
+        }
+        // mul := unary (('*'|'×'|'/'|'÷'|'%') unary)*
+        fn mul(&mut self) -> Option<i64> {
+            let mut v = self.unary()?;
+            loop {
+                match self.op() {
+                    Some(('*', n)) => {
+                        self.i += n;
+                        v = v.wrapping_mul(self.unary()?);
+                    }
+                    Some(('/', n)) => {
+                        self.i += n;
+                        v = v.checked_div(self.unary()?)?;
+                    }
+                    Some(('%', n)) => {
+                        self.i += n;
+                        v = v.checked_rem(self.unary()?)?;
+                    }
+                    _ => return Some(v),
+                }
+            }
+        }
+        // unary := ('-'|'−'|'~') unary | atom
+        fn unary(&mut self) -> Option<i64> {
+            match self.op() {
+                Some(('-', n)) => {
+                    self.i += n;
+                    Some(self.unary()?.wrapping_neg())
+                }
+                _ if self.starts(&[b'~']) => {
+                    self.i += 1;
+                    Some(!self.unary()?)
+                }
+                _ => self.atom(),
+            }
+        }
+        // atom := number | '(' bor ')'
+        fn atom(&mut self) -> Option<i64> {
+            match self.at()? {
+                b'(' => {
+                    self.i += 1;
+                    let v = self.bor()?;
+                    (self.at()? == b')').then_some(())?;
+                    self.i += 1;
+                    Some(v)
+                }
+                _ => self.num(),
+            }
+        }
+        /// A run of digits read in the base (or in the one its `0x` / `0o` / `0b` prefix names).
+        fn num(&mut self) -> Option<i64> {
+            self.ws();
+            let (radix, skip) = if self.starts(&[b'0', b'x']) || self.starts(&[b'0', b'X']) {
+                (16, 2)
+            } else if self.starts(&[b'0', b'b']) || self.starts(&[b'0', b'B']) {
+                (2, 2)
+            } else if self.starts(&[b'0', b'o']) || self.starts(&[b'0', b'O']) {
+                (8, 2)
+            } else {
+                (self.base, 0)
+            };
+            let s = self.i + skip;
+            let mut j = s;
+            while j < self.c.len() && (self.c[j].is_ascii_digit() || matches!(self.c[j] | 0x20, b'a'..=b'f')) {
+                j += 1;
+            }
+            if j == s {
+                return None;
+            }
+            let v = i64::from_str_radix(std::str::from_utf8(&self.c[s..j]).ok()?, radix).ok()?;
+            self.i = j;
+            Some(v)
+        }
+    }
+    let mut q = Q { c: expr.trim().as_bytes(), i: 0, base };
+    q.bor().filter(|_| q.at().is_none()).map(|v| v.to_string()).unwrap_or_default()
+}
+
+/// `fmt_base("255", 16)` → `"FF"`: a whole number written in base 2, 8, 10 or 16, uppercase, sign kept.
+pub fn fmt_base(dec: &str, base: u32) -> String {
+    let Ok(v) = dec.trim().parse::<i64>() else { return String::new() };
+    let base = match base {
+        2 | 8 | 16 => base,
+        _ => 10,
+    } as u64;
+    let digits = b"0123456789ABCDEF";
+    let mut n = v.unsigned_abs();
+    let mut s = Vec::new();
+    loop {
+        s.push(digits[(n % base) as usize]);
+        n /= base;
+        if n == 0 {
+            break;
+        }
+    }
+    if v < 0 {
+        s.push(b'-');
+    }
+    s.reverse();
+    String::from_utf8(s).unwrap_or_default()
+}
+
 /// Every name a script can call: for "did you mean" in errors.
 const API: &[&str] = &[
-    "open", "say", "now", "time", "today", "setting", "save", "load", "copy", "paste", "windows", "active", "focus", "close", "minimize", "maximize", "restore", "snap", "move", "cpu", "ram", "battery", "play_pause", "next_track", "previous_track", "volume_up", "volume_down", "mute", "keys", "type", "fetch", "hotkey", "command", "every", "at", "on", "widget", "search", "expand", "window", "on_click", "label", "button", "field", "row", "col", "space", "show", "hide", "calc", "print", "parse_json", "to_json",
+    "open", "say", "now", "time", "today", "setting", "save", "load", "copy", "paste", "windows", "active", "focus", "close", "minimize", "maximize", "restore", "snap", "move", "cpu", "ram", "battery", "play_pause", "next_track", "previous_track", "volume_up", "volume_down", "mute", "keys", "type", "fetch", "hotkey", "command", "every", "at", "on", "widget", "search", "expand", "window", "on_click", "label", "button", "field", "row", "col", "space", "show", "hide", "calc", "calc_prog", "fmt_base", "print", "parse_json", "to_json",
 ];
 
 fn distance(a: &str, b: &str) -> usize {
@@ -1285,10 +1564,59 @@ on_click "1" { save("k", "one") }
         let kids = tree.get("kids").unwrap().clone().cast::<Array>();
         assert_eq!(kids.len(), 2);
         assert_eq!(kids[1].clone().cast::<Map>().get("kind").unwrap().to_string(), "row");
-        // arithmetic, including the glyphs the buttons write
-        for (e, want) in [("(1+2)*3", "9"), ("7÷8", "0.875"), ("2×3−1", "5"), ("10%4", "2"), ("", ""), ("1+", ""), ("1/0", "")] {
+        // arithmetic, including the glyphs the buttons write, and the scientific functions
+        for (e, want) in [
+            ("(1+2)*3", "9"),
+            ("7÷8", "0.875"),
+            ("2×3−1", "5"),
+            ("10%4", "2"),
+            ("", ""),
+            ("1+", ""),
+            ("1/0", ""),
+            ("2^10", "1024"),
+            ("2^3^2", "512"),
+            ("√9", "3"),
+            ("√(16)", "4"),
+            ("sin(0)", "0"),
+            ("cos(0)+1", "2"),
+            ("ln(e)", "1"),
+            ("log(1000)", "3"),
+            ("π", "3.1415926536"),
+            ("abs(0−5)", "5"),
+            ("sqrt(", ""),
+        ] {
             assert_eq!(calc(e), want, "{e}");
         }
+    }
+
+    /// The programmer's side: whole numbers read in a base, the bit operators, and a value written back out.
+    #[test]
+    fn programmer_arithmetic() {
+        for (e, b, want) in [
+            ("FF", 16, "255"),
+            ("ff & 0f", 16, "15"),
+            ("11111111", 2, "255"),
+            ("1010 >> 10", 2, "2"),
+            ("1<<8", 10, "256"),
+            ("~0", 10, "-1"),
+            ("-10", 10, "-10"),
+            ("17 % 5", 10, "2"),
+            ("10÷3", 10, "3"),
+            ("3×7", 10, "21"),
+            ("0xF0 | 0x0F", 10, "255"),
+            ("(1+2)<<4", 10, "48"),
+            ("7", 2, ""),   // no such digit in base 2
+            ("1/0", 10, ""), // nothing to show
+            ("", 10, ""),
+        ] {
+            assert_eq!(calc_prog(e, b), want, "{e} in base {b}");
+        }
+        assert_eq!(fmt_base("255", 16), "FF");
+        assert_eq!(fmt_base("255", 2), "11111111");
+        assert_eq!(fmt_base("-10", 2), "-1010");
+        assert_eq!(fmt_base("8", 8), "10");
+        assert_eq!(fmt_base("0", 10), "0");
+        assert_eq!(fmt_base("nope", 10), "");
     }
 
     /// Every script mod in the repository's store folder loads (checked on every PR).
@@ -1297,8 +1625,13 @@ on_click "1" { save("k", "one") }
         let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods");
         for e in std::fs::read_dir(d).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "rhai")) {
             let src = std::fs::read_to_string(e.path()).unwrap();
-            check(&src).unwrap_or_else(|err| panic!("{}: {err}", e.path().display()));
+            let sc = check(&src).unwrap_or_else(|err| panic!("{}: {err}", e.path().display()));
             assert!(header(&src, "name").is_some(), "{}: no // name: line", e.path().display());
+            // a window's content is a block like any other: running it once must give a tree, not an error
+            for w in &sc.windows {
+                let body = sc.call(&w.body, ()).unwrap_or_else(|err| panic!("{}: window \"{}\": {err}", e.path().display(), w.title));
+                assert!(body.try_cast::<Map>().is_some(), "{}: window \"{}\" returned no node", e.path().display(), w.title);
+            }
         }
     }
 }

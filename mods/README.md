@@ -81,7 +81,9 @@ The head comment (`name`, `author`, `description`, `permissions`) is shown in th
 | `type(text)` | types text into the window in front | `keyboard` |
 | `fetch(url)` | the text of an https page, only from hosts in the permission; `parse_json(text)` turns JSON into a map | `net:host` |
 | `show("Title")`, `hide("Title")` | open / close one of the mod's own windows (see below) | |
-| `calc(expr)` | `calc("(1+2)*3")` → `"9"`: `+ - * / %`, brackets, decimals, also `÷ × −`; empty text when the expression does not parse | |
+| `calc(expr)` | `calc("(1+2)*3")` → `"9"`: `+ - * / %`, brackets, decimals, also `÷ × −`; scientific functions `sin cos tan asin acos atan ln log exp abs sqrt(`, the power `^` (`2^3^2` → `"512"`), and `π` / `e`; empty text when the expression does not parse | |
+| `calc_prog(expr, base)` | the same expression in whole numbers for one base: `calc_prog("FF&0F", 16)` → `"15"`; `+ - * / % & \| ^ ~ << >>`, brackets, `0x` / `0o` / `0b` prefixes; a digit the base does not have makes it empty | |
+| `fmt_base(dec, base)` | `fmt_base("15", 2)` → `"1111"`: the decimal text written in 2 / 8 / 10 / 16, capitals, minus sign kept | |
 
 Everything else is plain Rhai: `let`, `if`, `for`, `while`, functions (`fn name(x) { ... }`), strings (`` `text ${expr}` ``), numbers, arrays, maps.
 
@@ -113,6 +115,11 @@ on_click "=" { copy(calc(expr())) }        // calc: + - * / % ( ), also ÷ × �
 `show` / `hide` work from any block. The window has an ordinary title bar; the content is drawn in the RustShell style,
 and a click runs the matching `on_click` block (a key press does the same for a button with that one-character text).
 Windows close when the mod is reloaded after an edit: open it again.
+
+Typewriter keys reach a button by its text (`*` and `/` also stand for `×` and `÷`, `-` for `−`, and a letter tries both
+cases, so `c` finds a `C`). A calculator is used with the numeric keypad, so those keys are read as well: the keypad
+digits, `* / - + .`, and `Enter` for `=`, `Backspace` for `←`, `Delete` for `AC`. With NumLock on the keypad also sends its
+character; the window takes one of the two, not both.
 
 ### Permissions
 

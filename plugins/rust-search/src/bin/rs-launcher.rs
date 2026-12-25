@@ -1970,6 +1970,11 @@ fn main() {
 
         let hi = GetModuleHandleW(null());
         let cls = wide("rs_launcher");
+        // Single instance, and quiet about it: a second start just goes away. (Before, the "Alt+Space is taken"
+        // box doubled as the guard, so it also showed up when an unrelated program owned the combination.)
+        if !FindWindowW(cls.as_ptr(), null()).is_null() {
+            return;
+        }
         RegisterClassW(&WNDCLASSW {
             style: 0,
             lpfnWndProc: Some(wndproc),
@@ -1992,9 +1997,17 @@ fn main() {
         st(|s| s.scale = scale);
         apply_style(main);
 
+        // The global hotkey is only a convenience: another program may own Alt+Space (an IME, a screenshot tool,
+        // anything). Do not abort on it - the topbar's search button and every mod keep working, and we retry in the
+        // background so the key comes back by itself once the other owner lets go.
         if RegisterHotKey(main, 1, MOD_ALT | MOD_NOREPEAT, VK_SPACE as u32) == 0 {
-            MessageBoxW(null_mut(), wide(rustshell_common::t!("Alt+Space занят (запускатель уже работает?)", "Alt+Space is taken (is the launcher already running?)", ja: "Alt+Space は使用中です（ランチャーが既に実行中では？）", pt: "Alt+Space está em uso (o iniciador já está em execução?)", zh: "Alt+Space 已被占用（启动器是否已在运行？）")).as_ptr(), wide("rs launcher").as_ptr(), MB_ICONERROR);
-            return;
+            let owner = main as isize;
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                if RegisterHotKey(owner as *mut _, 1, MOD_ALT | MOD_NOREPEAT, VK_SPACE as u32) != 0 {
+                    break;
+                }
+            });
         }
         load_mods(main);
         run_startups(&st(|s| s.mods.clone()));
