@@ -140,6 +140,10 @@ beside the launcher and has no windows of its own. `scripts\pin-mod-dock.ps1` wr
 It writes `计算器.lnk` into the TaskBar folder (`rs-mod-show.exe --show "计算器"`) and stops the bar, which reads its pins
 once at startup: rs-shell starts it back up a few seconds later with the new icon in the dock.
 
+`--show <title>` opens the window of that name; when no window has the name, it runs the mod's `command` of that name
+instead. That is how a mod with several windows is pinned once: the calculator's windows are `计算器 标准`, `计算器 科学`
+and `计算器 程序`, and `command "计算器" { open_last() }` opens whichever one was used last.
+
 ### Permissions
 
 ```rust

@@ -4,6 +4,19 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-25 — the calculator opens in the mode it was left in
+
+**What a user saw.** The calculator keeps its mode: leave it in the programmer window and `Alt+C` brings the programmer
+window back. A click on the dock icon did not — the standard keys came up with the "程序" tab lit, because the tab reads
+the saved mode while the keys belong to the window.
+
+**One name per mode.** The three windows are now `计算器 标准`, `计算器 科学` and `计算器 程序`, and the tabs and `open_last()`
+switch between those names. No window is called `计算器`, so a request for `计算器` — the dock pin, the bar's search field,
+`rs-launcher --show 计算器` — finds no window and lands on the mod's `command "计算器" { open_last() }`.
+
+**`--show <title>` runs a command of that name when no window has it** (`has_window` in `mod_ui.rs`, `run_mod_command` in
+`rs-launcher.rs`). A real window title still wins, so `--show "计算器 科学"` opens that one window directly.
+
 ## 2026-12-25 — a dock icon that opens a mod's window
 
 **What a user saw.** The calculator is a mod: `Alt+C`, the bar's search field and the window's own tabs were the only ways

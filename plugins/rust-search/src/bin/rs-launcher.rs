@@ -522,6 +522,20 @@ unsafe fn run_mod_cmd(cmd: &str) {
     });
 }
 
+/// Runs a mod's `command "<name>"` block by name (a worker thread, like a hotkey). `--show <name>` uses it when no window
+/// carries that title, so a pin can ask a mod what to open instead of naming one window.
+unsafe fn run_mod_command(name: &str) {
+    let found = st(|s| {
+        s.scripts.iter().filter_map(|x| x.2.clone()).find_map(|sc| sc.commands.iter().find(|(n, _)| n == name).map(|(_, f)| (sc.clone(), f.clone())))
+    });
+    let Some((sc, f)) = found else { return };
+    std::thread::spawn(move || {
+        if let Err(e) = sc.call(&f, ()) {
+            note(&rustshell_common::tf!("Ошибка в моде: {e}", "Mod error: {e}", ja: "MOD のエラー: {e}", pt: "Erro no mod: {e}", zh: "模组错误：{e}"), MB_ICONERROR);
+        }
+    });
+}
+
 /// What Enter does on an instant row (quick.rs).
 unsafe fn quick_act(h: HWND, act: &str) {
     if let Some((add, checked, file)) = quick::store_act(act) {
@@ -845,8 +859,14 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             // a `--show` copy or a dock pin asked for a window; the title waits in modshow::file()
             let title = modshow::take_title();
             if !title.is_empty() {
-                mod_ui::request("", &title);
-                mod_ui::pump();
+                if mod_ui::has_window(&title) {
+                    mod_ui::request("", &title);
+                    mod_ui::pump();
+                } else {
+                    // no window by that name: a `command "<name>"` block answers instead, so a pin can open the window the
+                    // mod itself would pick (the calculator opens the mode it was last in, at that mode's size)
+                    run_mod_command(&title);
+                }
             }
             0
         }

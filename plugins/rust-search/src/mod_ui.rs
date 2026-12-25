@@ -185,6 +185,11 @@ fn script_of(title: &str) -> Option<Arc<Script>> {
     st(|s| s.scripts.iter().filter_map(|x| x.2.clone()).find(|x| x.windows.iter().any(|w| w.title == title)))
 }
 
+/// Whether some loaded mod declares that window — what `--show` checks before it falls back to a command of that name.
+pub fn has_window(title: &str) -> bool {
+    script_of(title).is_some()
+}
+
 unsafe fn open(title: &str) {
     // already up: bring it forward, redrawn from the mod's current state
     if let Some(h) = uw(|u| u.iter().find(|x| x.def.title == title).map(|x| x.hwnd)) {

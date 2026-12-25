@@ -117,7 +117,10 @@ fn body_prog() {
     col(out)
 }
 
-window "计算器" 300 500 {
+// 三个窗口各是一个模式的键盘，尺寸按各自模式来。名字里带模式：所以「计算器」这个名字没有窗口，
+// 落到底下的 command "计算器" 上 —— 顶栏搜索、Dock 图标、--show 都会打开上次那个模式，
+// 不会出现 tab 高亮着「程序」而下面还是标准键盘的情况。
+window "计算器 标准" 300 500 {
     body_std()
 }
 
@@ -134,27 +137,27 @@ on_click "标准" {
     save("mode", "std");
     hide("计算器 科学");
     hide("计算器 程序");
-    show("计算器")
+    show("计算器 标准")
 }
 
 on_click "科学" {
     save("mode", "sci");
-    hide("计算器");
+    hide("计算器 标准");
     hide("计算器 程序");
     show("计算器 科学")
 }
 
 on_click "程序" {
     save("mode", "prog");
-    hide("计算器");
+    hide("计算器 标准");
     hide("计算器 科学");
     show("计算器 程序")
 }
 
-// Alt+C 打开上次用的那一个
+// 打开上次用的那一个
 fn open_last() {
     let m = load("mode", "std");
-    if m == "sci" { show("计算器 科学") } else if m == "prog" { show("计算器 程序") } else { show("计算器") }
+    if m == "sci" { show("计算器 科学") } else if m == "prog" { show("计算器 程序") } else { show("计算器 标准") }
 }
 
 hotkey "Alt+C" {
