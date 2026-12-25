@@ -4,6 +4,19 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-25 — a click on a desktop box no longer flashes the other boxes
+
+**What a user saw.** Pressing a desktop box made every other box blink. The press was taken as the start of a drag, and
+the end of a drag laid the icons out again, repainted the whole icon list and the whole frame layer — even when the
+press and the release were in the same cell and the box had not moved at all.
+
+**A drag that moved nothing does nothing.** `fence_move` and `fence_resize` return as soon as the button comes up in the
+cell it went down in: no relayout, no list invalidation, no layer invalidation. A real drag still ends the way it did.
+
+**A box that takes the accent repaints itself and the one that lost it**, instead of the whole layer window (which is
+the whole virtual desktop): `fence_select` invalidates just those two rectangles. A click on a box's title went from
+~250 ms of cpu in `rust-explorer` to ~78 ms, and no other box is painted at all.
+
 ## 2026-12-25 — the calculator opens in the mode it was left in
 
 **What a user saw.** The calculator keeps its mode: leave it in the programmer window and `Alt+C` brings the programmer

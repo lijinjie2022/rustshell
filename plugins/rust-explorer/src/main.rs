@@ -4286,11 +4286,23 @@ mod desk {
     }
 
     /// Marks a box as the selected one (`usize::MAX` = nothing selected). Only the frame and its title change colour,
-    /// and only that box is repainted.
+    /// so only the box that loses the accent and the one that takes it are repainted: asking for the whole layer was
+    /// a full-screen repaint on every click, and the other boxes blinked while it went out.
     fn fence_select(i: usize) {
-        if FSEL.get() == i { return; }
+        let was = FSEL.get();
+        if was == i { return; }
         FSEL.set(i);
-        fence_invalidate();
+        let fw = FENW.get() as HWND;
+        let list = ST.with_borrow(|st| st.list);
+        if fw.is_null() || list.is_null() { return; }
+        let g = Grid::of(list);
+        for k in [was, i] {
+            if k == usize::MAX { continue; }
+            let Some(r) = FENCES.with(|v| v.borrow().get(k).map(|f| fence_rect(list, &g, k, f))) else { continue };
+            // the frame's own edge and the corner tick reach a pixel or two outside the box's cells
+            let u = RECT { left: r.left - 4, top: r.top - 4, right: r.right + 4, bottom: r.bottom + 4 };
+            unsafe { InvalidateRect(fw, &u, 0) };
+        }
     }
 
     /// The boxes: a hairline frame and a tinted title bar, the body left see-through so the icons inside stay readable.
@@ -4667,6 +4679,10 @@ mod desk {
         }
         ReleaseCapture();
         FDRAG.set((usize::MAX, 0, 0, 0, 0, 0));
+        // a press on the title that let go in the same cell moved nothing: the icons and every other box are still
+        // where they were, so the full relayout and the two whole-window repaints at the end of a drag are skipped.
+        // A plain click used to cost that, and the other boxes blinked while the desk was painted again
+        if off == (0, 0) { return; }
         FENCES.with(|v| if let Some(x) = v.borrow_mut().get_mut(i) { x.x = (x0 + off.0).max(0); x.y = (y0 + off.1).max(0); });
         fence_save();
         relayout(list);
@@ -4705,6 +4721,7 @@ mod desk {
         }
         ReleaseCapture();
         FDRAG.set((usize::MAX, 0, 0, 0, 0, 0));
+        if d == (0, 0) { return; } // a click on the corner that pulled nothing: no size, nothing to lay out again
         let w = (((w0 + d.0).max(g.cx * 2)) as f32 / g.cx as f32).round() as i32;
         // rows from the dragged height, against the same rule fence_box_h uses (its own bottom gap)
         let hh = ((((h0 + d.1).max(fence_box_h(&g, 2)) - fence_toff(&g) - ui::sc(3)) as f32 / g.cy as f32).round() as i32) + 1;
