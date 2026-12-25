@@ -785,8 +785,14 @@ fn engine(host: Arc<dyn Host>, ctx: Ctx, perms: Perms, reg: Option<Arc<Mutex<Reg
     e.register_fn("label", |text: &str| node("label", text, Array::new(), 0));
     e.register_fn("button", |text: &str| node("button", text, Array::new(), 0));
     e.register_fn("field", |text: &str| node("field", text, Array::new(), 0));
+    // a second word shades a thing: a button is `num` (a digit), `fn` (a function) or `accent`, a label reads `right`
+    e.register_fn("label", |text: &str, tone: &str| tone_of(node("label", text, Array::new(), 0), tone));
+    e.register_fn("button", |text: &str, tone: &str| tone_of(node("button", text, Array::new(), 0), tone));
+    e.register_fn("field", |text: &str, tone: &str| tone_of(node("field", text, Array::new(), 0), tone));
     e.register_fn("row", |kids: Array| node("row", "", kids, 0));
     e.register_fn("col", |kids: Array| node("col", "", kids, 0));
+    // a row shares its width evenly; `wide(5, label("0", "right"))` asks for five shares of it
+    e.register_fn("wide", |n: i64, kid: Dynamic| node("wide", "", rhai::Array::from(vec![kid]), n.max(1) as i32));
     e.register_fn("space", |h: i64| node("space", "", Array::new(), h as i32));
     // a calculator's engine: what a standard and a scientific calculator needs, plus whole numbers in a base with the
     // bit operators for a programmer's one (the base may come back from load() as text)
@@ -805,6 +811,13 @@ fn node(kind: &str, text: &str, kids: Array, h: i32) -> Map {
     m.insert("text".into(), Dynamic::from(text.to_string()));
     m.insert("h".into(), Dynamic::from(h as i64));
     m.insert("kids".into(), Dynamic::from(kids));
+    m.insert("tone".into(), Dynamic::from(String::new()));
+    m
+}
+
+/// The same node with a shade: `button("7", "num")`, `label("0", "right")`.
+fn tone_of(mut m: Map, tone: &str) -> Map {
+    m.insert("tone".into(), Dynamic::from(tone.trim().to_lowercase()));
     m
 }
 

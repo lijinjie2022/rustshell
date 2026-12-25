@@ -7,6 +7,7 @@
 // 被点之后做什么。窗口内容每次绘制都会重跑一遍，所以状态放在模组自己的数据文件里（save / load），不靠变量。
 //
 // 三个窗口共用一个键盘：按钮的文字就是它认的键，所以小键盘 0-9、* / - + . 和回车都能用。
+// 按钮的第二个词是深浅：数字键 val()、功能键 key()、当前进制 acc()，跟 Windows 计算器一样分开层次。
 
 fn expr() {
     load("expr", "")
@@ -37,20 +38,43 @@ fn num() {
     if expr() == "" { "0" } else { expr() }
 }
 
-// 程序员模式下面那两行：同一个数在四种进制里的写法
+// 按钮的三种深浅：数字、功能、当前进制
+fn val(t) {
+    button(t, "num")
+}
+
+fn key(t) {
+    button(t, "fn")
+}
+
+fn acc(t) {
+    button(t, "accent")
+}
+
+// 程序员模式下面那四行：同一个数在四种进制里的写法
 fn line(name, b) {
     if dec() == "" { name + " —" } else { name + " " + fmt_base(dec(), b) }
 }
 
+// 四种进制那四行：标题能点（换进制），数值靠右，占这一行剩下的宽度
+fn base_row(name, b) {
+    row([
+        button(name, if base() == b { "accent" } else { "fn" }),
+        wide(5, label(if dec() == "" { "—" } else { fmt_base(dec(), b) }, "right")),
+    ])
+}
+
 fn tabs() {
-    row([button("标准"), button("科学"), button("程序")])
+    // 当前模式那个 tab 高亮，跟 Windows 计算器一样一眼看出在哪个模式
+    let m = load("mode", "std");
+    row([button("标准", if m == "std" { "accent" } else { "fn" }), button("科学", if m == "sci" { "accent" } else { "fn" }), button("程序", if m == "prog" { "accent" } else { "fn" })])
 }
 
 fn digits() {
     [
-        row([button("7"), button("8"), button("9"), button("÷")]),
-        row([button("4"), button("5"), button("6"), button("×")]),
-        row([button("1"), button("2"), button("3"), button("−")]),
+        row([val("7"), val("8"), val("9"), key("÷")]),
+        row([val("4"), val("5"), val("6"), key("×")]),
+        row([val("1"), val("2"), val("3"), key("−")]),
     ]
 }
 
@@ -58,34 +82,38 @@ fn body_std() {
     // the order the Windows calculator uses: an edit row on top, then 7-4-1 down the left, the operators in the right
     // column, 0 under AC and = along the bottom
     let out = [tabs(), field(num())];
-    out.push(row([button("%"), button("("), button(")"), button("←")]));
+    out.push(row([key("%"), key("("), key(")"), key("←")]));
     for r in digits() { out.push(r) }
-    out.push(row([button("AC"), button("0"), button("."), button("+")]));
-    out.push(row([button("=")]));
+    out.push(row([key("AC"), val("0"), val("."), key("+")]));
+    out.push(row([acc("=")]));
     col(out)
 }
 
 fn body_sci() {
     let out = [tabs(), field(num())];
-    out.push(row([button("sin"), button("cos"), button("tan"), button("π"), button("e")]));
-    out.push(row([button("ln"), button("log"), button("√"), button("^"), button("exp")]));
-    out.push(row([button("("), button(")"), button("%"), button("←"), button("AC")]));
+    out.push(row([key("sin"), key("cos"), key("tan"), key("π"), key("e")]));
+    out.push(row([key("ln"), key("log"), key("√"), key("^"), key("exp")]));
+    out.push(row([key("("), key(")"), key("%"), key("←"), key("AC")]));
     for r in digits() { out.push(r) }
-    out.push(row([button("0"), button("."), button("+")]));
-    out.push(row([button("=")]));
+    out.push(row([val("0"), val("."), key("+")]));
+    out.push(row([acc("=")]));
     col(out)
 }
 
 fn body_prog() {
-    let out = [tabs(), row([button("HEX"), button("DEC"), button("OCT"), button("BIN")]), field(num())];
-    out.push(label(line("HEX", 16) + "    " + line("OCT", 8)));
-    out.push(label(line("DEC", 10) + "    " + line("BIN", 2)));
-    out.push(row([button("<<"), button(">>"), button("&"), button("|"), button("~"), button("^")]));
-    out.push(row([button("A"), button("B"), button("C"), button("D"), button("E"), button("F")]));
-    out.push(row([button("("), button(")"), button("%"), button("←"), button("AC")]));
-    for r in digits() { out.push(r) }
-    out.push(row([button("0"), button("."), button("+")]));
-    out.push(row([button("=")]));
+    // 按 Windows 计算器的程序员模式：最上面是 HEX/DEC/OCT/BIN 四行（点标题换进制，数值靠右），
+    // 然后是位运算、编辑键，再是 A-F 十六进制数字和数字键并排，最后一行 ( ) ± 0 . =
+    let out = [tabs(), field(num())];
+    out.push(base_row("HEX", "16"));
+    out.push(base_row("DEC", "10"));
+    out.push(base_row("OCT", "8"));
+    out.push(base_row("BIN", "2"));
+    out.push(row([key("<<"), key(">>"), key("&"), key("|"), key("~"), key("^")]));
+    out.push(row([key("↑"), key("%"), key("CE"), key("AC"), key("←"), key("÷")]));
+    out.push(row([val("A"), val("B"), val("7"), val("8"), val("9"), key("×")]));
+    out.push(row([val("C"), val("D"), val("4"), val("5"), val("6"), key("−")]));
+    out.push(row([val("E"), val("F"), val("1"), val("2"), val("3"), key("+")]));
+    out.push(row([key("("), key(")"), key("±"), val("0"), val("."), acc("=")]));
     col(out)
 }
 
@@ -97,7 +125,7 @@ window "计算器 科学" 340 660 {
     body_sci()
 }
 
-window "计算器 程序" 380 780 {
+window "计算器 程序" 380 700 {
     body_prog()
 }
 
@@ -176,6 +204,50 @@ on_click "OCT" {
 on_click "BIN" {
     save("base", "2");
     put("")
+}
+
+// 上一次运算符在哪个字上：CE 和 ± 都要从那儿切
+fn last_op(e) {
+    let i = e.len;
+    while i > 0 {
+        i -= 1;
+        let c = e.sub_string(i, 1);
+        if c == "+" || c == "%" || c == "&" || c == "|" || c == "^" { return i }
+        if c == "×" || c == "÷" || c == "−" || c == "<" || c == ">" { return i }
+        if c == "-" && i > 0 { return i }
+    }
+    -1
+}
+
+// ↑：把上次的结果调回输入框（按当前进制）
+on_click "↑" {
+    if dec() != "" { put(fmt_base(dec(), base())) }
+}
+
+// CE：只清掉正在输入的这个数，运算符和前面留着
+on_click "CE" {
+    let e = expr();
+    let i = last_op(e);
+    if i >= 0 { put(e.sub_string(0, i + 1)) } else { put("") }
+}
+
+// ±：给正在输入的这个数换正负号
+on_click "±" {
+    let e = expr();
+    if e == "" {
+        put("−")
+    } else {
+        let i = last_op(e);
+        let head = if i >= 0 { e.sub_string(0, i + 1) } else { "" };
+        let tail = if i >= 0 { e.sub_string(i + 1, e.len - i - 1) } else { e };
+        if tail == "" {
+            put(head + "−")
+        } else if tail.sub_string(0, 1) == "−" || tail.sub_string(0, 1) == "-" {
+            put(head + tail.sub_string(1, tail.len - 1))
+        } else {
+            put(head + "−" + tail)
+        }
+    }
 }
 
 on_click "AC" {

@@ -94,6 +94,11 @@ A window block returns a tree: `col([...])` stacks its children top to bottom, `
 over, so the same window works at any size. The block runs again on every draw and after every click: read the mod's
 own state (`load`) instead of keeping a variable, and the window always shows it.
 
+A second word shades a thing the way the Windows calculator does: `button("7", "num")` for a digit, `button("÷", "fn")`
+for a function, `button("HEX", "accent")` for the one that is switched on, and `label(text, "right")` for a value that
+lines up on the right edge. A row shares its width evenly; `wide(5, label(...))` asks for five shares of it, so a short
+word and a long number can sit on one line.
+
 ```text
 fn expr() { load("expr", "") }
 

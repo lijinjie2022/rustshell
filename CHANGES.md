@@ -4,6 +4,25 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-25 — the programmer window is laid out like the Windows calculator's
+
+**What a user saw.** The programmer window still ended with a plain `A B C D E F` row and a `0 . +` row, its four base
+lines were two labels with two bases each, and every button was the same grey: a digit and a function were told apart by
+reading them.
+
+**A button can be shaded, a label can line up on the right, a row can weigh its children.** `button(text, tone)` takes
+`num` (a digit), `fn` (a function) or `accent` (the one that is switched on) and paints it at another shade of the
+background, the way the Windows calculator separates its keys; `label(text, "right")` puts a value against the right
+edge; `wide(5, node)` takes five shares of a row's width (`row` shares it evenly otherwise), so a one-word button and a
+long number fit on one line. `DrawTextW` with an empty string is skipped now: in a right-aligned box it took the launcher
+down with an access violation in `user32`, and empty labels are the natural spacer for such a row.
+
+**The programmer window follows that layout.** `HEX DEC OCT BIN` are four lines of their own with the current result
+beside them, the base that is on is painted in the accent colour, then come the bit operators, the edit keys
+(`↑ % CE AC ← ÷`), `A B | 7 8 9 ×`, `C D | 4 5 6 −`, `E F | 1 2 3 +` — the hexadecimal digits beside the decimal ones,
+as in the Windows calculator — and the bottom row `( ) ± 0 . =` with `=` in the accent colour. `↑` brings the last result
+back, `CE` drops only the number being typed, `±` flips its sign. The three tabs are shaded by the mode they open too.
+
 ## 2026-12-25 — the calculator grows scientific and programmer modes, and a keypad
 
 **What a user saw.** `calc.rhai` was one window of `+ - * / %` and brackets. It also had to be clicked: typing a digit

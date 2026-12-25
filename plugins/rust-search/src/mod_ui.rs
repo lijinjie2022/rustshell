@@ -62,6 +62,7 @@ pub unsafe fn close_all() {
 struct Node {
     kind: String,
     text: String,
+    tone: String,
     h: i32,
     kids: Vec<Node>,
 }
@@ -75,7 +76,7 @@ fn node_of(v: Dynamic) -> Option<Node> {
     }
     let h = m.get("h").and_then(|x| x.clone().try_cast::<i64>()).unwrap_or(0) as i32;
     let kids = m.get("kids").and_then(|x| x.clone().try_cast::<rhai::Array>()).unwrap_or_default().into_iter().filter_map(node_of).collect();
-    Some(Node { kind, text: get("text"), h, kids })
+    Some(Node { kind, text: get("text"), tone: get("tone"), h, kids })
 }
 
 const PAD: i32 = 14;
@@ -92,6 +93,7 @@ struct Leaf {
     r: RECT,
     kind: u8,
     text: String,
+    tone: String,
 }
 
 struct Ui {
@@ -114,7 +116,7 @@ fn uw<R>(f: impl FnOnce(&mut Vec<Ui>) -> R) -> R {
 }
 
 fn is_flex(n: &Node) -> bool {
-    n.kind == "row" || n.kind == "col"
+    n.kind == "row" || n.kind == "col" || n.kind == "wide"
 }
 
 fn nat(n: &Node, s: f32) -> i32 {
@@ -153,16 +155,25 @@ fn layout(n: &Node, x: i32, y: i32, w: i32, h: i32, s: f32, out: &mut Vec<Leaf>)
             if k == 0 {
                 return;
             }
-            let each = ((w - gap * (k - 1)) / k).max(0);
+            // `wide(n, x)` takes n shares of the width, everything else one, so a word and a long value can share a row
+            let share = |c: &Node| if c.kind == "wide" { c.h.max(1) } else { 1 };
+            let total: i32 = n.kids.iter().map(share).sum();
+            let room = (w - gap * (k - 1)).max(0);
             let mut xx = x;
             for c in &n.kids {
-                layout(c, xx, y, each, h, s, out);
-                xx += each + gap;
+                let cw = (room as i64 * share(c) as i64 / total.max(1) as i64) as i32;
+                layout(c, xx, y, cw, h, s, out);
+                xx += cw + gap;
             }
         }
-        "label" => out.push(Leaf { r: RECT { left: x, top: y, right: x + w, bottom: y + h }, kind: L_LABEL, text: n.text.clone() }),
-        "field" => out.push(Leaf { r: RECT { left: x, top: y, right: x + w, bottom: y + h }, kind: L_FIELD, text: n.text.clone() }),
-        "button" => out.push(Leaf { r: RECT { left: x, top: y, right: x + w, bottom: y + h }, kind: L_BUTTON, text: n.text.clone() }),
+        "wide" => {
+            if let Some(c) = n.kids.first() {
+                layout(c, x, y, w, h, s, out);
+            }
+        }
+        "label" => out.push(Leaf { r: RECT { left: x, top: y, right: x + w, bottom: y + h }, kind: L_LABEL, text: n.text.clone(), tone: n.tone.clone() }),
+        "field" => out.push(Leaf { r: RECT { left: x, top: y, right: x + w, bottom: y + h }, kind: L_FIELD, text: n.text.clone(), tone: n.tone.clone() }),
+        "button" => out.push(Leaf { r: RECT { left: x, top: y, right: x + w, bottom: y + h }, kind: L_BUTTON, text: n.text.clone(), tone: n.tone.clone() }),
         _ => {}
     }
 }
@@ -510,24 +521,40 @@ unsafe fn draw(dc: HDC, g: *mut GpGraphics, u: &Ui, width: i32) {
         let (x, y, w, h) = (l.r.left, l.r.top, l.r.right - l.r.left, l.r.bottom - l.r.top);
         match l.kind {
             L_BUTTON => {
+                // a digit, a function and the highlighted base are shaded apart, the way the Windows calculator does
+                let (base_bg, base_fg) = match l.tone.as_str() {
+                    "fn" => (shade(c_bg(), c_text(), 0.05), c_text()),
+                    "num" => (shade(c_bg(), c_text(), 0.24), c_text()),
+                    "accent" => (c_accent(), c_bg()),
+                    _ => (shade(c_bg(), c_text(), 0.13), c_text()),
+                };
                 let (bg, fg, font) = if down {
                     (shade(c_accent(), c_bg(), 0.22), c_bg(), u.f_button)
                 } else if hover {
                     (c_accent(), c_bg(), u.f_button)
                 } else {
-                    (shade(c_bg(), c_text(), 0.13), c_text(), u.f_button)
+                    (base_bg, base_fg, u.f_button)
                 };
                 round_rect(g, x as f32, y as f32, w as f32, h as f32, 7.0 * s, bg);
-                text(dc, font, fg, RECT { left: x, top: y + (h - pad(22)) / 2, right: x + w, bottom: y + h }, &l.text, DT_CENTER | DT_SINGLELINE);
+                // DrawTextW with an empty string in a right-aligned box takes the launcher down, so empty writes nothing
+                if !l.text.is_empty() {
+                    text(dc, font, fg, RECT { left: x, top: y + (h - pad(22)) / 2, right: x + w, bottom: y + h }, &l.text, DT_CENTER | DT_SINGLELINE);
+                }
             }
             L_FIELD => {
                 round_rect(g, x as f32, y as f32, w as f32, h as f32, 7.0 * s, shade(c_bg(), c_text(), 0.06));
                 let r = RECT { left: x + pad(14), top: y + (h - pad(26)) / 2, right: x + w - pad(14), bottom: y + h };
-                text(dc, u.f_body, c_text(), r, &l.text, DT_RIGHT | DT_SINGLELINE);
+                if !l.text.is_empty() {
+                    text(dc, u.f_body, c_text(), r, &l.text, DT_RIGHT | DT_SINGLELINE);
+                }
             }
             _ => {
-                let r = RECT { left: x, top: y + (h - pad(22)) / 2, right: x + w, bottom: y + h };
-                text(dc, u.f_body, c_text(), r, &l.text, DT_LEFT | DT_SINGLELINE);
+                // a label: plain and left, or `label(text, "right")` for a value that lines up on the right edge
+                if !l.text.is_empty() {
+                    let (align, font, fg) = if l.tone == "right" { (DT_RIGHT, u.f_button, c_text()) } else { (DT_LEFT, u.f_body, c_text()) };
+                    let r = RECT { left: x, top: y + (h - pad(22)) / 2, right: x + w, bottom: y + h };
+                    text(dc, font, fg, r, &l.text, align | DT_SINGLELINE);
+                }
             }
         }
     }
