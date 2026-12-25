@@ -98,8 +98,8 @@ fn key(k: &str) -> Option<u32> {
 // ---------- the store ----------
 
 /// Where the store reads the catalog and the mod files: the repository's `mods/` folder on main.
-pub const STORE: &str = "https://raw.githubusercontent.com/Lemxy/WinRust/main/mods/";
-pub const HOWTO: &str = "https://github.com/Lemxy/WinRust/blob/main/mods/README.md";
+pub const STORE: &str = "https://raw.githubusercontent.com/lijinjie2022/rustshell/main/mods/";
+pub const HOWTO: &str = "https://github.com/lijinjie2022/rustshell/blob/main/mods/README.md";
 
 /// One line of `mods/index.txt`: `file.txt | Name | What it does | Author` (author optional).
 #[derive(Debug, PartialEq, Clone, Default)]
@@ -127,16 +127,66 @@ pub fn safe_file(f: &str) -> bool {
     f.strip_suffix(".txt").or_else(|| f.strip_suffix(".rhai")).is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
 }
 
-/// A text file over HTTPS with the curl.exe that ships with Windows 10 1803+ (no window, 15 s at most).
+/// A text file over HTTPS with the curl.exe that ships with Windows 10 1803+ (no window, 8 s at most: a slow network
+/// must not hold the store for longer than a user waits).
 pub fn fetch(url: &str) -> Option<String> {
     use std::os::windows::process::CommandExt;
     let curl = PathBuf::from(std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into())).join(r"System32\curl.exe");
-    let o = std::process::Command::new(curl).args(["-fsSL", "--max-time", "15", "--proto", "=https", url]).creation_flags(0x0800_0000).output().ok()?;
+    let o = std::process::Command::new(curl)
+        .args(["-fsSL", "--connect-timeout", "4", "--max-time", "8", "--proto", "=https", url])
+        .creation_flags(0x0800_0000)
+        .output()
+        .ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
+/// Several files of the store at once: one curl after another is one round trip of waiting after another, and the store
+/// needs three files before it can draw anything.
+pub fn fetch_all(names: &[&str]) -> Vec<Option<String>> {
+    let urls: Vec<String> = names.iter().map(|n| format!("{STORE}{n}")).collect();
+    std::thread::scope(|s| {
+        let h: Vec<_> = urls.iter().map(|u| s.spawn(|| fetch(u))).collect();
+        h.into_iter().map(|x| x.join().unwrap_or(None)).collect()
+    })
+}
+
+/// A copy of the store's folder shipped beside the exe (`<exe dir>\mods`): the store falls back to it when GitHub cannot
+/// be reached, so an offline or freshly installed copy still has a catalog and can install.
+pub fn local_dir() -> Option<PathBuf> {
+    std::env::current_exe().ok()?.parent().map(|d| d.join("mods"))
+}
+
+/// One file shipped beside the exe.
+pub fn local(name: &str) -> Option<String> {
+    std::fs::read_to_string(local_dir()?.join(name)).ok()
+}
+
+/// One file of the store: the repository's copy when it downloads, else the one shipped beside the exe.
+pub fn read(name: &str) -> Option<String> {
+    fetch(&format!("{STORE}{name}")).or_else(|| local(name))
+}
+
+/// The catalog: the repository's list plus every mod shipped beside the exe that the list does not carry yet — a build can
+/// ship a mod before the repository has it, and an offline install still gets a store.
+pub fn merge_catalog(remote: Option<&str>) -> Option<Vec<Entry>> {
+    let shipped = local("index.txt");
+    let mut v = remote.or(shipped.as_deref()).map(parse_index)?;
+    for e in parse_index(shipped.as_deref().unwrap_or_default()) {
+        if !v.iter().any(|x| x.file.eq_ignore_ascii_case(&e.file)) {
+            v.push(e);
+        }
+    }
+    Some(v)
+}
+
 pub fn catalog() -> Option<Vec<Entry>> {
-    fetch(&format!("{STORE}index.txt")).map(|t| parse_index(&t))
+    merge_catalog(read("index.txt").as_deref())
+}
+
+/// The catalog with no network at all: what the window can draw the moment it opens.
+pub fn catalog_shipped() -> Option<Vec<Entry>> {
+    let v = merge_catalog(None)?;
+    (!v.is_empty()).then_some(v)
 }
 
 pub fn installed(file: &str) -> bool {

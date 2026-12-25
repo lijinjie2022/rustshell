@@ -1,2 +1,6 @@
 # The mod store's catalog: one line per mod file in this folder.
 # file.txt | Name | What it does (one short English line) | Author (GitHub name)
+sysmon.rhai | 系统监视 | 顶栏显示 CPU 和内存占用，超过阈值加感叹号；Win+Shift+M 弹出详情 | lijinjie2022
+snippets.rhai | 文本片段 | 打 ;d ;t ;dt 就展开成日期、时间、日期加时间 | lijinjie2022
+window-snap.rhai | 窗口吸附 | Win+Alt+方向键把当前窗口贴到左右半屏、全屏或最小化 | lijinjie2022
+remind.rhai | 定点提醒 | 每天 09:00 和 18:00 各提醒一次 | lijinjie2022

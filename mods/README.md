@@ -1,12 +1,12 @@
-# WinRust mods
+# RustShell mods
 
-Mods add your own features to WinRust: hotkeys, search commands, timers, reactions to what happens on the PC, widgets on the bar, text expansions.
+Mods add your own features to RustShell: hotkeys, search commands, timers, reactions to what happens on the PC, widgets on the bar, text expansions.
 
 ## The mod store
 
 Open Start: **Mod store** is pinned at the top and opens the store window (typing `mods` in the search card, Alt+Space / Win+S, opens it too). Every mod in this folder is a card, checked ones first; the tabs show all, checked or installed mods, and typing searches names, descriptions and authors:
 
-- **✓ Checked by a moderator**: a WinRust moderator reviewed this exact file and signed it. WinRust verifies the signature and the file's hash before installing; a file changed after the review loses the mark and is refused.
+- **✓ Checked by a moderator**: a RustShell moderator reviewed this exact file and signed it. RustShell verifies the signature and the file's hash before installing; a file changed after the review loses the mark and is refused.
 - **Not checked**: in the catalog but not reviewed yet. You are warned before installing.
 
 **Install** shows what the mod is, who made it and which permissions it asks for, and asks first; **Remove** takes it away. An installed script mod has two small buttons: its **log** (what it printed, its errors) and its **settings**. Installed mods live in `%APPDATA%\RustShell\mods\`; the search card picks up changes the next time it opens.
@@ -21,7 +21,7 @@ Open Start: **Mod store** is pinned at the top and opens the store window (typin
 
 ### The language
 
-A script mod is a `.rhai` file: the WinRust mod language, [Rhai](https://rhai.rs) with block statements on top. Line ends need no `;`.
+A script mod is a `.rhai` file: the RustShell mod language, [Rhai](https://rhai.rs) with block statements on top. Line ends need no `;`.
 
 ```rust
 // name: Battery guard
@@ -112,7 +112,7 @@ Key names (both formats): modifiers `Win`, `Ctrl`, `Alt`, `Shift` (at least one 
 ## Publishing a mod
 
 1. Open a pull request that adds your file to this folder (`name.rhai` or `name.txt`: letters, digits, `-`, `_`) and one line to [`index.txt`](index.txt): `name.rhai | Name | What it does | your-github-name`. CI checks that the catalog and the files match and that every script loads.
-2. A moderator reviews the code. Accepted mods are merged and signed: they appear in everyone's store with **✓ Checked by a moderator**, no WinRust update needed.
+2. A moderator reviews the code. Accepted mods are merged and signed: they appear in everyone's store with **✓ Checked by a moderator**, no RustShell update needed.
 
 ### For moderators
 

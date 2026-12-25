@@ -166,6 +166,33 @@ pub fn set_align_left(on: bool) {
     }
 }
 
+fn mods_file() -> Option<PathBuf> {
+    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("RustShell").join("mods-allow-elevated.txt"))
+}
+
+static MODS_ELEV: AtomicU8 = AtomicU8::new(0);
+static MODS_ELEV_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Load mods (hotkeys, commands, scripts) even when the process runs elevated (off unless the file says 1). A card with
+/// admin rights running a file the user can write is normally refused; on a machine with UAC switched off every process is
+/// elevated, so that rule would drop every mod without a word. Re-read once a second.
+pub fn mods_allow_elevated() -> bool {
+    if now_ms().saturating_sub(MODS_ELEV_AT.load(Relaxed)) > 1000 {
+        MODS_ELEV.store(on_unless_zero(mods_file()) as u8, Relaxed);
+        MODS_ELEV_AT.store(now_ms(), Relaxed);
+    }
+    MODS_ELEV.load(Relaxed) == 1
+}
+
+pub fn set_mods_allow_elevated(on: bool) {
+    MODS_ELEV.store(on as u8, Relaxed);
+    MODS_ELEV_AT.store(now_ms(), Relaxed);
+    if let Some(f) = mods_file() {
+        let _ = std::fs::create_dir_all(f.parent().unwrap());
+        let _ = std::fs::write(f, if on { "1" } else { "0" });
+    }
+}
+
 fn start_left_file() -> Option<PathBuf> {
     std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("RustShell").join("start-left.txt"))
 }

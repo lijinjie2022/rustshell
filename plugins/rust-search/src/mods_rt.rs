@@ -52,17 +52,19 @@ pub fn widgets_file() -> Option<std::path::PathBuf> {
 }
 
 fn write_widgets() {
-    static LAST: Mutex<String> = Mutex::new(String::new());
+    // None until the first write: a fresh process must overwrite the file once, or the widgets of mods that are gone stay
+    // on the bar for ever (an empty body has to reach the bar too).
+    static LAST: Mutex<Option<String>> = Mutex::new(None);
     let mut w = WIDGETS.lock().unwrap().clone();
     w.sort_by_key(|x| (x.0, x.1));
     let body: String = w.iter().filter(|x| !x.2.trim().is_empty()).map(|x| format!("{}\n", x.2.lines().next().unwrap_or("").chars().take(40).collect::<String>())).collect();
     let mut last = LAST.lock().unwrap();
-    if *last != body {
+    if last.as_deref() != Some(body.as_str()) {
         if let Some(f) = widgets_file() {
             let _ = fs::create_dir_all(f.parent().unwrap());
             let _ = fs::write(f, &body);
         }
-        *last = body;
+        *last = Some(body);
     }
 }
 

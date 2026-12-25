@@ -402,6 +402,23 @@ static CHECKED: std::sync::Mutex<Option<HashMap<String, String>>> = std::sync::M
 
 /// The store's catalog with each mod's "checked by a moderator" mark, downloaded at most every 10 minutes (each keystroke
 /// asks again). Worker threads only. A missing or wrongly signed verified list just leaves every mod unchecked.
+/// The checked list: the repository's signed copy plus the one shipped beside the exe (a mod can ship before it is
+/// published). Both are verified with the project's public key; anything that does not verify is simply not listed.
+fn store_checked(remote: (Option<String>, Option<String>)) -> Vec<(String, String)> {
+    use rustshell_common::mods;
+    let check = |t: Option<String>, s: Option<String>| t.zip(s).and_then(|(t, s)| signed::verified(t.as_bytes(), &s, signed::KEY)).unwrap_or_default();
+    let mut all = check(remote.0, remote.1);
+    all.extend(check(mods::local("verified.txt"), mods::local("verified.sig")));
+    all.into_iter().map(|(h, f)| (f, h)).collect()
+}
+
+/// The store's list before any network wait: the catalog shipped beside the exe and its signed list.
+fn store_shipped() -> Option<Vec<(rustshell_common::mods::Entry, bool)>> {
+    let l = rustshell_common::mods::catalog_shipped()?;
+    let checked: std::collections::HashMap<String, String> = store_checked((None, None)).into_iter().collect();
+    Some(l.into_iter().map(|e| { let ok = checked.contains_key(&e.file); (e, ok) }).collect())
+}
+
 fn store_catalog() -> Option<Vec<(rustshell_common::mods::Entry, bool)>> {
     use rustshell_common::mods;
     static CACHE: std::sync::Mutex<Option<(Instant, Vec<mods::Entry>)>> = std::sync::Mutex::new(None);
@@ -409,12 +426,11 @@ fn store_catalog() -> Option<Vec<(rustshell_common::mods::Entry, bool)>> {
     let list = match cached {
         Some(l) => l,
         None => {
-            let l = mods::catalog()?;
-            let signed = mods::fetch(&format!("{}verified.txt", mods::STORE))
-                .zip(mods::fetch(&format!("{}verified.sig", mods::STORE)))
-                .and_then(|(t, s)| signed::verified(t.as_bytes(), &s, signed::KEY))
-                .unwrap_or_default();
-            *CHECKED.lock().unwrap() = Some(signed.into_iter().map(|(h, f)| (f, h)).collect());
+            // the three files at once, not one after another
+            let mut got = mods::fetch_all(&["index.txt", "verified.txt", "verified.sig"]).into_iter();
+            let remote = (got.next().flatten(), got.next().flatten());
+            let l = mods::merge_catalog(remote.0.as_deref())?;
+            *CHECKED.lock().unwrap() = Some(store_checked((remote.0, got.next().flatten())).into_iter().collect());
             *CACHE.lock().unwrap() = Some((Instant::now(), l.clone()));
             l
         }
@@ -509,7 +525,7 @@ unsafe fn quick_act(h: HWND, act: &str) {
         if add {
             let hw = h as isize;
             std::thread::spawn(move || {
-                let text = rustshell_common::mods::fetch(&format!("{}{file}", rustshell_common::mods::STORE));
+                let text = rustshell_common::mods::read(&file);
                 unsafe { PostMessageW(hw as HWND, WM_MODGOT, 0, Box::into_raw(Box::new((file, checked, text))) as isize) };
             });
         } else {
@@ -585,8 +601,10 @@ unsafe fn set_clip(text: &str) {
 const MOD_KEY0: i32 = 100;
 unsafe fn load_mods(h: HWND) {
     use rustshell_common::mods::Mod;
-    // an elevated card would run a user-writable file as admin: mods only with normal rights
-    if rustshell_common::proc::elevated() {
+    // an elevated card would run a user-writable file as admin: mods only with normal rights.
+    // 整机 UAC 关闭时 Windows 没有分割令牌，每个进程本来就是管理员，这条保护换不来隔离、只会让模组全部静默不生效；
+    // 所以留一个显式开关（设置 → 关于 → 模组 →「管理员权限下也加载模组」，默认关）
+    if rustshell_common::proc::elevated() && !rustshell_common::style::mods_allow_elevated() {
         return;
     }
     let mut mods = rustshell_common::mods::load();

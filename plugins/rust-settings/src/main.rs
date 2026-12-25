@@ -128,6 +128,7 @@ enum Op {
     Opacity,  // the bar's transparency
     Look,     // a saved look (theme + colours + transparency), applied on a pick
     Every,    // how often the About page's update check runs on its own
+    ModsElev, // load mods even when the shell runs elevated (a machine with UAC switched off)
 }
 
 /// The languages the drop-down offers, in the order it shows them.
@@ -1221,6 +1222,12 @@ fn pages() -> Vec<Page> {
                 Row::Item(t!("Вопросы и предложения", "Issues and requests", ja: "問題と要望", pt: "Problemas e pedidos", zh: "问题与建议").into(), "…/rustshell/issues".into(), Cmd::Link("https://github.com/lijinjie2022/rustshell/issues")),
                 Row::Info(t!("Основа", "Based on", ja: "ベース", pt: "Baseado em", zh: "基于上游").into(), "Lemxy/WinRust".into()),
                 Row::Info(t!("Лицензия", "License", ja: "ライセンス", pt: "Licença", zh: "许可证").into(), "MIT OR Apache-2.0".into()),
+                head(t!("Моды", "Mods", ja: "MOD", pt: "Mods", zh: "模组")),
+                Row::Switch(
+                    t!("Загружать моды и с правами администратора", "Load mods even when elevated", ja: "管理者権限でも MOD を読み込む", pt: "Carregar mods mesmo elevado", zh: "管理员权限下也加载模组").into(),
+                    || Some(rustshell_common::style::mods_allow_elevated()),
+                    Op::ModsElev,
+                ),
                 head(t!("Устройство", "Device", ja: "デバイス", pt: "Dispositivo", zh: "设备")),
                 Row::Info(t!("Имя компьютера", "Computer name", ja: "コンピューター名", pt: "Nome do computador", zh: "计算机名").into(), std::env::var("COMPUTERNAME").unwrap_or_default()),
                 Row::Info(t!("Оперативная память", "Memory", ja: "メモリ", pt: "Memória", zh: "内存").into(), ram),
@@ -1860,6 +1867,11 @@ unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
         Op::Autohide => {
             // the bar hides itself until the pointer reaches its edge
             rustshell_common::style::set_autohide(!rustshell_common::style::autohide());
+            ping();
+        }
+        Op::ModsElev => {
+            // with UAC switched off every process is elevated: without this switch no mod would ever load
+            rustshell_common::style::set_mods_allow_elevated(!rustshell_common::style::mods_allow_elevated());
             ping();
         }
         // the four of the RustShell bar that the gear menu used to hold: one writer, one file, the bar watches it

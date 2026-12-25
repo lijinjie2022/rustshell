@@ -236,7 +236,10 @@ pub unsafe fn refresh() {
 }
 
 unsafe fn load(h: HWND) {
-    ss(|s| s.list = None);
+    // what this copy ships, at once: cards while the network answers, instead of a window that says it is loading for as
+    // long as the download takes
+    let shipped = store_shipped();
+    ss(|s| s.list = Some(shipped));
     InvalidateRect(h, null(), 0);
     let hw = h as isize;
     std::thread::spawn(move || {
