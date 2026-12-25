@@ -28,10 +28,13 @@ counting twice. Both branches pass a 0-based leaf index to `fire()` — the clic
 the key path passed the 1-based one, which pressed the button next to the intended one (`1` typed `2`).
 
 **`calc.rhai` became three windows.** 标准 / 科学 / 程序 at the top switch between them (`hide` the other two, `show` the
-one asked for, remember the choice in `mode`); `Alt+C` and the search card's `计算器` command reopen the last one. The
-programmer window adds a `HEX DEC OCT BIN` row for the input base, `A`–`F`, the bit operators and `<< >>`, and two label
-lines that show the current result in all four bases at once. The clear key is `AC` rather than `C`, so `C` can be the hex
-digit. Everything else still lives in the mod's data file (`expr`, `dec`, `base`, `mode`), so a reload keeps the numbers.
+one asked for, remember the choice in `mode`); `Alt+C` and the search card's `计算器` command reopen the last one. The keys
+sit where the Windows calculator puts them: the edit keys (`% ( ) ←`, and `AC` in the scientific and programmer windows)
+along the top like its `% CE C ⌫` row, `7 4 1` down the left, the operators in the right column, `0` under `AC` and `=`
+along the bottom; the scientific window keeps its two function rows above all that. The programmer window adds a
+`HEX DEC OCT BIN` row for the input base, `A`–`F`, the bit operators `<< >> & | ~ ^`, and two label lines that show the
+current result in all four bases at once. The clear key is `AC` rather than `C`, so `C` can be the hex digit. Everything
+else still lives in the mod's data file (`expr`, `dec`, `base`, `mode`), so a reload keeps the numbers.
 
 **The launcher no longer dies when Alt+Space is somebody else's.** The global hotkey used to double as the single-instance
 guard: `RegisterHotKey` failing put up a modal "Alt+Space is taken (is the launcher already running?)" box and returned,

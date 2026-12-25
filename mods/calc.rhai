@@ -55,10 +55,12 @@ fn digits() {
 }
 
 fn body_std() {
+    // the order the Windows calculator uses: an edit row on top, then 7-4-1 down the left, the operators in the right
+    // column, 0 under AC and = along the bottom
     let out = [tabs(), field(num())];
+    out.push(row([button("%"), button("("), button(")"), button("←")]));
     for r in digits() { out.push(r) }
     out.push(row([button("AC"), button("0"), button("."), button("+")]));
-    out.push(row([button("("), button(")"), button("←"), button("%")]));
     out.push(row([button("=")]));
     col(out)
 }
@@ -67,9 +69,9 @@ fn body_sci() {
     let out = [tabs(), field(num())];
     out.push(row([button("sin"), button("cos"), button("tan"), button("π"), button("e")]));
     out.push(row([button("ln"), button("log"), button("√"), button("^"), button("exp")]));
+    out.push(row([button("("), button(")"), button("%"), button("←"), button("AC")]));
     for r in digits() { out.push(r) }
-    out.push(row([button("AC"), button("0"), button("."), button("+")]));
-    out.push(row([button("("), button(")"), button("←"), button("%")]));
+    out.push(row([button("0"), button("."), button("+")]));
     out.push(row([button("=")]));
     col(out)
 }
@@ -78,24 +80,24 @@ fn body_prog() {
     let out = [tabs(), row([button("HEX"), button("DEC"), button("OCT"), button("BIN")]), field(num())];
     out.push(label(line("HEX", 16) + "    " + line("OCT", 8)));
     out.push(label(line("DEC", 10) + "    " + line("BIN", 2)));
+    out.push(row([button("<<"), button(">>"), button("&"), button("|"), button("~"), button("^")]));
     out.push(row([button("A"), button("B"), button("C"), button("D"), button("E"), button("F")]));
+    out.push(row([button("("), button(")"), button("%"), button("←"), button("AC")]));
     for r in digits() { out.push(r) }
-    out.push(row([button("AC"), button("0"), button("("), button(")"), button("+")]));
-    out.push(row([button("&"), button("|"), button("^"), button("~"), button("←")]));
-    out.push(row([button("<<"), button(">>")]));
+    out.push(row([button("0"), button("."), button("+")]));
     out.push(row([button("=")]));
     col(out)
 }
 
-window "计算器" 300 470 {
+window "计算器" 300 500 {
     body_std()
 }
 
-window "计算器 科学" 340 600 {
+window "计算器 科学" 340 660 {
     body_sci()
 }
 
-window "计算器 程序" 360 640 {
+window "计算器 程序" 380 780 {
     body_prog()
 }
 
