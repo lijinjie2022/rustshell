@@ -214,6 +214,13 @@ impl Host for WinHost {
     fn fetch(&self, url: &str) -> Option<String> {
         rustshell_common::mods::fetch(url)
     }
+    // A mod's window is drawn by the launcher on its own thread (a block runs on a worker): ask, do not build here.
+    fn ui(&self, mod_name: &str, title: &str) {
+        crate::mod_ui::request(mod_name, title);
+    }
+    fn ui_close(&self, mod_name: &str, title: &str) {
+        crate::mod_ui::request_close(mod_name, title);
+    }
 }
 
 #[cfg(test)]

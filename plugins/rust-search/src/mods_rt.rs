@@ -39,6 +39,11 @@ fn scripts() -> Scripts {
     st(|s| s.scripts.iter().map(|x| x.2.clone()).collect())
 }
 
+/// The launcher's own window: a mod's `show()` posts to it, because windows are built on that thread.
+pub fn main() -> isize {
+    MAIN.load(Relaxed)
+}
+
 /// Runs a block on a worker thread. Errors go to the mod's log (Script::call), not to a message box: a timer that
 /// fails every minute must not bury the screen.
 fn fire(sc: Arc<Script>, f: rhai::FnPtr, args: impl rhai::FuncArgs + Send + 'static) {

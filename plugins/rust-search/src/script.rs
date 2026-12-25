@@ -13,9 +13,10 @@
 //! hotkey "Win+Shift+D" { copy(now()) }
 //! ```
 //!
-//! Block statements (`hotkey`, `command`, `every`, `at`, `on`, `widget`, `search`, `expand`) are rewritten into plain Rhai
-//! calls before compiling (`pre`), so line numbers stay the same. The script's top level runs once when it is loaded and
-//! registers its blocks; the blocks run later on worker threads.
+//! Block statements (`hotkey`, `command`, `every`, `at`, `on`, `widget`, `search`, `expand`, `window`, `on_click`) are
+//! rewritten into plain Rhai calls before compiling (`pre`), so line numbers stay the same. The script's top level runs
+//! once when it is loaded and registers its blocks; the blocks run later on worker threads, except a window's content
+//! block, which runs on the launcher's own thread each time the window is drawn.
 //!
 //! The sandbox: no programs, no file access beyond the mod's own settings / data / log files, no imports, no eval, a cap
 //! on operations. Anything that touches more needs a permission declared in the head comment, which the store shows
@@ -59,6 +60,9 @@ pub trait Host: Send + Sync {
     fn keys(&self, combo: &str) -> bool;
     fn type_text(&self, text: &str);
     fn fetch(&self, url: &str) -> Option<String>;
+    /// `show("Calculator")`: the launcher draws the script's own window. Default: nowhere to draw (check, tests).
+    fn ui(&self, _mod_name: &str, _title: &str) {}
+    fn ui_close(&self, _mod_name: &str, _title: &str) {}
 }
 
 /// Does nothing: for `--check` and the store's check before installing.
@@ -192,7 +196,7 @@ fn url_host(url: &str) -> Option<String> {
 
 // ---------------------------------------------------------------- the friendlier syntax
 
-const BLOCKS: &[&str] = &["hotkey", "command", "every", "at", "on", "widget", "search", "expand"];
+const BLOCKS: &[&str] = &["hotkey", "command", "every", "at", "on", "widget", "search", "expand", "window", "on_click"];
 
 /// Rewrites the block statements into Rhai calls, keeping every newline (so errors point at the right line):
 ///
@@ -385,10 +389,21 @@ fn block(c: &[char], kw: &str, j: usize) -> Option<(String, usize)> {
         Some((hc[..end].iter().collect(), hc[end..].iter().collect::<String>().trim().to_string()))
     };
     let (args, param) = match kw {
-        "hotkey" | "command" | "at" | "expand" => {
+        "hotkey" | "command" | "at" | "expand" | "on_click" => {
             let (s, rest) = string_first(head)?;
             rest.is_empty().then_some(())?;
             (s, String::new())
+        }
+        // window "Calculator" 300 460 { ... } → window("Calculator", 300, 460, || { ... })
+        "window" => {
+            let (s, rest) = string_first(head)?;
+            let sizes: Vec<&str> = rest.split_whitespace().collect();
+            let nums = |v: &[&str], i: usize| v.get(i).is_some_and(|x| x.parse::<i32>().is_ok());
+            match sizes.len() {
+                0 => (format!("{s}, 0, 0"), String::new()),
+                2 if nums(&sizes, 0) && nums(&sizes, 1) => (format!("{s}, {}, {}", sizes[0], sizes[1]), String::new()),
+                _ => return None,
+            }
         }
         "every" => (head.to_string(), String::new()),
         "widget" => {
@@ -443,6 +458,18 @@ struct Reg {
     widgets: Vec<(String, f64, FnPtr)>,
     search: Vec<FnPtr>,
     expand: Vec<(String, FnPtr)>,
+    windows: Vec<WinDef>,
+    clicks: Vec<(String, FnPtr)>,
+}
+
+/// A window a script draws itself (`window`): the title, the size (0 0 = a sensible default) and the block that
+/// builds its content every time the window is drawn.
+#[derive(Clone)]
+pub struct WinDef {
+    pub title: String,
+    pub w: i32,
+    pub h: i32,
+    pub body: FnPtr,
 }
 
 /// The events `on` knows, with the permission each needs.
@@ -462,6 +489,8 @@ pub struct Script {
     pub widgets: Vec<(String, f64, FnPtr)>,
     pub search: Vec<FnPtr>,
     pub expand: Vec<(String, FnPtr)>,
+    pub windows: Vec<WinDef>,
+    pub clicks: Vec<(String, FnPtr)>,
 }
 
 /// Where a mod keeps its own files: `<dir>\settings\<name>.ini`, `<dir>\data\<name>.txt`, `<dir>\logs\<name>.log`.
@@ -738,12 +767,153 @@ fn engine(host: Arc<dyn Host>, ctx: Ctx, perms: Perms, reg: Option<Arc<Mutex<Reg
         a(&|r| r.expand.push((trigger.to_string(), f.clone())));
         Ok(())
     });
+    // a mod's own window: window "Title" w h { ... } declares it, show("Title") / hide("Title") open and close it,
+    // on_click "7" { ... } says what a button of that text does. No permission: the window is drawn inside RustShell.
+    let a = add.clone();
+    e.register_fn("window", move |title: &str, w: i64, h: i64, f: FnPtr| {
+        let (t, w, h) = (title.to_string(), w as i32, h as i32);
+        a(&|r| r.windows.push(WinDef { title: t.clone(), w, h, body: f.clone() }));
+    });
+    let a = add.clone();
+    e.register_fn("on_click", move |id: &str, f: FnPtr| a(&|r| r.clicks.push((id.to_string(), f.clone()))));
+    let (hh, cc) = (host.clone(), ctx.clone());
+    e.register_fn("show", move |title: &str| hh.ui(&cc.name, title));
+    let (hh, cc) = (host.clone(), ctx.clone());
+    e.register_fn("hide", move |title: &str| hh.ui_close(&cc.name, title));
+    // what a window is built from: each returns a map the layout reads (kind, text, h, kids), so a window block is a
+    // plain expression: col([ field(t), row([ button("7"), button("8") ]) ])
+    e.register_fn("label", |text: &str| node("label", text, Array::new(), 0));
+    e.register_fn("button", |text: &str| node("button", text, Array::new(), 0));
+    e.register_fn("field", |text: &str| node("field", text, Array::new(), 0));
+    e.register_fn("row", |kids: Array| node("row", "", kids, 0));
+    e.register_fn("col", |kids: Array| node("col", "", kids, 0));
+    e.register_fn("space", |h: i64| node("space", "", Array::new(), h as i32));
+    // a calculator's engine: + - * / % and brackets, decimal numbers
+    e.register_fn("calc", |expr: &str| calc(expr));
     e
+}
+
+/// A node of a mod window, as the layout in `mod_ui` reads it.
+fn node(kind: &str, text: &str, kids: Array, h: i32) -> Map {
+    let mut m = Map::new();
+    m.insert("kind".into(), Dynamic::from(kind.to_string()));
+    m.insert("text".into(), Dynamic::from(text.to_string()));
+    m.insert("h".into(), Dynamic::from(h as i64));
+    m.insert("kids".into(), Dynamic::from(kids));
+    m
+}
+
+/// `calc("(1+2)*3/4")` → `"2.25"`: a small arithmetic evaluator (Rhai has no eval, and a mod's calculator needs one).
+/// An empty string comes back when the expression does not parse.
+pub fn calc(expr: &str) -> String {
+    struct P<'a> {
+        c: &'a [u8],
+        i: usize,
+    }
+    impl P<'_> {
+        fn ws(&mut self) {
+            while self.i < self.c.len() && self.c[self.i].is_ascii_whitespace() {
+                self.i += 1;
+            }
+        }
+        fn peek(&mut self) -> Option<u8> {
+            self.ws();
+            self.c.get(self.i).copied()
+        }
+        /// An operator at the cursor and how many bytes it takes: the buttons of a calculator write ÷ × −.
+        fn op(&mut self) -> Option<(char, usize)> {
+            match self.peek()? {
+                b'+' => Some(('+', 1)),
+                b'-' => Some(('-', 1)),
+                b'*' => Some(('*', 1)),
+                b'/' => Some(('/', 1)),
+                b'%' => Some(('%', 1)),
+                0xC3 if self.c.get(self.i + 1) == Some(&0xB7) => Some(('÷', 2)),
+                0xC3 if self.c.get(self.i + 1) == Some(&0x97) => Some(('×', 2)),
+                0xE2 if self.c.get(self.i + 1..self.i + 3) == Some(&[0x88, 0x92][..]) => Some(('−', 3)),
+                0xE2 if self.c.get(self.i + 1..self.i + 3) == Some(&[0x80, 0x93][..]) => Some(('−', 3)), // an en dash reads the same
+                _ => None,
+            }
+        }
+        // sum := term (('+'|'-'|'−') term)*
+        fn sum(&mut self) -> Option<f64> {
+            let mut v = self.term()?;
+            while let Some((op, n)) = self.op() {
+                if op != '+' && op != '-' && op != '−' {
+                    break;
+                }
+                self.i += n;
+                let r = self.term()?;
+                v = if op == '+' { v + r } else { v - r };
+            }
+            Some(v)
+        }
+        // term := unary (('*'|'×'|'/'|'÷'|'%') unary)*
+        fn term(&mut self) -> Option<f64> {
+            let mut v = self.unary()?;
+            while let Some((op, n)) = self.op() {
+                if !matches!(op, '*' | '×' | '/' | '÷' | '%') {
+                    break;
+                }
+                self.i += n;
+                let r = self.unary()?;
+                v = match op {
+                    '*' | '×' => v * r,
+                    '/' | '÷' if r != 0.0 => v / r,
+                    '%' if r != 0.0 => v % r,
+                    _ => return None,
+                };
+            }
+            Some(v)
+        }
+        // unary := ('-'|'−'|'+') unary | atom
+        fn unary(&mut self) -> Option<f64> {
+            match self.op() {
+                Some(('-', n)) | Some(('−', n)) => {
+                    self.i += n;
+                    Some(-self.unary()?)
+                }
+                Some(('+', n)) => {
+                    self.i += n;
+                    self.unary()
+                }
+                _ => self.atom(),
+            }
+        }
+        // atom := number | '(' sum ')'
+        fn atom(&mut self) -> Option<f64> {
+            match self.peek()? {
+                b'(' => {
+                    self.i += 1;
+                    let v = self.sum()?;
+                    (self.peek()? == b')').then_some(())?;
+                    self.i += 1;
+                    Some(v)
+                }
+                b'.' | b'0'..=b'9' => {
+                    let s = self.i;
+                    while self.i < self.c.len() && (self.c[self.i].is_ascii_digit() || self.c[self.i] == b'.') {
+                        self.i += 1;
+                    }
+                    std::str::from_utf8(&self.c[s..self.i]).ok()?.parse().ok()
+                }
+                _ => None,
+            }
+        }
+    }
+    let mut p = P { c: expr.trim().as_bytes(), i: 0 };
+    let v = p.sum().filter(|_| p.peek().is_none());
+    match v {
+        // a trailing ".0" is noise in a calculator display
+        Some(v) if v.fract() == 0.0 && v.abs() < 1e15 => format!("{}", v as i64),
+        Some(v) => format!("{v:.10}").trim_end_matches('0').trim_end_matches('.').to_string(),
+        None => String::new(),
+    }
 }
 
 /// Every name a script can call: for "did you mean" in errors.
 const API: &[&str] = &[
-    "open", "say", "now", "time", "today", "setting", "save", "load", "copy", "paste", "windows", "active", "focus", "close", "minimize", "maximize", "restore", "snap", "move", "cpu", "ram", "battery", "play_pause", "next_track", "previous_track", "volume_up", "volume_down", "mute", "keys", "type", "fetch", "hotkey", "command", "every", "at", "on", "widget", "search", "expand", "print", "parse_json", "to_json",
+    "open", "say", "now", "time", "today", "setting", "save", "load", "copy", "paste", "windows", "active", "focus", "close", "minimize", "maximize", "restore", "snap", "move", "cpu", "ram", "battery", "play_pause", "next_track", "previous_track", "volume_up", "volume_down", "mute", "keys", "type", "fetch", "hotkey", "command", "every", "at", "on", "widget", "search", "expand", "window", "on_click", "label", "button", "field", "row", "col", "space", "show", "hide", "calc", "print", "parse_json", "to_json",
 ];
 
 fn distance(a: &str, b: &str) -> usize {
@@ -810,6 +980,8 @@ pub fn load(src: &str, host: Arc<dyn Host>, ctx: Ctx) -> Result<Script, String> 
         widgets: r.widgets,
         search: r.search,
         expand: r.expand,
+        windows: r.windows,
+        clicks: r.clicks,
     })
 }
 
@@ -869,7 +1041,7 @@ pub const TEMPLATE: &str = r#"// name: My mod
 // permissions: clipboard
 //
 // Permissions you can add: clipboard, windows, system, keyboard, net:api.example.com
-// Docs: https://github.com/Lemxy/WinRust/blob/main/mods/README.md
+// Docs: https://github.com/lijinjie2022/rustshell/blob/main/mods/README.md
 // Save the file and open the search card (Alt+Space): the mod reloads. print(...) goes to the mod's log.
 
 hotkey "Win+Shift+D" {
@@ -898,6 +1070,14 @@ command "Hello from my mod" {
 // }
 
 // expand ";mail" { "me@example.com" }   // needs: keyboard
+
+// A window of the mod's own: window "Title" w h { the content }, buttons via on_click.
+// window "My panel" 280 200 {
+//     col([ label("Hello"), row([ button("Say hi"), button("Close") ]) ])
+// }
+// hotkey "Win+Shift+M" { show("My panel") }
+// on_click "Say hi" { say("hi") }
+// on_click "Close" { hide("My panel") }
 "#;
 
 #[cfg(test)]
@@ -1081,6 +1261,34 @@ command \"j\" { let m = parse_json(fetch(\"https://api.example.com/x\")); `${m.u
         assert_eq!(header(TEMPLATE, "name"), Some("My mod"));
         assert_eq!(header("\u{FEFF}// name: X", "name"), Some("X"), "a BOM");
         assert!(check("\u{FEFF}// name: X\ncommand \"a\" { 1 }").is_ok());
+    }
+
+    /// A mod's own window: the block registers, its content is a node tree, `on_click` registers by button text.
+    #[test]
+    fn windows_and_calc() {
+        let s = check(
+            r#"
+window "T" 300 200 {
+    col([ label("hi"), row([ button("1"), button("2") ]) ])
+}
+on_click "1" { save("k", "one") }
+"#,
+        )
+        .unwrap();
+        assert_eq!(s.windows.len(), 1);
+        let w = &s.windows[0];
+        assert_eq!((w.title.as_str(), w.w, w.h), ("T", 300, 200));
+        assert_eq!(s.clicks.len(), 1);
+        // the content block returns the tree the layout reads
+        let tree = s.call(&w.body, ()).unwrap().cast::<Map>();
+        assert_eq!(tree.get("kind").unwrap().to_string(), "col");
+        let kids = tree.get("kids").unwrap().clone().cast::<Array>();
+        assert_eq!(kids.len(), 2);
+        assert_eq!(kids[1].clone().cast::<Map>().get("kind").unwrap().to_string(), "row");
+        // arithmetic, including the glyphs the buttons write
+        for (e, want) in [("(1+2)*3", "9"), ("7÷8", "0.875"), ("2×3−1", "5"), ("10%4", "2"), ("", ""), ("1+", ""), ("1/0", "")] {
+            assert_eq!(calc(e), want, "{e}");
+        }
     }
 
     /// Every script mod in the repository's store folder loads (checked on every PR).

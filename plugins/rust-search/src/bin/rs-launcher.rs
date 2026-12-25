@@ -26,6 +26,8 @@ mod store_win;
 mod script_host;
 #[path = "../mods_rt.rs"]
 mod mods_rt;
+#[path = "../mod_ui.rs"]
+mod mod_ui;
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -635,6 +637,8 @@ unsafe fn load_mods(h: HWND) {
         }
     }
     st(|s| (s.mods, s.mod_keys) = (mods, keys));
+    // scripts were loaded again: a window left from the old ones closes, so a reopened one draws the new file
+    mod_ui::close_all();
     mods_rt::reset(h);
 }
 
@@ -829,6 +833,10 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         mods_rt::WM_EXPAND => {
             mods_rt::expand(wp);
+            0
+        }
+        mod_ui::WM_MODUI => {
+            mod_ui::pump(); // a mod asked for its own window, on this thread
             0
         }
         0x031D => {

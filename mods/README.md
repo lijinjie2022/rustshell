@@ -57,6 +57,8 @@ The head comment (`name`, `author`, `description`, `permissions`) is shown in th
 | `widget "Name" 30.sec { "text" }` | the block's text shows on the bar, refreshed at that interval (5 s if left out) |
 | `search q { [ ... ] }` | adds rows to the search card for the typed text `q`: return a string, an array of strings, or maps `#{title: "...", subtitle: "...", copy: "..."}` / `#{title: "...", open: "https://..."}` |
 | `expand ";mail" { "me@example.com" }` | typing the trigger replaces it with the block's text · needs `keyboard` |
+| `window "Title" 300 460 { col([ ... ]) }` | declares a window the mod draws itself: `show("Title")` opens it, `hide("Title")` closes it |
+| `on_click "7" { ... }` | when the button whose text is `7` in one of the mod's windows is clicked (or that key is typed) |
 
 ### Functions
 
@@ -78,8 +80,39 @@ The head comment (`name`, `author`, `description`, `permissions`) is shown in th
 | `keys("Ctrl+V")` | presses a combo | `keyboard` |
 | `type(text)` | types text into the window in front | `keyboard` |
 | `fetch(url)` | the text of an https page, only from hosts in the permission; `parse_json(text)` turns JSON into a map | `net:host` |
+| `show("Title")`, `hide("Title")` | open / close one of the mod's own windows (see below) | |
+| `calc(expr)` | `calc("(1+2)*3")` → `"9"`: `+ - * / %`, brackets, decimals, also `÷ × −`; empty text when the expression does not parse | |
 
 Everything else is plain Rhai: `let`, `if`, `for`, `while`, functions (`fn name(x) { ... }`), strings (`` `text ${expr}` ``), numbers, arrays, maps.
+
+### A window of your own
+
+A window block returns a tree: `col([...])` stacks its children top to bottom, `row([...])` puts them side by side, and
+`label(text)` / `field(text)` / `button(text)` / `space(20)` are the things inside. Rows and columns share the space left
+over, so the same window works at any size. The block runs again on every draw and after every click: read the mod's
+own state (`load`) instead of keeping a variable, and the window always shows it.
+
+```text
+fn expr() { load("expr", "") }
+
+window "Calculator" 300 470 {
+    col([
+        field(if expr() == "" { "0" } else { expr() }),
+        row([ button("7"), button("8"), button("9"), button("÷") ]),
+        row([ button("C"), button("0"), button("="), button("+") ]),
+    ])
+}
+
+hotkey "Alt+C" { show("Calculator") }
+
+on_click "7" { save("expr", expr() + "7") }
+on_click "C" { save("expr", "") }
+on_click "=" { copy(calc(expr())) }        // calc: + - * / % ( ), also ÷ × −
+```
+
+`show` / `hide` work from any block. The window has an ordinary title bar; the content is drawn in the RustShell style,
+and a click runs the matching `on_click` block (a key press does the same for a button with that one-character text).
+Windows close when the mod is reloaded after an edit: open it again.
 
 ### Permissions
 

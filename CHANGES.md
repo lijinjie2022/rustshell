@@ -4,6 +4,43 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-25 — 0.12.10: a mod can draw its own window, and a calculator that does
+
+**What a user saw.** Mods could put a number on the bar, rows in the search card, a message box on the screen — and
+nothing else. A mod that is a small tool (a calculator, a converter, a launch pad) had no way to show buttons, because the
+mod language could only reach the desktop through the few functions the API offered, and none of them opened a window.
+
+**What was added.** Two blocks and a handful of node constructors:
+
+```text
+window "Calculator" 300 470 { col([ field(...), row([ button("7"), button("8") ]) ]) }
+on_click "7" { save("expr", load("expr", "") + "7") }
+```
+
+`window` declares a window (title, logical size, content block); `show("...")` / `hide("...")` open and close it from any
+block; `on_click` says what a button does by its text. The content block returns a tree of `col` / `row` / `label` /
+`field` / `button` / `space` maps, which is a plain Rhai expression, so `if` and `for` work inside it. `mod_ui.rs` lays
+the tree out (rows share their width, columns their height, so one window works at any size), paints it with the same
+GDI+ rounded shapes, colours and fonts the store window uses, and turns a click into the matching `on_click` block.
+A typed character does the same for a button whose text is that one character, which is what makes the calculator usable
+from the keyboard.
+
+**Why it is a separate module on the launcher's thread.** A block runs on a worker thread, and a window that other
+threads own cannot be parented, focused or painted safely: `show()` in a worker only leaves a request and posts
+`WM_MODUI` to the launcher, which builds the window on its own thread. The content block runs again on every draw, so what
+the window shows is always the mod's current state — a mod keeps its variables in its data file (`save` / `load`) rather
+than in a Rust-side copy that would go stale on the next reload. Loading mods again (an edited file) closes their windows:
+a reopened window draws the new script instead of a block pointer into the old one.
+
+**No permission.** The window is drawn by RustShell inside its own process: a mod still cannot read the screen, run a
+program or touch a file outside its own three, so a window needs no entry in `// permissions:`. `calc(expr)` came along
+with it — `+ - * / %`, brackets, decimals and the `÷ × −` the buttons write — because Rhai has no `eval` and a
+calculator mod cannot add two numbers without one.
+
+**The first mod that uses it: `calc.rhai`.** A window calculator in about 60 lines of script, in the store with the
+others (`Alt+C` opens it; `=` copies the result). It is the example the README documents, and the reason the node set is
+what it is: every control in it is a `field`, a `button` or a `row`.
+
 ## 2026-12-24 — 0.12.08: the Start list folds into its folders, and keeps what was started lately
 
 **What a user saw.** The Start panel was one flat run of every shortcut the Start menu holds. A package that ships ten
