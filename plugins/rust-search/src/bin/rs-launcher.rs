@@ -28,6 +28,8 @@ mod script_host;
 mod mods_rt;
 #[path = "../mod_ui.rs"]
 mod mod_ui;
+#[path = "../modshow.rs"]
+mod modshow;
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -837,6 +839,15 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         mod_ui::WM_MODUI => {
             mod_ui::pump(); // a mod asked for its own window, on this thread
+            0
+        }
+        modshow::WM_MODSHOW => {
+            // a `--show` copy or a dock pin asked for a window; the title waits in modshow::file()
+            let title = modshow::take_title();
+            if !title.is_empty() {
+                mod_ui::request("", &title);
+                mod_ui::pump();
+            }
             0
         }
         0x031D => {
@@ -1949,6 +1960,10 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--check") {
         std::process::exit(mods_rt::check_cli(&std::env::args().nth(2).unwrap_or_default()));
     }
+    if std::env::args().nth(1).as_deref() == Some("--show") {
+        let title = std::env::args().nth(2).unwrap_or_default();
+        std::process::exit(if title.is_empty() { 1 } else { modshow::show(&title) });
+    }
     if std::env::args().nth(1).as_deref() == Some("--autostart") {
         let exe = std::env::current_exe().unwrap();
         let ok = std::process::Command::new("reg")
@@ -1996,6 +2011,9 @@ fn main() {
 
         st(|s| s.scale = scale);
         apply_style(main);
+        // `--show` from a dock pin runs with a normal token while the bar and this launcher are elevated: UIPI would drop
+        // the message that asks for a mod window
+        ChangeWindowMessageFilterEx(main, modshow::WM_MODSHOW, MSGFLT_ALLOW, null_mut());
 
         // The global hotkey is only a convenience: another program may own Alt+Space (an IME, a screenshot tool,
         // anything). Do not abort on it - the topbar's search button and every mod keep working, and we retry in the

@@ -32,7 +32,7 @@ fn targets(name: &str) -> Vec<PathBuf> {
     let pf = program_files();
     match name {
         "RustShell.exe" => vec![self_exe()],
-        "rs.exe" | "rs-launcher.exe" => vec![prog_dir().join(name)],
+        "rs.exe" | "rs-launcher.exe" | "rs-mod-show.exe" => vec![prog_dir().join(name)],
         "Task manager.exe" => vec![tm_dir().join("rtaskmgr-win32.exe")],
         "rs-du.exe" => vec![tm_dir().join(name)],
         "debloat.exe" => vec![tm_dir().join(name), db_dir().join(name)],

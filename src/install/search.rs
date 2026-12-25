@@ -37,11 +37,13 @@ pub(crate) fn has_wsearch() -> bool {
 
 pub(crate) fn install() -> Result<(), String> {
     let j = journal()?; // before anything changes: a failed install is rolled back from it
-    with_payload(&["rs.exe", "rs-launcher.exe"], |src| {
+    with_payload(&["rs.exe", "rs-launcher.exe", "rs-mod-show.exe"], |src| {
         run(src.join("rs.exe").to_str().unwrap(), &["--install"])?; // copies itself to Program Files, registers boot tasks
         let dst = prog_dir().join("rs-launcher.exe"); // must live somewhere stable: --autostart registers its own path
         let _ = run("taskkill", &["/f", "/im", "rs-launcher.exe"]);
         put(&src.join("rs-launcher.exe"), &dst)?;
+        // the dock's "open this mod window" pins point here: a launcher with no windows of its own, so a click starts it
+        let _ = put(&src.join("rs-mod-show.exe"), &prog_dir().join("rs-mod-show.exe"));
         if logon_task("rs-launcher", &dst) {
             let _ = run("reg", &["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "rs-launcher", "/f"]);
         } else {

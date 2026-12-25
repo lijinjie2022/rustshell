@@ -4,6 +4,28 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-25 — a dock icon that opens a mod's window
+
+**What a user saw.** The calculator is a mod: `Alt+C`, the bar's search field and the window's own tabs were the only ways
+in. A click on a dock icon would have been the fourth, and a dock icon is a pin, and a pin is a `.lnk`.
+
+**Why a plain pin could not work.** The dock shows the Windows taskbar's pins and starts one the way Explorer does: the
+shortcut's target with its arguments. A mod's window, though, is made by `rs-launcher.exe` on its own thread and lives in
+that process, so a shortcut to the launcher would either start a second copy (which sees the running one and goes away) or,
+if it pointed at the running launcher's exe, count as "already open" — the dock groups a pin with the windows of its target
+exe — and a click would only raise the launcher's invisible window.
+
+**`rs-launcher.exe --show <title>`** leaves the title in `%LOCALAPPDATA%\RustShell\mod-show.txt` and posts `WM_MODSHOW`
+(`WM_APP + 32`) to the running launcher, which opens that window on its own thread; nothing running yet, it starts a
+launcher and waits up to five seconds for it. The window lets the message through with `ChangeWindowMessageFilterEx`,
+because a pin is started by Explorer while the launcher runs elevated. `scripts\pin-mod-dock.ps1 -Title 计算器 -Icon …`
+writes the shortcut into the TaskBar folder and restarts the bar, which reads the pins once at startup.
+
+**`rs-mod-show.exe`** (`src/modshow.rs` and `src/bin/rs-mod-show.rs`, listed in `payload.txt` so the installer and the
+updater put it beside the launcher) is what the shortcut points at: the same request, in a program of its own with no
+windows, because a pin that pointed at `rs-launcher.exe` would group with the running launcher — "already open" — and a
+click would only raise its invisible window.
+
 ## 2026-12-25 — the programmer window is laid out like the Windows calculator's
 
 **What a user saw.** The programmer window still ended with a plain `A B C D E F` row and a `0 . +` row, its four base

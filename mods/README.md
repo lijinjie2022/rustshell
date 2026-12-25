@@ -126,6 +126,20 @@ cases, so `c` finds a `C`). A calculator is used with the numeric keypad, so tho
 digits, `* / - + .`, and `Enter` for `=`, `Backspace` for `←`, `Delete` for `AC`. With NumLock on the keypad also sends its
 character; the window takes one of the two, not both.
 
+#### A dock icon that opens the window
+
+The dock shows the Windows taskbar's pins, so a pin is a shortcut; a mod's window is not a program of its own, and a
+shortcut to `rs-launcher.exe` would count as the running launcher instead of starting anything. What does work is the
+launcher's `--show <title>` — the request that opens the window — sent by `rs-mod-show.exe`, a small program that ships
+beside the launcher and has no windows of its own. `scripts\pin-mod-dock.ps1` writes the shortcut:
+
+```text
+.\scripts\pin-mod-dock.ps1 -Title 计算器 -Icon 'C:\Program Files\rscalc\rscalc.ico'
+```
+
+It writes `计算器.lnk` into the TaskBar folder (`rs-mod-show.exe --show "计算器"`) and stops the bar, which reads its pins
+once at startup: rs-shell starts it back up a few seconds later with the new icon in the dock.
+
 ### Permissions
 
 ```rust

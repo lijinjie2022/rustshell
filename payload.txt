@@ -2,6 +2,7 @@
 # The one list for build.rs (what gets embedded) and scripts\build-plugins.ps1 (what gets copied into payload\).
 rs.exe = plugins/rust-search/target/release/rs.exe
 rs-launcher.exe = plugins/rust-search/target/release/rs-launcher.exe
+rs-mod-show.exe = plugins/rust-search/target/release/rs-mod-show.exe
 Task manager.exe = target/release/rtaskmgr-win32.exe
 rs-du.exe = target/release/rs-du.exe
 topbar.exe = target/release/topbar.exe
