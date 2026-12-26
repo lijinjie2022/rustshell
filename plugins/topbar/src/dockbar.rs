@@ -401,6 +401,7 @@ fn key() -> u64 {
     h = h.wrapping_mul(1_000_003).wrapping_add(BIN_IC_EMPTY.load(Ordering::Relaxed) as u64);
     h = h.wrapping_mul(1_000_003).wrapping_add(BIN_IC_FULL.load(Ordering::Relaxed) as u64);
     h = h.wrapping_mul(1_000_003).wrapping_add(icon_px() as u64); // the desktop's icon size changed: the icons must follow
+    h = h.wrapping_mul(1_000_003).wrapping_add(u64::from(rustshell_common::style::dock_icon_shadow())); // 设置 › Dock 图标阴影
     BTNS.with_borrow(|b| {
         for b in b.iter().skip(1) {
             h = h.wrapping_mul(1_000_003).wrapping_add(b.wins.len() as u64 + 1);
@@ -483,8 +484,11 @@ fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
 unsafe fn make() -> HWND {
     let hi = GetModuleHandleW(null());
     let class = wide("topbar_dock");
-    RegisterClassW(&WNDCLASSW { style: CS_DROPSHADOW, lpfnWndProc: Some(proc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: class.as_ptr(), ..zeroed() });
-    let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, class.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null());
+    // layered from here on: the frame is composed with its own alpha (see `compose`), so the glass can be translucent and
+    // the icons stay opaque. The rounded corners stay the window's region, and the soft shadow the system drew around a
+    // shaped window is gone with the layering — a translucent pill reads against the wallpaper without it.
+    RegisterClassW(&WNDCLASSW { style: 0, lpfnWndProc: Some(proc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: class.as_ptr(), ..zeroed() });
+    let hw = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, class.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null());
     CREATED.set(GetTickCount64());
     // files dragged from a window land on an icon (the app opens them) or on the trash (they are deleted to it): the OLE
     // target is what the shell's drag loop looks for; DragAcceptFiles stays for the legacy sources that post WM_DROPFILES
@@ -733,7 +737,8 @@ pub(crate) unsafe fn sync() {
     PEEK.set(peek);
     if (r.left, r.top, r.right - r.left, r.bottom - r.top) != (x, y, w, h) {
         SetWindowPos(hw, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        // rounded corners and the soft shadow are the window's own shape, so the wallpaper shows through the corners
+        // the rounded corners are the window's shape, so the wallpaper shows through them (the frame itself is composed
+        // with its own alpha: translucent glass, opaque icons)
         SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, sc(22), sc(22)), 1);
         fresh = true;
     } else if IsWindowVisible(hw) == 0 {
@@ -867,32 +872,105 @@ fn ext_layout(n: i32, g: i32) -> Vec<i32> {
 }
 
 thread_local! {
-    /// The off-screen frame the pill is composed on: (memory dc, bitmap, its size). Kept between frames, since a hover moves
-    /// from cell to cell and every move repaints the pill.
-    static BACK: RefCell<(usize, usize, i32, i32)> = const { RefCell::new((0, 0, 0, 0)) };
+    /// The sheets a frame is composed on, kept between frames: a hover moves from cell to cell and every move repaints
+    /// the pill.
+    static SURF: RefCell<Option<Box<Surf>>> = const { RefCell::new(None) };
 }
 
-/// A memory DC the size of the pill, its bitmap already selected: the frame is drawn there and blitted in one go.
-unsafe fn back_buffer(wdc: HDC, w: i32, h: i32) -> (HDC, HBITMAP) {
-    let (mem, bmp, bw, bh) = BACK.with(|b| *b.borrow());
-    if mem != 0 && bw == w && bh == h {
-        return (mem as HDC, bmp as HBITMAP);
+/// How much of full strength the pill keeps: a sheet of translucent glass over the wallpaper, the icons drawn on top of it
+/// at 100 % — that is the one thing the pill may not tint.
+const GLASS: u32 = 214; // ~84 %
+
+/// One sheet per layer, each a 32-bit top-down DIB section and the DC it is selected into. `glyph` starts cleared every
+/// frame, which is what makes GDI write the icons premultiplied — the format UpdateLayeredWindow reads.
+struct Surf {
+    w: i32,
+    h: i32,
+    glass: HDC,
+    glass_bmp: HBITMAP,
+    glass_at: *mut u32,
+    glyph: HDC,
+    glyph_bmp: HBITMAP,
+    glyph_at: *mut u32,
+    out: HDC,
+    out_bmp: HBITMAP,
+    out_at: *mut u32,
+}
+
+impl Drop for Surf {
+    fn drop(&mut self) {
+        unsafe {
+            for dc in [self.glass, self.glyph, self.out] {
+                DeleteDC(dc);
+            }
+            for bmp in [self.glass_bmp, self.glyph_bmp, self.out_bmp] {
+                DeleteObject(bmp as HGDIOBJ);
+            }
+        }
     }
-    if mem != 0 {
-        DeleteDC(mem as HDC);
+}
+
+/// One sheet: a 32-bit top-down DIB section, the DC it is selected into, and the raw pixels the composition reads.
+unsafe fn sheet(w: i32, h: i32) -> Option<(HDC, HBITMAP, *mut u32)> {
+    let mut bi: BITMAPINFO = zeroed();
+    bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h; // top-down: row 0 is the top of the pill
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    let mut bits: *mut std::ffi::c_void = null_mut();
+    let bmp = CreateDIBSection(null_mut(), &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+    if bmp.is_null() || bits.is_null() {
+        return None;
+    }
+    let dc = CreateCompatibleDC(null_mut());
+    if dc.is_null() {
         DeleteObject(bmp as HGDIOBJ);
+        return None;
     }
-    let m = CreateCompatibleDC(wdc);
-    let b = CreateCompatibleBitmap(wdc, w.max(1), h.max(1));
-    if m.is_null() || b.is_null() {
-        if !m.is_null() { DeleteDC(m); }
-        if !b.is_null() { DeleteObject(b as HGDIOBJ); }
-        BACK.with(|x| *x.borrow_mut() = (0, 0, 0, 0));
-        return (null_mut(), null_mut());
-    }
-    SelectObject(m, b as HGDIOBJ);
-    BACK.with(|x| *x.borrow_mut() = (m as usize, b as usize, w, h));
-    (m, b)
+    SelectObject(dc, bmp as HGDIOBJ);
+    Some((dc, bmp, bits as *mut u32))
+}
+
+/// The sheets for a pill this size. Null when GDI would not give them: the pill is then painted the old way, opaque,
+/// straight to the window.
+unsafe fn surf(w: i32, h: i32) -> *mut Surf {
+    SURF.with(|s| {
+        let mut hold = s.borrow_mut();
+        if hold.as_ref().is_some_and(|x| x.w == w && x.h == h) {
+            return hold.as_mut().map_or(null_mut(), |b| &mut **b as *mut Surf);
+        }
+        *hold = None;
+        let mut made = Vec::new();
+        while made.len() < 3 {
+            match sheet(w, h) {
+                Some(x) => made.push(x),
+                None => {
+                    for (dc, bmp, _) in made {
+                        DeleteDC(dc);
+                        DeleteObject(bmp as HGDIOBJ);
+                    }
+                    return null_mut();
+                }
+            }
+        }
+        let (out, glyph, glass) = (made.pop().unwrap(), made.pop().unwrap(), made.pop().unwrap());
+        *hold = Some(Box::new(Surf {
+            w,
+            h,
+            glass: glass.0,
+            glass_bmp: glass.1,
+            glass_at: glass.2,
+            glyph: glyph.0,
+            glyph_bmp: glyph.1,
+            glyph_at: glyph.2,
+            out: out.0,
+            out_bmp: out.1,
+            out_at: out.2,
+        }));
+        hold.as_mut().map_or(null_mut(), |b| &mut **b as *mut Surf)
+    })
 }
 
 unsafe fn paint(hwnd: HWND) {
@@ -900,12 +978,23 @@ unsafe fn paint(hwnd: HWND) {
     let wdc = BeginPaint(hwnd, &mut ps);
     let mut cr: RECT = zeroed();
     GetClientRect(hwnd, &mut cr);
-    // Composed off screen and blitted once. Painted straight to the window, the pill blinked as a whole on every hover: the
-    // panel's fill reached the screen before the icons did, and that half frame was what the eye caught while moving along
-    // the row.
-    let (mem, _bmp) = back_buffer(wdc, cr.right, cr.bottom);
-    let dc = if mem.is_null() { wdc } else { mem };
+    let (cw, ch) = (cr.right.max(1), cr.bottom.max(1));
+    // The pill is composed off screen and handed over in one call (see `compose`): the glass and the icons are separate
+    // sheets, so the glass can be translucent while the icons stay opaque. Painted straight to the window, the pill also
+    // blinked as a whole on every hover — the panel's fill reached the screen before the icons did.
+    let s = surf(cw, ch);
+    let (dc, idc) = if s.is_null() {
+        // no sheets: the old way, opaque and straight to the window. The window is layered all the same, so it needs its
+        // opacity from the window manager or it would stay invisible.
+        SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+        (wdc, wdc)
+    } else {
+        std::ptr::write_bytes((*s).glass_at, 0, (cw * ch) as usize);
+        std::ptr::write_bytes((*s).glyph_at, 0, (cw * ch) as usize);
+        ((*s).glass, (*s).glyph)
+    };
     SetBkMode(dc, TRANSPARENT as i32);
+
     let light = matches!(style(), Style::Macos);
     // the frosted panel: a white sheet on the light theme, smoked glass on the dark one -- a pane a little lighter than the
     // bar it hangs under, the way a Mac dock reads -- with a hairline rim
@@ -975,7 +1064,7 @@ unsafe fn paint(hwnd: HWND) {
                 }
             };
             if !ic.is_null() {
-                DrawIconEx(dc, (r.left + r.right) / 2 - isz / 2, (r.top + r.bottom) / 2 - isz / 2, ic, isz, isz, 0, null_mut(), DI_NORMAL);
+                DrawIconEx(idc, (r.left + r.right) / 2 - isz / 2, (r.top + r.bottom) / 2 - isz / 2, ic, isz, isz, 0, null_mut(), DI_NORMAL);
             }
             if !b.wins.is_empty() {
                 let d = sc(5);
@@ -1005,7 +1094,7 @@ unsafe fn paint(hwnd: HWND) {
     let isz = icon_px();
     let ic = bin_icon(full);
     if !ic.is_null() {
-        DrawIconEx(dc, (tr.left + tr.right) / 2 - isz / 2, (tr.top + tr.bottom) / 2 - isz / 2, ic, isz, isz, 0, null_mut(), DI_NORMAL);
+        DrawIconEx(idc, (tr.left + tr.right) / 2 - isz / 2, (tr.top + tr.bottom) / 2 - isz / 2, ic, isz, isz, 0, null_mut(), DI_NORMAL);
     }
 
     // a drag in progress: the hole in the row shows where it lands, and the icon itself rides under the pointer
@@ -1022,7 +1111,7 @@ unsafe fn paint(hwnd: HWND) {
             })
         });
         if let Some(ic) = ic.filter(|ic| !ic.is_null()) {
-            DrawIconEx(dc, p.x - wr.left - s / 2, top + cell / 2 - s / 2, ic, s, s, 0, null_mut(), DI_NORMAL);
+            DrawIconEx(idc, p.x - wr.left - s / 2, top + cell / 2 - s / 2, ic, s, s, 0, null_mut(), DI_NORMAL);
         }
     }
     // a pill that stepped down for a fullscreen app leaves only its top edge on screen: a tab as long as the pill itself marks
@@ -1032,8 +1121,87 @@ unsafe fn paint(hwnd: HWND) {
         let e = sc(4);
         fill(dc, rect(e, 0, cr.right - e, hh), mix(pal().bg, pal().text, 0.26), hh / 2);
     }
-    if mem.is_null() == false { BitBlt(wdc, 0, 0, cr.right, cr.bottom, mem, 0, 0, SRCCOPY); }
+    if s.is_null() == false { compose(hwnd, &*s); }
     EndPaint(hwnd, &mut ps);
+}
+
+/// Puts the glass and the icons together and hands the result to the window manager in one call: the glass at `GLASS` of
+/// full strength, every icon exactly as it was drawn. The shadow under the icons is taken from their own alpha channel, so
+/// it follows their shape instead of boxing them; 个性化 › Dock 图标阴影 turns it off.
+unsafe fn compose(hwnd: HWND, s: &Surf) {
+    let n = (s.w * s.h) as usize;
+    let glass = std::slice::from_raw_parts(s.glass_at, n);
+    let glyph = std::slice::from_raw_parts(s.glyph_at, n);
+    let out = std::slice::from_raw_parts_mut(s.out_at, n);
+    let halo = if rustshell_common::style::dock_icon_shadow() { shadow_map(glyph, s.w, s.h) } else { vec![0u8; n] };
+    for i in 0..n {
+        let g = glyph[i];
+        let ga = (g >> 24) & 0xff; // the icons are premultiplied by GDI: alpha is all that is needed from it
+        // the glass: full-strength colour from GDI, premultiplied here by the one alpha the pill keeps
+        let p = glass[i];
+        let a = GLASS;
+        let sh = halo[i] as u32; // the shadow lies on the glass, under the icon
+        let t = 255 - sh;
+        let (mut pr, mut pg, mut pb) = (((p >> 16) & 0xff) * a / 255, ((p >> 8) & 0xff) * a / 255, (p & 0xff) * a / 255);
+        let mut pa = a;
+        if sh > 0 {
+            pr = pr * t / 255;
+            pg = pg * t / 255;
+            pb = pb * t / 255;
+            pa = sh + pa * t / 255;
+        }
+        let k = 255 - ga; // and the icon on top of that, at its own 100 %
+        let ra = ga + pa * k / 255;
+        let rr = (((g >> 16) & 0xff) + pr * k / 255).min(ra);
+        let rg = (((g >> 8) & 0xff) + pg * k / 255).min(ra);
+        let rb = ((g & 0xff) + pb * k / 255).min(ra);
+        out[i] = (ra << 24) | (rr << 16) | (rg << 8) | rb;
+    }
+    let mut wr: RECT = zeroed();
+    GetWindowRect(hwnd, &mut wr);
+    let screen = GetDC(null_mut());
+    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+    let at = POINT { x: wr.left, y: wr.top };
+    let size = SIZE { cx: s.w, cy: s.h };
+    let src = POINT { x: 0, y: 0 };
+    UpdateLayeredWindow(hwnd, screen, &at, &size, s.out, &src, 0, &blend, ULW_ALPHA);
+    ReleaseDC(null_mut(), screen);
+}
+
+/// The icons' own alpha, blurred and dropped a couple of pixels: a shadow in their shape. A box blur of radius `r` in each
+/// direction (separable), scaled to a third of full black — anything closer to opaque reads as a box under every icon.
+fn shadow_map(glyph: &[u32], w: i32, h: i32) -> Vec<u8> {
+    let (w, h) = (w as usize, h as usize);
+    let r = sc(3).max(1) as usize;
+    let dy = sc(2).max(1) as usize; // below the icon: light comes from above, as everywhere else in the bar
+    let mut alpha = vec![0u8; w * h];
+    for (a, p) in alpha.iter_mut().zip(glyph) {
+        *a = ((p >> 24) & 0xff) as u8;
+    }
+    let mut rows = vec![0u8; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let (lo, hi) = (x.saturating_sub(r), (x + r).min(w - 1));
+            let mut sum = 0u32;
+            for xx in lo..=hi {
+                sum += alpha[y * w + xx] as u32;
+            }
+            rows[y * w + x] = (sum / (hi - lo + 1) as u32) as u8;
+        }
+    }
+    let mut out = vec![0u8; w * h];
+    for y in 0..h {
+        let from = y.saturating_sub(dy);
+        let (lo, hi) = (from.saturating_sub(r), (from + r).min(h - 1));
+        for x in 0..w {
+            let mut sum = 0u32;
+            for yy in lo..=hi {
+                sum += rows[yy * w + x] as u32;
+            }
+            out[y * w + x] = ((sum / (hi - lo + 1) as u32) * 130 / 255) as u8;
+        }
+    }
+    out
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {

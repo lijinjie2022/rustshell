@@ -948,6 +948,22 @@ pub fn set_desk_magnify(on: bool) {
     write_file(mag_file("desk-magnify.txt"), if on { "1" } else { "0" });
 }
 
+/// The soft shadow under the Dock's icons (#dock). On unless %ProgramData%\RustShell\dock-icon-shadow.txt says 0: the
+/// icons were drawn flat before the switch, and a shadow that a user never asked to lose is the safer default.
+pub fn dock_icon_shadow() -> bool {
+    if now_ms().saturating_sub(DOCK_SHADOW_AT.load(Relaxed)) > 1000 {
+        DOCK_SHADOW.store(on_unless_zero(mag_file("dock-icon-shadow.txt")) as u8, Relaxed);
+        DOCK_SHADOW_AT.store(now_ms(), Relaxed);
+    }
+    DOCK_SHADOW.load(Relaxed) == 1
+}
+
+pub fn set_dock_icon_shadow(on: bool) {
+    DOCK_SHADOW.store(on as u8, Relaxed);
+    DOCK_SHADOW_AT.store(now_ms(), Relaxed);
+    write_file(mag_file("dock-icon-shadow.txt"), if on { "1" } else { "0" });
+}
+
 fn mag_file(name: &str) -> Option<PathBuf> {
     std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("RustShell").join(name))
 }
@@ -1030,6 +1046,8 @@ static DOCK_MAG: AtomicU8 = AtomicU8::new(1);
 static DOCK_MAG_AT: AtomicU64 = AtomicU64::new(0);
 static DESK_MAG: AtomicU8 = AtomicU8::new(0);
 static DESK_MAG_AT: AtomicU64 = AtomicU64::new(0);
+static DOCK_SHADOW: AtomicU8 = AtomicU8::new(1);
+static DOCK_SHADOW_AT: AtomicU64 = AtomicU64::new(0);
 
 static STICK: AtomicU8 = AtomicU8::new(0);
 static STICK_AT: AtomicU64 = AtomicU64::new(0);

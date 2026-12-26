@@ -112,6 +112,7 @@ enum Op {
     IconSize, // the icons of the bar, as a percentage
     BarSide,  // which edge of the screen the bar sits on
     DockMag,  // the hovered Dock icon grows to twice its size
+    DockShadow, // a soft shadow under the Dock's icons
     DeskMag,  // the same for the icons of the desktop
     DeskPlate, // how deep the background of a chosen desktop icon is
     DeskFace,  // the family the desktop's icon names are drawn with
@@ -1130,6 +1131,11 @@ fn pages() -> Vec<Page> {
                     || Some(rustshell_common::style::desk_magnify()),
                     Op::DeskMag,
                 ),
+                Row::Switch(
+                    t!("Тень под значками Dock", "Shadow under the Dock icons", ja: "Dock アイコンの影", pt: "Sombra sob os ícones do Dock", zh: "Dock 图标阴影").into(),
+                    || Some(rustshell_common::style::dock_icon_shadow()),
+                    Op::DockShadow,
+                ),
                 Row::Cycle(t!("Подсветка выбранного значка", "Selected icon background", ja: "選択したアイコンの背景", pt: "Fundo do ícone selecionado", zh: "选中图标的底色").into(), plate_text, Op::DeskPlate),
                 head(t!("Шрифт подписей на рабочем столе", "Desktop name font", ja: "デスクトップの名前のフォント", pt: "Fonte dos nomes da área de trabalho", zh: "桌面图标的字体")),
                 Row::Cycle(t!("Гарнитура", "Family", ja: "書体", pt: "Família", zh: "字体").into(), face_text, Op::DeskFace),
@@ -1877,6 +1883,10 @@ unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
         // the four of the RustShell bar that the gear menu used to hold: one writer, one file, the bar watches it
         Op::DockMag => {
             rustshell_common::style::set_dock_magnify(!rustshell_common::style::dock_magnify());
+            ping();
+        }
+        Op::DockShadow => {
+            rustshell_common::style::set_dock_icon_shadow(!rustshell_common::style::dock_icon_shadow());
             ping();
         }
         Op::DeskMag => {

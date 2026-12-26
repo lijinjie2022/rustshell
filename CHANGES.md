@@ -4,6 +4,25 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-26 — the dock's pill is translucent glass, its icons are not
+
+**What a user saw.** The pill at the bottom was a solid white slab: nothing of the wallpaper came through it, and the icons
+sat flat on it. Where the bar can be dimmed (`顶栏不透明度`), the dock ignored that too — it drew a plain opaque frame.
+
+**Two layers, one frame.** `paint()` used to draw the pill and its icons into a single opaque bitmap and `BitBlt` it to the
+window, so anything translucent would have had to dim the icons as well. The dock is now a `WS_EX_LAYERED` window fed by
+`UpdateLayeredWindow`, and a frame is composed from two 32-bit sheets: the glass (pill, hover tile, hairlines, peek sliver,
+trash chip — GDI, full strength) and the glyphs (every icon, `DrawIconEx` into a cleared sheet, so GDI hands them over
+premultiplied). `compose()` premultiplies the glass to `GLASS` (84 %) and lays the icons over it untouched — the icons keep
+all of their colour, the glass lets the wallpaper through. The rounded corners remain the window's region; the soft shadow
+Windows draws around a shaped window does not exist for a layered one, and a translucent pill reads against the wallpaper
+without it.
+
+**And a shadow under the icons, with a switch.** The shadow is the icons' own alpha, blurred (`sc(3)`) and dropped `sc(2)`,
+laid on the glass under each icon — it follows the icon's shape instead of boxing it. `个性化 › Dock 图标阴影` turns it off
+(`%ProgramData%\RustShell\dock-icon-shadow.txt`, on unless 0). No extra window and no extra pass: it is a cheaper frame than
+the opaque one that was there before, because the glass is only premultiplied once.
+
 ## 2026-12-26 — the installer no longer loses to a running copy of `rs.exe`
 
 **What a user saw.** Installing (or updating from the setup window) failed on machines where a search was running or the
