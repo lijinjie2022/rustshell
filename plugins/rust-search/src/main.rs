@@ -580,6 +580,33 @@ fn install_dir() -> std::path::PathBuf {
     std::path::Path::new(&env::var("ProgramFiles").unwrap_or_else(|_| "C:\\Program Files".into())).join("rs-search")
 }
 
+/// Ends the processes running the image at `dst`, and only those: another folder's copy is not ours to kill. An update
+/// finds the installed exe running (the boot tasks' `--serve` instances, or a query the user started), and Windows
+/// refuses to write an image that is executing.
+fn stop_running(dst: &std::path::Path) {
+    // the installing copy lives in the payload's temp folder, so it never matches; a single quote in the path is
+    // doubled for PowerShell's string literal
+    let q = dst.to_string_lossy().replace('\'', "''");
+    let _ = ps(&format!(
+        "$ErrorActionPreference = 'SilentlyContinue'; Get-Process -Name rs | Where-Object {{ $_.Path -eq '{q}' }} | Stop-Process -Force"
+    ));
+}
+
+/// Copies over an exe that was just ended: both `Stop-Process` and the tasks' own exit return before Windows (or an
+/// antivirus scan) releases the image, so retry ~6 s on "in use" (32) and "access denied" (5).
+fn put(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {
+    stop_running(dst);
+    let mut r = std::fs::copy(src, dst).map(|_| ());
+    for _ in 0..30 {
+        if !matches!(&r, Err(e) if e.raw_os_error() == Some(32) || e.raw_os_error() == Some(5)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        r = std::fs::copy(src, dst).map(|_| ());
+    }
+    r.map_err(|e| format!("copy to {}: {e}", dst.display()))
+}
+
 /// Runs `rs --serve` for every fixed NTFS drive at boot, as SYSTEM, from Program Files (admin-only writable:
 /// a SYSTEM task must never run a binary from a user-writable folder). The installing user gets the pipes.
 fn install() -> Result<(), String> {
@@ -604,7 +631,7 @@ fn install() -> Result<(), String> {
     let me = env::current_exe().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e} (run as admin)", dir.display()))?;
     if me.canonicalize().ok() != dst.canonicalize().ok() {
-        std::fs::copy(&me, &dst).map_err(|e| format!("copy to {}: {e}", dst.display()))?;
+        put(&me, &dst)?;
     }
     let list = drives.iter().map(|d| format!("'{d}'")).collect::<Vec<_>>().join(",");
     ps(&format!(

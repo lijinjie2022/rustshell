@@ -42,8 +42,11 @@ pub(crate) fn install() -> Result<(), String> {
         let dst = prog_dir().join("rs-launcher.exe"); // must live somewhere stable: --autostart registers its own path
         let _ = run("taskkill", &["/f", "/im", "rs-launcher.exe"]);
         put(&src.join("rs-launcher.exe"), &dst)?;
-        // the dock's "open this mod window" pins point here: a launcher with no windows of its own, so a click starts it
-        let _ = put(&src.join("rs-mod-show.exe"), &prog_dir().join("rs-mod-show.exe"));
+        // the dock's "open this mod window" pins point here: a launcher with no windows of its own, so a click starts it.
+        // A click landing mid-update leaves it running for a moment (it exits once the message is posted), and a failure
+        // here used to pass unnoticed: it goes to the warnings now.
+        let _ = run("taskkill", &["/f", "/im", "rs-mod-show.exe"]);
+        soft("rs-mod-show.exe", put(&src.join("rs-mod-show.exe"), &prog_dir().join("rs-mod-show.exe")));
         if logon_task("rs-launcher", &dst) {
             let _ = run("reg", &["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "rs-launcher", "/f"]);
         } else {

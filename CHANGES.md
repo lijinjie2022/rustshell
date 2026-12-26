@@ -4,6 +4,25 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-26 — the installer no longer loses to a running copy of `rs.exe`
+
+**What a user saw.** Installing (or updating from the setup window) failed on machines where a search was running or the
+boot tasks had not let go of the image yet: `rs.exe` was copied with a bare `std::fs::copy`, so Windows' "the file is in
+use" came straight out as an installation error, and the search component was left half updated.
+
+**The copy ends what holds it, then retries.** `install()` in `rust-search` now goes through `put()`: the `rs` processes
+running the installed image are ended first (`stop_running` matches on the image path, so another folder's copy and the
+installing copy in the payload folder are untouched), then the copy is retried for ~6 s on "in use" (32) and "access
+denied" (5) — the same contract the launcher's own `put()` already had.
+
+**`rs-mod-show.exe` failures are reported instead of dropped.** That copy was `let _ = put(...)`: a mod-pin launcher left
+stale by an update showed up nowhere, not even in the warnings. It is killed first (it only lives long enough to post
+its message) and a failure now lands in `install.log` and the warning count.
+
+**Unchanged on purpose.** The automatic update never overwrites anything: `swap_all` renames the running exe aside and
+moves the new one in, so a running program cannot block it, and "Restart RustShell" keeps restarting only the bar and the
+desktop — every other component picks the new files up the next time it starts.
+
 ## 2026-12-25 — a click on a desktop box no longer flashes the other boxes
 
 **What a user saw.** Pressing a desktop box made every other box blink. The press was taken as the start of a drag, and
