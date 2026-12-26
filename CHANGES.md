@@ -4,6 +4,30 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-26 — the bar's transparency no longer dims what is on it
+
+**What a user saw.** `顶栏不透明度` set the whole window's alpha, so at 90 % the icons and the labels faded with the
+background — and at 70 % the clock and the tray were hard to read while the bar itself was still a flat slab.
+
+**The frame is composed with its own alpha.** Both the primary bar and the ones on the other monitors now paint onto a
+32-bit sheet (`glass`), and `UpdateLayeredWindow` hands the result over: the background at the strength Settings asks for,
+icons at full strength. The drawing code is untouched — it paints the background first, `mark()` keeps a copy of it, and
+`submit()` gives each pixel its alpha by comparing the finished frame with that bare background: a pixel the drawing never
+touched is background and gets the slider's alpha; anything else — icons, hover pills, running dots — is content and stays
+opaque, with a 32-step ramp so anti-aliased edges stay smooth. At 100 % the frame is opaque, exactly the bar that was there
+before; below that the wallpaper shows through the glass and the icons do not move a shade. A layered window passes clicks
+through fully transparent pixels only, so the bar still answers everywhere the background is drawn.
+
+**Letters ride on what they sit on.** Pinning glyphs opaque rang every stroke in a pale rim at low opacity: an anti-aliased
+edge is a partly-light pixel, and making it fully opaque leaves a halo the plate no longer explains. So `text` notes the box
+of each string and what was under it before drawing (`glyphs_begin`/`glyphs_end` on the bar's own sheet only), and
+`submit()` gives those pixels the alpha of what they were drawn on: on the plate a label fades exactly as the plate does, and
+on a hover tile it stays solid with the tile. A lone private-use character — the search glass, a speaker, a battery, the
+refresh arrow — is an icon drawn as a font glyph and is left solid like any other icon.
+
+`apply_opacity` no longer calls `SetLayeredWindowAttributes` (that would switch the per-pixel frame off again): a change only
+repaints the bars, which read the value when they compose.
+
 ## 2026-12-26 — the dock's pill is translucent glass, its icons are not
 
 **What a user saw.** The pill at the bottom was a solid white slab: nothing of the wallpaper came through it, and the icons

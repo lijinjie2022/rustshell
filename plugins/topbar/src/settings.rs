@@ -15,7 +15,9 @@ pub(crate) unsafe fn relook(moved: bool) {
     InvalidateRect(bar, null(), 0);
 }
 
-/// Bar transparency from Settings (the window is layered; 100 % = opaque).
+/// The bars read the transparency from Settings when they compose a frame (`glass::submit`), so a change only has to repaint
+/// them. Setting a window alpha here instead would switch the per-pixel frame off and dim the icons with the background —
+/// which is exactly what a translucent bar must not do.
 pub(crate) unsafe fn apply_opacity(hwnd: HWND) {
-    SetLayeredWindowAttributes(hwnd, 0, (255 * i18n::style::bar_opacity() as u32 / 100) as u8, LWA_ALPHA);
+    InvalidateRect(hwnd, null(), 0);
 }

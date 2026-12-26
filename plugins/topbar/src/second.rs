@@ -186,14 +186,28 @@ unsafe fn paint(hwnd: HWND) {
     let wdc = BeginPaint(hwnd, &mut ps);
     let mut cr: RECT = zeroed();
     GetClientRect(hwnd, &mut cr);
-    let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cr.right, cr.bottom));
-    let old = SelectObject(dc, bmp);
+    // composed with its own alpha like the primary bar (see `glass`): a flat background that can be see-through, the buttons
+    // and the clock on top of it at full strength
+    let f = glass::frame(cr.right, cr.bottom);
+    let mut own: (HDC, HBITMAP) = (null_mut(), null_mut());
+    let dc = if f.is_null() {
+        let m = CreateCompatibleDC(wdc);
+        let b = CreateCompatibleBitmap(wdc, cr.right, cr.bottom);
+        SelectObject(m, b as HGDIOBJ);
+        own = (m, b);
+        m
+    } else {
+        (*f).dc
+    };
     SetBkMode(dc, TRANSPARENT as i32);
     let [f_txt, f_small, _, f_bold] = bar_fonts();
     let of = SelectObject(dc, f_txt);
     fill(dc, cr, pal().bg, 0);
     let edge = if at_top() { cr.bottom - 1 } else { 0 };
     fill(dc, RECT { left: 0, top: edge, right: cr.right, bottom: edge + 1 }, pal().line, 0);
+    if !f.is_null() {
+        glass::mark(&*f);
+    }
 
     let (top, bot) = (sc(4), cr.bottom - sc(4));
     let mid = (top + bot) / 2;
@@ -247,11 +261,16 @@ unsafe fn paint(hwnd: HWND) {
     SelectObject(dc, f_small);
     text(dc, &dt, RECT { top: mid - sc(1), ..cb }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
 
-    BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
+    if f.is_null() {
+        BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
+    } else {
+        glass::submit(hwnd, &*f);
+    }
     SelectObject(dc, of);
-    SelectObject(dc, old);
-    DeleteObject(bmp);
-    DeleteDC(dc);
+    if !own.1.is_null() {
+        DeleteObject(own.1 as HGDIOBJ);
+        DeleteDC(own.0);
+    }
     EndPaint(hwnd, &ps);
 }
 

@@ -33,6 +33,7 @@ mod lang;
 mod settings;
 mod second; // a bar on every other monitor
 mod dockbar; // the macOS dock: the app buttons, floating at the bottom
+mod glass; // a bar frame composed with its own alpha: see-through background, opaque icons
 mod menubar; // the macOS menu bar: File / Edit / View / Go / Window / Help right of Start
 mod appmenu; // a maximized window's title bar and menus, taken over by the bar above it
 mod notif; // notifications under the calendar
@@ -2820,9 +2821,16 @@ unsafe fn fill(dc: HDC, r: RECT, c: u32, rad: i32) {
 }
 
 unsafe fn text(dc: HDC, s: &str, mut r: RECT, c: u32, flags: u32) {
-    SetTextColor(dc, c);
     let w = wide(s);
+    // On the bar's own sheet a letter is noted so it can ride on what it sits on: on the plate it fades with the plate rather
+    // than being pinned opaque, which would ring its strokes with a pale rim. Any other DC is left to the old behaviour.
+    let f = glass::current();
+    let hold = if f.is_null() { None } else { glass::glyphs_begin(&*f, dc, &w, &r, flags) };
+    SetTextColor(dc, c);
     DrawTextW(dc, w.as_ptr(), -1, &mut r, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+    if let Some(g) = hold {
+        glass::glyphs_end(&mut *f, g);
+    }
 }
 
 unsafe fn icon_of(h: HWND) -> HICON {
@@ -3206,10 +3214,25 @@ unsafe fn paint(hwnd: HWND) {
     GetClientRect(hwnd, &mut cr);
     let h = cr.bottom;
     BUSY.set(false);
-    let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cr.right, h));
-    let old = SelectObject(dc, bmp);
+    // the frame is composed with its own alpha (see `glass`): the background at the strength Settings asks for, everything
+    // drawn over it — icons, labels, pills — at full strength. Without the sheets, the bar falls back to the opaque frame it
+    // always painted.
+    let f = glass::frame(cr.right, h);
+    let mut own: (HDC, HBITMAP) = (null_mut(), null_mut());
+    let dc = if f.is_null() {
+        let m = CreateCompatibleDC(wdc);
+        let b = CreateCompatibleBitmap(wdc, cr.right, h);
+        SelectObject(m, b as HGDIOBJ);
+        own = (m, b);
+        m
+    } else {
+        (*f).dc
+    };
     // the background (gradient, facets, hairlines) is the same every frame: drawn once per size / style, then copied
     BitBlt(dc, 0, 0, cr.right, h, bg_layer(wdc, cr), 0, 0, SRCCOPY);
+    if !f.is_null() {
+        glass::mark(&*f); // whatever goes on the sheet from here on is content, and stays opaque
+    }
     SetBkMode(dc, TRANSPARENT as i32);
     let [f_txt, f_small, f_glyph, f_bold] = bar_fonts();
     let of = SelectObject(dc, f_txt);
@@ -3380,11 +3403,16 @@ unsafe fn paint(hwnd: HWND) {
     text(dc, &dt, RECT { left: cb.left, top: mid - sc(1), right: cb.right, bottom: cb.bottom }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
     }
 
-    BitBlt(wdc, 0, 0, cr.right, h, dc, 0, 0, SRCCOPY);
+    if f.is_null() {
+        BitBlt(wdc, 0, 0, cr.right, h, dc, 0, 0, SRCCOPY);
+    } else {
+        glass::submit(hwnd, &*f);
+    }
     SelectObject(dc, of);
-    SelectObject(dc, old);
-    DeleteObject(bmp);
-    DeleteDC(dc);
+    if !own.1.is_null() {
+        DeleteObject(own.1 as HGDIOBJ);
+        DeleteDC(own.0);
+    }
     if BUSY.get() {
         SetTimer(hwnd, 4, 16, None); // next animation frame
     } else {
