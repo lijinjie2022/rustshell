@@ -19,9 +19,12 @@ denied" (5) — the same contract the launcher's own `put()` already had.
 stale by an update showed up nowhere, not even in the warnings. It is killed first (it only lives long enough to post
 its message) and a failure now lands in `install.log` and the warning count.
 
-**Unchanged on purpose.** The automatic update never overwrites anything: `swap_all` renames the running exe aside and
-moves the new one in, so a running program cannot block it, and "Restart RustShell" keeps restarting only the bar and the
-desktop — every other component picks the new files up the next time it starts.
+**"Restart RustShell" also restarts the mods' host.** It used to end and start the bar and the desktop only, so
+`rs-launcher.exe` — which owns every mod window — kept the build it was started from until the next sign-in, and the
+calculator (or any other mod) stayed on the old code. `restart_shell` now ends it as well, waits for it to really be
+gone, and starts it again the way its logon task does; the open mod windows close with it and are reopened from the dock.
+The automatic update itself is unchanged: `swap_all` renames the running exe aside and moves the new one in, so a running
+program cannot block it.
 
 ## 2026-12-25 — a click on a desktop box no longer flashes the other boxes
 

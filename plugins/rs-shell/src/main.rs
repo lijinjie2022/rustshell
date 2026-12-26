@@ -173,18 +173,51 @@ fn end_window(class: &str, title: Option<&str>, graceful: bool) {
     }
 }
 
-/// Puts the bar and the desktop onto the files the updater installed: both were replaced, neither was restarted. The bar
-/// asks for this after it notices a new release on disk, and Settings › About has a row for it; `restart-shell.txt` is
-/// how the request arrives here (see `updatecheck`), because a window cannot end itself and then start itself.
+/// The mods' host (`rs-launcher.exe`, one per session): it owns every mod window, and the dock pins, `--show` and
+/// `rs-mod-show.exe` all talk to it. Nothing watches it — its own logon task starts it — so a restart ends it here and
+/// starts it again, or the mods (the calculator with them) stay on the build they were started from.
+fn launcher_exe() -> PathBuf {
+    PathBuf::from(std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into())).join(r"rs-search\rs-launcher.exe")
+}
+
+fn end_launcher() {
+    for pid in rustshell_common::proc::pids("rs-launcher.exe") {
+        log(&format!("restart: ending rs-launcher pid {pid}"));
+        rustshell_common::proc::kill(pid);
+    }
+    // TerminateProcess is asynchronous, and a second copy would start next to the dying one
+    for _ in 0..20 {
+        if rustshell_common::proc::pids("rs-launcher.exe").is_empty() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Started the way its logon task starts it: this process is never elevated (the `rs-overlay` task registers RunLevel
+/// Limited), so a plain spawn hands the mods the user's own rights — the same ones the task would.
+fn start_launcher() {
+    let exe = launcher_exe();
+    if !exe.exists() {
+        return; // the search component is not installed: nothing to restart
+    }
+    log(&format!("restart: rs-launcher spawn -> {:?}", quiet(&exe).spawn().map(|_| ())));
+}
+
+/// Puts the bar, the desktop and the mods' host onto the files the updater installed: all three were replaced, none was
+/// restarted. The bar asks for this after it notices a new release on disk, and Settings › About has a row for it;
+/// `restart-shell.txt` is how the request arrives here (see `updatecheck`), because a window cannot end itself and then
+/// start itself.
 fn restart_shell() {
-    log("restart: bar and desktop onto the installed files");
+    log("restart: bar, desktop and mods onto the installed files");
     end_window("topbar", None, true);
     end_window("Progman", Some("rs-desktop"), false);
+    end_launcher(); // the mod windows go with it; they are reopened from the dock
     // A new window takes a moment to appear, and rs-shell's own watchdog counts a missing desktop too: waiting here, on
     // the only thread that would restart either of them, is what keeps the restart from turning into a second copy.
     for _ in 0..50 {
         if bar_up() && desk_up() {
-            return;
+            break;
         }
         thread::sleep(Duration::from_millis(100));
     }
@@ -195,6 +228,7 @@ fn restart_shell() {
     if desktop.exists() && !desk_up() {
         log(&format!("restart: desktop spawn -> {:?}", quiet(&desktop).arg("--desktop").spawn().map(|_| ())));
     }
+    start_launcher();
     for _ in 0..50 {
         if bar_up() && desk_up() {
             return;
