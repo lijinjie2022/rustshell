@@ -4,6 +4,24 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-26 — the shipped defaults are the look this shell is developed on
+
+A machine with no settings yet used to come up as upstream does: the bar at 100 % on the bottom edge, snapping off, mods
+refused while elevated. The defaults now match what the shell is tuned to here, so a fresh install lands on the same look
+instead of on something that has to be re-done by hand:
+
+* `顶栏不透明度` starts at **70 %** (`OPACITY_DEFAULT`, was 100) — the see-through plate that keeps its icons and its labels;
+  "reset colours and opacity" in Settings goes back to that value too;
+* the bar sits on the **top** edge (`SIDE_DEFAULT = Side::Top`, was bottom);
+* window **snapping is on** (`topbar-stick.txt` absent now means on, was off);
+* **mods load while elevated** (`mods-allow-elevated.txt` absent now means on, was off) — the shell runs with UAC off on these
+  machines, where every process is elevated and the old default dropped every mod without a word. A machine that keeps UAC on
+  can write `0` and get the guarded behaviour back.
+
+Nothing else moved: the style was already macOS (`Style::DEFAULT`), and the icon size, bar size, dock magnification, dock icon
+shadow, desktop plate (76) and desktop font size (10 pt) already shipped at their current values. Language still follows
+Windows' display language rather than being pinned.
+
 ## 2026-12-26 — the bar's transparency no longer dims what is on it
 
 **What a user saw.** `顶栏不透明度` set the whole window's alpha, so at 90 % the icons and the labels faded with the

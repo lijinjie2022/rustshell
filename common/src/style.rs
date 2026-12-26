@@ -170,12 +170,13 @@ fn mods_file() -> Option<PathBuf> {
     std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("RustShell").join("mods-allow-elevated.txt"))
 }
 
-static MODS_ELEV: AtomicU8 = AtomicU8::new(0);
+static MODS_ELEV: AtomicU8 = AtomicU8::new(1);
 static MODS_ELEV_AT: AtomicU64 = AtomicU64::new(0);
 
-/// Load mods (hotkeys, commands, scripts) even when the process runs elevated (off unless the file says 1). A card with
-/// admin rights running a file the user can write is normally refused; on a machine with UAC switched off every process is
-/// elevated, so that rule would drop every mod without a word. Re-read once a second.
+/// Load mods (hotkeys, commands, scripts) even when the process runs elevated. On unless the file says 0: the shell this
+/// ships as runs on machines whose UAC is off, where every process is elevated and the rule below would silently drop every
+/// mod. A card with admin rights running a file the user can write is what that rule guards against, so a machine that does
+/// keep UAC on can turn it back off. Re-read once a second.
 pub fn mods_allow_elevated() -> bool {
     if now_ms().saturating_sub(MODS_ELEV_AT.load(Relaxed)) > 1000 {
         MODS_ELEV.store(on_unless_zero(mods_file()) as u8, Relaxed);
@@ -250,7 +251,7 @@ fn side_file() -> Option<PathBuf> {
     std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("RustShell").join("side.txt"))
 }
 
-static SIDE: AtomicU8 = AtomicU8::new(0);
+static SIDE: AtomicU8 = AtomicU8::new(3); // Side::Top, see SIDE_DEFAULT
 static SIDE_AT: AtomicU64 = AtomicU64::new(0);
 
 fn side_code(s: Side) -> u8 {
@@ -262,10 +263,14 @@ fn side_code(s: Side) -> u8 {
     }
 }
 
-/// The bar's edge (bottom unless %ProgramData%\RustShell\side.txt names another edge). Re-read once a second.
+/// The edge the bar ships on: the top one, as a Mac's menu bar and as this shell is tuned to look. A machine whose
+/// %ProgramData%\RustShell\side.txt names another edge gets that one. Re-read once a second.
+pub const SIDE_DEFAULT: Side = Side::Top;
+
+/// The bar's edge (SIDE_DEFAULT unless %ProgramData%\RustShell\side.txt names another edge). Re-read once a second.
 pub fn side() -> Side {
     if now_ms().saturating_sub(SIDE_AT.load(Relaxed)) > 1000 {
-        let s = side_file().and_then(|f| std::fs::read_to_string(f).ok()).map_or(Side::Bottom, |s| Side::parse(&s));
+        let s = side_file().and_then(|f| std::fs::read_to_string(f).ok()).map_or(SIDE_DEFAULT, |s| Side::parse(&s));
         SIDE.store(side_code(s), Relaxed);
         SIDE_AT.store(now_ms(), Relaxed);
     }
@@ -438,10 +443,10 @@ pub fn set_custom_color(i: usize, c: Option<u32>) {
     save_colors(cur);
 }
 
-/// Back to the style's own colours and opacity.
+/// Back to the shipped look: no colours of the user's own and the bar at its default opacity.
 pub fn reset_custom() {
     save_colors([u32::MAX; 7]);
-    set_bar_opacity(100);
+    set_bar_opacity(OPACITY_DEFAULT);
 }
 
 fn save_colors(c: [u32; 7]) {
@@ -459,13 +464,17 @@ fn opacity_file() -> Option<PathBuf> {
     std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("RustShell").join("bar-opacity.txt"))
 }
 
-static OPACITY: AtomicU8 = AtomicU8::new(100);
+static OPACITY: AtomicU8 = AtomicU8::new(OPACITY_DEFAULT);
 static OPACITY_AT: AtomicU64 = AtomicU64::new(0);
+
+/// What a machine without a bar-opacity.txt gets: the bar at 70 %, the see-through look RustShell ships as its own since the
+/// frame learned to keep its icons solid (a plate below that and small labels stop reading).
+pub const OPACITY_DEFAULT: u8 = 70;
 
 /// How opaque the topbar is, percent (30..=100). Re-read once a second.
 pub fn bar_opacity() -> u8 {
     if now_ms().saturating_sub(OPACITY_AT.load(Relaxed)) > 1000 {
-        let v = opacity_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| s.trim().parse::<u8>().ok()).map_or(100, |v| v.clamp(30, 100));
+        let v = opacity_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| s.trim().parse::<u8>().ok()).map_or(OPACITY_DEFAULT, |v| v.clamp(30, 100));
         OPACITY.store(v, Relaxed);
         OPACITY_AT.store(now_ms(), Relaxed);
     }
@@ -1049,13 +1058,14 @@ static DESK_MAG_AT: AtomicU64 = AtomicU64::new(0);
 static DOCK_SHADOW: AtomicU8 = AtomicU8::new(1);
 static DOCK_SHADOW_AT: AtomicU64 = AtomicU64::new(0);
 
-static STICK: AtomicU8 = AtomicU8::new(0);
+static STICK: AtomicU8 = AtomicU8::new(1);
 static STICK_AT: AtomicU64 = AtomicU64::new(0);
 
-/// Windows snap to the screen edges and to each other (off unless %APPDATA%\topbar-stick.txt says 1). Re-read once a second.
+/// Windows snap to the screen edges and to each other. On unless %APPDATA%\topbar-stick.txt says 0: it is what this shell
+/// ships with, and a window that will not snap reads as broken rather than as a choice. Re-read once a second.
 pub fn stick() -> bool {
     if now_ms().saturating_sub(STICK_AT.load(Relaxed)) > 1000 {
-        STICK.store(appdata("topbar-stick.txt").and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|s| s.trim() == "1") as u8, Relaxed);
+        STICK.store(on_unless_zero(appdata("topbar-stick.txt")) as u8, Relaxed);
         STICK_AT.store(now_ms(), Relaxed);
     }
     STICK.load(Relaxed) == 1
