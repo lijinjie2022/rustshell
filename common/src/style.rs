@@ -973,6 +973,28 @@ pub fn set_dock_icon_shadow(on: bool) {
     write_file(mag_file("dock-icon-shadow.txt"), if on { "1" } else { "0" });
 }
 
+static MENU_ROW: AtomicU8 = AtomicU8::new(1);
+static MENU_ROW_AT: AtomicU64 = AtomicU64::new(0);
+
+/// A window whose menu puts a picture on its items keeps its own menu row and the bar draws no menus for it
+/// (#menu-own-row). The pictures of a menu are GDI bitmaps of the app's own process, and no other process can read one:
+/// a row this bar drew for such a menu would be the labels alone, with every picture missing. The window still loses its
+/// caption - only its menu row stays, right under the bar, where the app itself draws and opens it, pictures and all.
+/// On unless %ProgramData%\RustShell\menu-own-row.txt says 0.
+pub fn menu_own_row() -> bool {
+    if now_ms().saturating_sub(MENU_ROW_AT.load(Relaxed)) > 1000 {
+        MENU_ROW.store(on_unless_zero(mag_file("menu-own-row.txt")) as u8, Relaxed);
+        MENU_ROW_AT.store(now_ms(), Relaxed);
+    }
+    MENU_ROW.load(Relaxed) == 1
+}
+
+pub fn set_menu_own_row(on: bool) {
+    MENU_ROW.store(on as u8, Relaxed);
+    MENU_ROW_AT.store(now_ms(), Relaxed);
+    write_file(mag_file("menu-own-row.txt"), if on { "1" } else { "0" });
+}
+
 fn mag_file(name: &str) -> Option<PathBuf> {
     std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("RustShell").join(name))
 }

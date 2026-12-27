@@ -328,6 +328,27 @@ fn offset_of(i: i32) -> i32 {
 // process, which is why the app's own menu shows them.) So an item of a taken menu is drawn with its text alone; an app that
 // draws its own menu row keeps that row, pictures and all.
 
+/// Whether a menu hands out a picture for any of its items, down to the third level this bar reads. An item the app draws
+/// itself wears one of the `HBMMENU_*` numbers where a bitmap would be, and both that and a real bitmap stay in the app's
+/// own process (see the note above `menu_of`), so a menu with pictures is one this bar cannot show whole.
+unsafe fn menu_pictures(hm: HMENU, depth: i32) -> bool {
+    for i in 0..GetMenuItemCount(hm).max(0) {
+        let mut mi: MENUITEMINFOW = zeroed();
+        mi.cbSize = size_of::<MENUITEMINFOW>() as u32;
+        mi.fMask = MIIM_SUBMENU | MIIM_BITMAP;
+        if GetMenuItemInfoW(hm, i as u32, 1, &mut mi) == 0 {
+            continue;
+        }
+        if !mi.hbmpItem.is_null() {
+            return true;
+        }
+        if !mi.hSubMenu.is_null() && depth < 2 && menu_pictures(mi.hSubMenu, depth + 1) {
+            return true;
+        }
+    }
+    false
+}
+
 /// A menu of the app as the bar's own rows: one item per command, its accelerator at the right end, a tick where the app
 /// ticks one. A nested menu becomes a caption and its commands follow, so nothing an app offers is out of reach.
 unsafe fn menu_of(sub: HMENU, depth: i32) -> (Vec<fly::MItem>, Vec<u32>) {
@@ -939,6 +960,12 @@ unsafe fn take(win: HWND) -> Option<Held> {
     // their own title bar and their own menu row, and this bar only stands them under itself: taking the row away would
     // leave the app with no menus at all, which is worse than a second title line on screen.
     let own_frame = bare && row.is_some() && off > bar_h();
+    // A menu that carries pictures stays the app's: those pictures belong to the app's own process and cannot be read here,
+    // so a row the bar drew from it would be the labels with every picture missing. The window keeps that row instead - its
+    // caption still comes off, but its menus stand right under the bar as the app draws them, pictures and all, and the bar
+    // answers for nothing but the title and the buttons. What such a window shows is a second row under the bar; the setting
+    // is there because that row is the only way a menu of this kind keeps its pictures on screen.
+    let own_row = !bare && menu_pictures(hm, 0) && rustshell_common::style::menu_own_row();
     let row_h = row.as_ref().map_or(0, |f| f.h);
     let (top0, hide0) = (wr.top, off + row_h);
     let maximized = wr; // the rectangle the window wears while it is maximized: what it is put back to
@@ -962,7 +989,7 @@ unsafe fn take(win: HWND) -> Option<Held> {
         // a row painted inside the window stays where the app put it and keeps exactly the place its own titles have
         let air = if found.owner == win { 0 } else { pad() };
         items = found.items.iter().map(|(t, x, w)| (t.clone(), air + x, *w)).collect();
-    } else if !bare {
+    } else if !bare && !own_row {
         let mut x = pad();
         for i in 0..GetMenuItemCount(hm) {
             let mut b = [0u16; 128];
@@ -982,7 +1009,7 @@ unsafe fn take(win: HWND) -> Option<Held> {
     let title_w = if title.is_empty() { 0 } else { text_size(dc, f, &title).0.min(sc(240)) };
     SelectObject(dc, of);
     DeleteDC(dc);
-    if items.is_empty() && !bare {
+    if items.is_empty() && !bare && !own_row {
         return None;
     }
     // a rectangle left over from a screen layout that no longer exists: the window goes back onto this screen first, and is
@@ -1054,8 +1081,9 @@ unsafe fn take(win: HWND) -> Option<Held> {
         });
     }
     // the app's menu comes off as well: the bar draws that row itself, and one left standing behind a see-through bar shows
-    // through as a second row under the one the bar draws. It is put back the moment the window gets its own bar back.
-    if !hm.is_null() {
+    // through as a second row under the one the bar draws. It is put back the moment the window gets its own bar back. A menu
+    // the bar cannot draw whole - one with pictures on its items - stays where it is instead, and stands under the bar.
+    if !hm.is_null() && !own_row {
         SetMenu(win, null_mut());
     }
     // the caption comes off for real instead of only being parked behind the bar: the bar is see-through, and a caption that
@@ -1073,7 +1101,9 @@ unsafe fn take(win: HWND) -> Option<Held> {
         ClientToScreen(win, &mut at);
         off = (at.y - wr.top).max(0);
     }
-    let hide = off + row_h; // what the bar hides of the window: the menu, wherever the app keeps it, and nothing else
+    // what the bar hides of the window: the menu, wherever the app keeps it, and nothing else. A row the app draws itself is
+    // not hidden at all: the window stands right under the bar so that row is the one the user sees and clicks.
+    let hide = if own_row { 0 } else { off + row_h };
     let want = RECT { left: wl, top: bar_h() - hide, right: wright, bottom: wb };
     // where it was before the bar took it: the rectangle it was maximized at, or, for a window a bar that is gone lifted,
     // the place it stood at before that
@@ -1095,7 +1125,8 @@ unsafe fn take(win: HWND) -> Option<Held> {
     Some(Held {
         win,
         off,
-        menu: hm,
+        // a row the app keeps is no menu this bar holds: nothing may ever pull it off the window (see follow_front)
+        menu: if own_row { null_mut() } else { hm },
         style: style_last,
         max,
         back,

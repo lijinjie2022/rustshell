@@ -130,6 +130,7 @@ enum Op {
     Look,     // a saved look (theme + colours + transparency), applied on a pick
     Every,    // how often the About page's update check runs on its own
     ModsElev, // load mods even when the shell runs elevated (a machine with UAC switched off)
+    MenuRow,  // a menu with pictures on its items keeps the window's own row under the bar
 }
 
 /// The languages the drop-down offers, in the order it shows them.
@@ -1184,6 +1185,17 @@ fn pages() -> Vec<Page> {
                 Row::Header(t!("Внешний вид", "Look", ja: "外観", pt: "Aparência", zh: "外观").into()),
                 Row::Cycle(t!("Тема", "Theme", ja: "テーマ", pt: "Tema", zh: "主题").into(), theme_text, Op::Theme),
                 Row::Cycle(t!("Прозрачность панели", "Bar opacity", ja: "バーの不透明度", pt: "Opacidade da barra", zh: "任务栏不透明度").into(), opacity_text, Op::Opacity),
+                Row::Switch(
+                    t!(
+                        "Меню с картинками остаётся у окна",
+                        "A menu drawn with pictures keeps the window's own row",
+                        ja: "画像付きメニューはウィンドウ側の行を使う",
+                        pt: "Um menu com imagens fica na linha da janela",
+                        zh: "菜单带图标时用窗口自己那行菜单"
+                    ).into(),
+                    || Some(rustshell_common::style::menu_own_row()),
+                    Op::MenuRow,
+                ),
                 Row::Header(t!("Цвета (справа: сейчас)", "Colors (right: what is shown)", ja: "色 (右: 現在)", pt: "Cores (direita: o que aparece)", zh: "颜色（右侧为当前值）").into()),
                 Row::Item(t!("Фон", "Background", ja: "背景", pt: "Fundo", zh: "背景").into(), color_text(0), Cmd::Color(0)),
                 Row::Item(t!("Линии и рамки", "Lines and borders", ja: "線と枠", pt: "Linhas e bordas", zh: "线条与边框").into(), color_text(1), Cmd::Color(1)),
@@ -1878,6 +1890,12 @@ unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
         Op::ModsElev => {
             // with UAC switched off every process is elevated: without this switch no mod would ever load
             rustshell_common::style::set_mods_allow_elevated(!rustshell_common::style::mods_allow_elevated());
+            ping();
+        }
+        Op::MenuRow => {
+            // a menu the bar cannot draw whole - one with pictures on its items, which belong to the app's process alone -
+            // keeps the app's own row under the bar instead; this is the switch that decides it
+            rustshell_common::style::set_menu_own_row(!rustshell_common::style::menu_own_row());
             ping();
         }
         // the four of the RustShell bar that the gear menu used to hold: one writer, one file, the bar watches it
