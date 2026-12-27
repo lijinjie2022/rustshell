@@ -577,6 +577,7 @@ unsafe fn follow_front() {
     // a window that moved itself -- it was restored, dragged or laid out anew -- takes its bar back and is left alone
     let mut lost = Vec::new();
     let mut moved = Vec::new();
+    let mut again = Vec::new();
     HELD.with_borrow_mut(|v| {
         v.retain(|h| {
             if IsWindow(h.win) == 0 {
@@ -589,7 +590,8 @@ unsafe fn follow_front() {
                 return false;
             }
             if IsZoomed(h.win) != 0 {
-                return true; // maximized again: taken over once more below
+                again.push(h.clone()); // maximized again: the one in front is taken anew below
+                return true;
             }
             // a window the app put down itself is left alone until it comes back: laying out a minimized window only
             // spoils the rectangle it would be restored to
@@ -628,6 +630,20 @@ unsafe fn follow_front() {
     }
     if own_window(fg) {
         return; // one of the bar's own menus or tips holds the focus for a moment: the row stays as it is
+    }
+    // A window the bar holds that was maximized again while another window stood in front would stay maximized over the bar
+    // with no caption of its own - the bar is see-through, so nothing would be hiding that title bar but the bar would be
+    // under the window's own frame. It is put back under the bar where the bar keeps it; only the window in front is taken
+    // over anew, which is what the other branch below does.
+    for h in again {
+        if h.win == fg || IsWindow(h.win) == 0 {
+            continue;
+        }
+        if IsZoomed(h.win) != 0 {
+            SetWindowLongW(h.win, GWL_STYLE, h.style & !(WS_MAXIMIZE as i32) & !(WS_CAPTION as i32));
+            SetWindowPos(h.win, null_mut(), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
+        }
+        place(h.win, &h.want);
     }
     let fw = fg as isize;
     if SHUN.get() != 0 && SHUN.get() != fw {
@@ -1014,16 +1030,23 @@ unsafe fn take(win: HWND) -> Option<Held> {
     if zoomed {
         let _ = LockWindowUpdate(win);
         SetWindowLongW(win, GWL_STYLE, style_last & !(WS_MAXIMIZE as i32));
+        // The placement is only written when the window has no restore rectangle of its own. Writing it is not free: the
+        // placement carries the restore rectangle and `showCmd` puts the window back at that rectangle, so a window that is
+        // maximized is put back to its ordinary size for a moment in the middle of the takeover. An app that keeps a
+        // maximized state of its own - the Lazarus IDE does - reads that as its restore, lays itself out again and maximizes
+        // itself back, and the window ends up at its own maximized rectangle where this bar cannot follow it: it is let go
+        // and asked again, which is what looked like a title bar that merges only some of the time. Everywhere else Windows
+        // keeps the restore rectangle it already has, and the one read above is what the green button goes back to anyway.
         if placed {
             let (nw, nh) = (wp.rcNormalPosition.right - wp.rcNormalPosition.left, wp.rcNormalPosition.bottom - wp.rcNormalPosition.top);
             if nw < sc(160) || nh < sc(100) {
                 // a window of its own, on the screen and clear of the bar, written the way a placement counts it
                 let own = RECT { left: wr.left + sc(60), top: wr.top + sc(60), right: wr.right - sc(60), bottom: wr.bottom - sc(60) };
                 wp.rcNormalPosition = as_placement(&own, &mi);
+                wp.showCmd = 8; // SW_SHOWNA: the rectangle is written down, the window is not activated
+                wp.flags |= 4; // WPF_ASYNCWINDOWPLACEMENT: a busy app must not stall the bar
+                let _ = SetWindowPlacement(win, &wp);
             }
-            wp.showCmd = 8; // SW_SHOWNA: the rectangle is written down, the window is not activated
-            wp.flags |= 4; // WPF_ASYNCWINDOWPLACEMENT: a busy app must not stall the bar
-            let _ = SetWindowPlacement(win, &wp);
         }
     }
     // an app that keeps its menu row in its own frame keeps it here too: neither its caption nor its row comes off, nothing
