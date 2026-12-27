@@ -4561,6 +4561,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if work_area_drifted() { place(hwnd); }
         }
         WM_DESTROY => {
+            // a window the bar answers for was left without its own title bar and menu: put both back before going, or it
+            // would sit there stripped with nothing left to give them back
+            appmenu::give_all_back();
             let mut ab: APPBARDATA = zeroed();
             ab.cbSize = size_of::<APPBARDATA>() as u32;
             ab.hWnd = hwnd;

@@ -623,6 +623,11 @@ unsafe fn follow_front() {
                     SetWindowLongW(fg, GWL_STYLE, h.style & !(WS_MAXIMIZE as i32) & !(WS_CAPTION as i32));
                     SetWindowPos(fg, null_mut(), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
                 }
+                // ...and the same for its menu, which some toolkits put back on the window while they lay themselves out:
+                // left there it shows through the bar as a second row of titles under the ones the bar draws
+                if !h.menu.is_null() && !GetMenu(fg).is_null() {
+                    SetMenu(fg, null_mut());
+                }
                 place(fg, &h.want);
             }
         }

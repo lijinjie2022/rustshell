@@ -17,7 +17,9 @@ edge, so nothing of the window is behind the bar at all, at any opacity.
 
 **Everything comes back when the window gets its own bar back.** The green button, minimize, and every give-back path restore
 the original style word *and* put the menu back on the window; a window that is not held never notices. The bar keeps re-taking
-the frame each tick in case an app resets its styles on a frame change.
+the frame — and the menu, which toolkits such as LCL put back on the window while they lay it out — each tick, in case an app
+resets either. When the bar itself goes away the held windows are given everything back on the way out, so a restart of the
+shell never leaves one sitting there stripped.
 
 **One guard.** A held window is moved up so its (now empty) frame edge sits under the bar; that must not be mistaken for a
 full-screen game by the auto-hide logic, so `fg_covers` skips windows the menu bar answers for.
