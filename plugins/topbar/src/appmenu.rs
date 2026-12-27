@@ -53,6 +53,7 @@ struct Held {
     strip0: i32,     // where the row's first title sits inside the row itself
     row_x: i32,      // where the row's first title sits inside the window, for a row that cannot be moved
     anchor: bool,    // the row is painted inside the app's own window and stays where the app put it
+    keep: bool,      // the window keeps its own caption and its own menu row: the bar carries the title and the buttons alone
 }
 
 thread_local! {
@@ -320,6 +321,12 @@ pub(crate) unsafe fn toggle_zoom() -> bool {
 fn offset_of(i: i32) -> i32 {
     cur().and_then(|h| h.items.get(i.max(0) as usize).map(|x| x.1)).unwrap_or(pad())
 }
+
+// An item's own picture stays with the app that made it: the bitmap a menu hands out for an item is a GDI object of the app's
+// own process, and no process can read another one's -- `GetObjectType` answers 0 on such a handle from here and `GetObjectW`
+// nothing, so its pixels cannot be copied for this bar to draw. (Windows draws those pictures itself, inside the app's
+// process, which is why the app's own menu shows them.) So an item of a taken menu is drawn with its text alone; an app that
+// draws its own menu row keeps that row, pictures and all.
 
 /// A menu of the app as the bar's own rows: one item per command, its accelerator at the right end, a tick where the app
 /// ticks one. A nested menu becomes a caption and its commands follow, so nothing an app offers is out of reach.
@@ -632,8 +639,9 @@ unsafe fn follow_front() {
                 }
             } else {
                 // the app may have put its caption back while laying itself out (some do on every frame change): off again
-                // before the window is put in place, otherwise it shows through the bar as a second title bar
-                if GetWindowLongW(fg, GWL_STYLE) as u32 & WS_CAPTION != 0 {
+                // before the window is put in place, otherwise it shows through the bar as a second title bar. A window that
+                // keeps its own frame keeps its caption too: it is the one thing its own menu row holds on to.
+                if !h.keep && GetWindowLongW(fg, GWL_STYLE) as u32 & WS_CAPTION != 0 {
                     SetWindowLongW(fg, GWL_STYLE, h.style & !(WS_MAXIMIZE as i32) & !(WS_CAPTION as i32));
                     SetWindowPos(fg, null_mut(), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
                 }
@@ -925,6 +933,12 @@ unsafe fn take(win: HWND) -> Option<Held> {
     if bare && row.is_none() && (style as u32 & WS_CAPTION == 0 || off < sc(24) || off > sc(40)) {
         return None;
     }
+    // A toolkit that paints its menu row above its client area, as part of its own frame and right under its caption - LCL,
+    // the toolkit the Lazarus IDE is built on, does - loses that row the moment the frame changes: it goes with the caption
+    // and the app never puts it back, not when the caption returns and not on any later relayout. Windows like that keep
+    // their own title bar and their own menu row, and this bar only stands them under itself: taking the row away would
+    // leave the app with no menus at all, which is worse than a second title line on screen.
+    let own_frame = bare && row.is_some() && off > bar_h();
     let row_h = row.as_ref().map_or(0, |f| f.h);
     let (top0, hide0) = (wr.top, off + row_h);
     let maximized = wr; // the rectangle the window wears while it is maximized: what it is put back to
@@ -1003,6 +1017,42 @@ unsafe fn take(win: HWND) -> Option<Held> {
             let _ = SetWindowPlacement(win, &wp);
         }
     }
+    // an app that keeps its menu row in its own frame keeps it here too: neither its caption nor its row comes off, nothing
+    // of the window goes behind the bar, and the bar carries its title and its buttons alone. The window is stood under the
+    // bar instead, so its caption and its own row stand on the screen where the user can see them and use them.
+    if own_frame {
+        let want = if known {
+            RECT { left: mi.rcWork.left, top: bar_h(), right: mi.rcWork.right, bottom: mi.rcWork.bottom }
+        } else {
+            RECT { left: wl, top: bar_h(), right: wright, bottom: wb }
+        };
+        let max = if lifted { RECT { left: wl, top: top0 + hide0, right: wright, bottom: wb } } else { maximized };
+        place(win, &want);
+        if zoomed {
+            LockWindowUpdate(null_mut());
+            RedrawWindow(win, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW | RDW_FRAME);
+        }
+        let back = if lifted { max } else { back_rect(&from_placement(&wp.rcNormalPosition, &mi), &mi) };
+        return Some(Held {
+            win,
+            off,
+            menu: null_mut(),
+            style: style_last,
+            max,
+            back,
+            want,
+            title,
+            title_w,
+            items: Vec::new(),
+            strip: 0,
+            path: Vec::new(),
+            strip_x: 0,
+            strip0: 0,
+            row_x: 0,
+            anchor: false,
+            keep: true,
+        });
+    }
     // the app's menu comes off as well: the bar draws that row itself, and one left standing behind a see-through bar shows
     // through as a second row under the one the bar draws. It is put back the moment the window gets its own bar back.
     if !hm.is_null() {
@@ -1059,6 +1109,7 @@ unsafe fn take(win: HWND) -> Option<Held> {
         strip0,
         row_x,
         anchor,
+        keep: false,
     })
 }
 
