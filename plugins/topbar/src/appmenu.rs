@@ -328,27 +328,6 @@ fn offset_of(i: i32) -> i32 {
 // process, which is why the app's own menu shows them.) So an item of a taken menu is drawn with its text alone; an app that
 // draws its own menu row keeps that row, pictures and all.
 
-/// Whether a menu hands out a picture for any of its items, down to the third level this bar reads. An item the app draws
-/// itself wears one of the `HBMMENU_*` numbers where a bitmap would be, and both that and a real bitmap stay in the app's
-/// own process (see the note above `menu_of`), so a menu with pictures is one this bar cannot show whole.
-unsafe fn menu_pictures(hm: HMENU, depth: i32) -> bool {
-    for i in 0..GetMenuItemCount(hm).max(0) {
-        let mut mi: MENUITEMINFOW = zeroed();
-        mi.cbSize = size_of::<MENUITEMINFOW>() as u32;
-        mi.fMask = MIIM_SUBMENU | MIIM_BITMAP;
-        if GetMenuItemInfoW(hm, i as u32, 1, &mut mi) == 0 {
-            continue;
-        }
-        if !mi.hbmpItem.is_null() {
-            return true;
-        }
-        if !mi.hSubMenu.is_null() && depth < 2 && menu_pictures(mi.hSubMenu, depth + 1) {
-            return true;
-        }
-    }
-    false
-}
-
 /// A menu of the app as the bar's own rows: one item per command, its accelerator at the right end, a tick where the app
 /// ticks one. A nested menu becomes a caption and its commands follow, so nothing an app offers is out of reach.
 unsafe fn menu_of(sub: HMENU, depth: i32) -> (Vec<fly::MItem>, Vec<u32>) {
@@ -476,6 +455,18 @@ fn shell_class(w: HWND) -> bool {
     let mut cls = [0u16; 64];
     let n = unsafe { GetClassNameW(w, cls.as_mut_ptr(), 64) }.max(0) as usize;
     matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "topbar" | "topbar_dock")
+}
+
+/// The one app whose own menu row the bar draws itself: the plain editor's menu is a small Win32 menu of text items, and the
+/// bar answers it with WM_COMMAND, so it fits on the bar as the app draws it. Every other window keeps its own row under the
+/// bar instead - a row rebuilt here would lose whatever the app draws with it (toolkits put pictures and their own spacing in
+/// it, and a toolkit that paints the row inside its own frame loses it for good the moment the frame changes).
+fn is_notepad(win: HWND) -> bool {
+    let mut pid = 0u32;
+    if unsafe { GetWindowThreadProcessId(win, &mut pid) } == 0 || pid == 0 {
+        return false;
+    }
+    rustshell_common::proc::exe_name(pid).is_some_and(|n| n.eq_ignore_ascii_case("notepad.exe"))
 }
 
 /// What the bar shows of an app: which window has the row, how many are held, and the title of the one in front.
@@ -666,8 +657,8 @@ unsafe fn follow_front() {
                     SetWindowLongW(fg, GWL_STYLE, h.style & !(WS_MAXIMIZE as i32) & !(WS_CAPTION as i32));
                     SetWindowPos(fg, null_mut(), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
                 }
-                // ...and the same for its menu, which some toolkits put back on the window while they lay themselves out:
-                // left there it shows through the bar as a second row of titles under the ones the bar draws
+                // ...and the same for a menu this bar holds: put back on the window while it laid itself out, it would show
+                // through the bar as a second row of titles under the ones the bar draws
                 if !h.menu.is_null() && !GetMenu(fg).is_null() {
                     SetMenu(fg, null_mut());
                 }
@@ -960,12 +951,6 @@ unsafe fn take(win: HWND) -> Option<Held> {
     // their own title bar and their own menu row, and this bar only stands them under itself: taking the row away would
     // leave the app with no menus at all, which is worse than a second title line on screen.
     let own_frame = bare && row.is_some() && off > bar_h();
-    // A menu that carries pictures stays the app's: those pictures belong to the app's own process and cannot be read here,
-    // so a row the bar drew from it would be the labels with every picture missing. The window keeps that row instead - its
-    // caption still comes off, but its menus stand right under the bar as the app draws them, pictures and all, and the bar
-    // answers for nothing but the title and the buttons. What such a window shows is a second row under the bar; the setting
-    // is there because that row is the only way a menu of this kind keeps its pictures on screen.
-    let own_row = !bare && menu_pictures(hm, 0) && rustshell_common::style::menu_own_row();
     let row_h = row.as_ref().map_or(0, |f| f.h);
     let (top0, hide0) = (wr.top, off + row_h);
     let maximized = wr; // the rectangle the window wears while it is maximized: what it is put back to
@@ -980,16 +965,16 @@ unsafe fn take(win: HWND) -> Option<Held> {
     } else {
         (wr.left, wr.right, wr.bottom)
     };
+    // Only the plain editor's menu is drawn here: its Win32 row is text alone, so a row of the bar's own matches it item for
+    // item and every command still goes back to the app as WM_COMMAND. Every other window keeps its own menu row - it stands
+    // on the screen right under the bar, exactly where the app put it, so nothing of it is out of reach and every menu opens
+    // the way its app opens it, pictures and accelerators and all.
+    let ink = !bare && is_notepad(win);
     let dc = CreateCompatibleDC(null_mut());
     let f = bar_fonts()[0];
     let of = SelectObject(dc, f);
     let mut items = Vec::new();
-    if let Some(found) = &row {
-        // a row in a child window of its own is moved under the bar's titles and needs the air the bar keeps around one;
-        // a row painted inside the window stays where the app put it and keeps exactly the place its own titles have
-        let air = if found.owner == win { 0 } else { pad() };
-        items = found.items.iter().map(|(t, x, w)| (t.clone(), air + x, *w)).collect();
-    } else if !bare && !own_row {
+    if ink {
         let mut x = pad();
         for i in 0..GetMenuItemCount(hm) {
             let mut b = [0u16; 128];
@@ -1009,9 +994,6 @@ unsafe fn take(win: HWND) -> Option<Held> {
     let title_w = if title.is_empty() { 0 } else { text_size(dc, f, &title).0.min(sc(240)) };
     SelectObject(dc, of);
     DeleteDC(dc);
-    if items.is_empty() && !bare && !own_row {
-        return None;
-    }
     // a rectangle left over from a screen layout that no longer exists: the window goes back onto this screen first, and is
     // taken again from there, instead of being lifted to a place where its caption was never on screen to begin with. Every
     // check that can still turn the window down has to be made before it is touched at all, or it is left without its caption
@@ -1080,16 +1062,16 @@ unsafe fn take(win: HWND) -> Option<Held> {
             keep: true,
         });
     }
-    // the app's menu comes off as well: the bar draws that row itself, and one left standing behind a see-through bar shows
-    // through as a second row under the one the bar draws. It is put back the moment the window gets its own bar back. A menu
-    // the bar cannot draw whole - one with pictures on its items - stays where it is instead, and stands under the bar.
-    if !hm.is_null() && !own_row {
+    // The editor's menu comes off: the bar draws that row itself, and one left standing behind a see-through bar shows
+    // through as a second row under the one the bar draws. It is put back the moment the window gets its own bar back.
+    // Every other window keeps its menu: nothing here draws it, so nothing may take it away.
+    if ink && !hm.is_null() {
         SetMenu(win, null_mut());
     }
     // the caption comes off for real instead of only being parked behind the bar: the bar is see-through, and a caption that
     // is merely covered shows through it as a second title bar under the one the bar draws. What still sits above the client
-    // area afterwards is a menu row the app owns and cannot be taken away from it, which the bar hides; the style the window
-    // came with is kept in Held and goes back the moment the window is let go.
+    // area afterwards is the app's own menu row, which stands on the screen under the bar; the style the window came with is
+    // kept in Held and goes back the moment the window is let go.
     if GetWindowLongW(win, GWL_STYLE) as u32 & WS_CAPTION != 0 {
         SetWindowLongW(win, GWL_STYLE, GetWindowLongW(win, GWL_STYLE) & !(WS_CAPTION as i32));
         SetWindowPos(win, null_mut(), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
@@ -1101,9 +1083,9 @@ unsafe fn take(win: HWND) -> Option<Held> {
         ClientToScreen(win, &mut at);
         off = (at.y - wr.top).max(0);
     }
-    // what the bar hides of the window: the menu, wherever the app keeps it, and nothing else. A row the app draws itself is
-    // not hidden at all: the window stands right under the bar so that row is the one the user sees and clicks.
-    let hide = if own_row { 0 } else { off + row_h };
+    // what the bar hides of the window: its menu, and nothing else. The editor's copy goes behind the bar, since the bar
+    // shows the same row itself; every other window stands at the top of the work area with its own row showing under the bar
+    let hide = if ink { off + row_h } else { 0 };
     let want = RECT { left: wl, top: bar_h() - hide, right: wright, bottom: wb };
     // where it was before the bar took it: the rectangle it was maximized at, or, for a window a bar that is gone lifted,
     // the place it stood at before that
@@ -1116,17 +1098,14 @@ unsafe fn take(win: HWND) -> Option<Held> {
     // where the green button puts it: the size the window had before it was maximized, which an app that never came out of
     // the maximized state leaves behind as either nothing or the maximized rectangle itself
     let back = if lifted { max } else { back_rect(&from_placement(&wp.rcNormalPosition, &mi), &mi) };
-    // the row is answered for by the window itself when it is painted inside it, and by its own window when it has one
-    let (strip, path, strip_x, strip0, row_x, anchor) = match &row {
-        Some(found) if found.owner == win => (win as isize, found.path.clone(), 0, 0, found.x - wr.left, true),
-        Some(found) => (found.owner as isize, Vec::new(), found.origin - wr.left, found.x - found.origin, 0, false),
-        None => (0, Vec::new(), 0, 0, 0, false),
-    };
+    // No row of the app is lined up or moved: it keeps the place its own window gives it. The fields stay at zero, which is
+    // what every path that would touch a row checks first.
+    let (strip, path, strip_x, strip0, row_x, anchor) = (0isize, Vec::new(), 0, 0, 0, false);
     Some(Held {
         win,
         off,
-        // a row the app keeps is no menu this bar holds: nothing may ever pull it off the window (see follow_front)
-        menu: if own_row { null_mut() } else { hm },
+        // the editor's menu is held here, since the bar answers it (see follow_front); every other window keeps its own
+        menu: if ink { hm } else { null_mut() },
         style: style_last,
         max,
         back,
