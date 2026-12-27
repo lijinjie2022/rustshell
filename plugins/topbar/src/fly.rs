@@ -1303,7 +1303,10 @@ thread_local! {
     static MPICK: RefCell<Option<Pick>> = const { RefCell::new(None) };
 }
 const MW: i32 = 272; // menu width
-const MROW: i32 = 38;
+// A menu that answers a Windows app's own menu wears that app's letters, so its rows are the height a Windows menu gives
+// them (12 px letters in a 25 px row at 100 %), not the roomier rows of this shell's own panels.
+const MROW: i32 = 25;
+const MSEP: i32 = 7; // the air a separator line takes above the row it stands on
 const MHEAD_H: i32 = 58;
 thread_local! { static MENU_BOTTOM: Cell<i32> = const { Cell::new(0) }; } // 0: hang from the bar, else above this screen y (the dock)
 // A menu opened on another monitor's bar (#124): that bar's screen rect and whether it stands at its monitor's top. The
@@ -1371,6 +1374,32 @@ pub fn menu_at(x: i32, head: Option<(HICON, &'static str, String, String)>, item
     toggle(Kind::Menu);
 }
 
+thread_local! { static MFONT: Cell<(HFONT, u64)> = const { Cell::new((null_mut(), 0)) }; }
+
+/// The letters a Windows menu is drawn with: the non-client metrics' own menu font, so a menu that answers an app's menu
+/// reads exactly like that app's menu - same face, same size, same weight - instead of the bar's roomier UI face.
+unsafe fn menu_font() -> HFONT {
+    let key = (SCALE.get() * 1000.0) as u64;
+    let (held, k) = MFONT.get();
+    if k == key && !held.is_null() {
+        return held;
+    }
+    if !held.is_null() {
+        DeleteObject(held);
+    }
+    let mut ncm: NONCLIENTMETRICSW = zeroed();
+    ncm.cbSize = std::mem::size_of::<NONCLIENTMETRICSW>() as u32;
+    let mut f = null_mut();
+    if SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, ncm.cbSize, &mut ncm as *mut _ as *mut _, 0) != 0 {
+        f = CreateFontIndirectW(&ncm.lfMenuFont);
+    }
+    if f.is_null() {
+        f = CreateFontW(-sc(12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
+    }
+    MFONT.set((f, key));
+    f
+}
+
 /// (top, bottom) of each menu item in logical px, and the panel height.
 fn menu_rows() -> (Vec<(i32, i32)>, i32) {
     let mut y = if MHEAD.with_borrow(|h| h.is_some()) { MHEAD_H + 9 } else { 6 };
@@ -1378,11 +1407,17 @@ fn menu_rows() -> (Vec<(i32, i32)>, i32) {
         m.iter()
             .map(|it| {
                 if it.sep {
-                    y += 9;
+                    y += MSEP;
                 }
-                let h = if it.head { 28 } else { MROW };
+                // a separator is a line with air either side, not a row of its own: a Windows menu gives it the same
+                // 15 px in total whatever the rows above and below are
+                let h = if it.sep { 1 } else if it.head { 28 } else { MROW };
                 y += h;
-                (y - h, y)
+                let top = y - h;
+                if it.sep {
+                    y += MSEP;
+                }
+                (top, top + h)
             })
             .collect()
     });
@@ -2504,7 +2539,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     let Act::Menu(i) = *a else { continue };
                     let it = &items[i as usize];
                     if it.sep {
-                        fill(dc, RECT { left: rc.left + sc(6), top: rc.top - sc(5), right: rc.right - sc(6), bottom: rc.top - sc(5) + 1 }, pal().line, 0);
+                        fill(dc, RECT { left: rc.left + sc(6), top: rc.top, right: rc.right - sc(6), bottom: rc.top + 1 }, pal().line, 0);
                     }
                     let col = if it.danger { BAD } else { pal().text };
                     g(*a, *rc, pal().bg, if it.danger { mix(pal().bg, BAD, 0.22) } else { pal().hover }, sc(8));
@@ -2530,11 +2565,14 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     if it.beta {
                         text(dc, "BETA", RECT { left: lx, right: rx, ..*rc }, rgb(255, 59, 48), DT_RIGHT);
                     }
+                    SelectObject(dc, menu_font());
+                    // the accelerator takes the room its own letters need, the way a Windows menu lays a row out
+                    let hint_w = if it.hint.is_empty() { 0 } else { text_size(dc, menu_font(), &it.hint).0 + sc(28) };
+                    // the accelerator sits in the same ink as the label, the way a Windows menu sets a row
                     if !it.hint.is_empty() {
-                        text(dc, &it.hint, RECT { left: lx, right: rx, ..*rc }, mix(pal().dim, pal().bg, 0.25), DT_RIGHT);
+                        text(dc, &it.hint, RECT { left: lx, right: rx, ..*rc }, mix(pal().dim, col, 0.7), DT_RIGHT);
                     }
-                    SelectObject(dc, f_txt);
-                    text(dc, &it.label, RECT { left: lx, right: rx - match it.hint.chars().count() { 0 => 0, 1..=2 => sc(20), _ => sc(96) }, ..*rc }, if it.on { pal().accent } else { col }, DT_LEFT);
+                    text(dc, &it.label, RECT { left: lx, right: rx - hint_w, ..*rc }, if it.on { pal().accent } else { col }, DT_LEFT);
                 }
             });
         }

@@ -4,6 +4,17 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-27 — the menu the bar draws reads like the app's own menu
+
+The bar draws an app's menu row itself, and its fly-out menus stood in for that app's menus while looking nothing like them:
+38 px rows, the shell's own UI face, accelerator letters stripped off ("撤销" instead of "撤销(U)"), shortcuts set in a pale
+12 px cut, separators taking a whole row of their own.
+
+The menu now borrows the system's own metrics — `NONCLIENTMETRICS.lfMenuFont` (cached per scale) at a 25 px row, a 7 px
+separator with air either side instead of a row, one font for both the label and its shortcut, and the accelerator suffix kept
+with only its `&` dropped, since the bar draws text with `DT_NOPREFIX`. A menu that answers an app's menu now reads like that
+app's menu: same face, same size, same row.
+
 ## 2026-12-27 — a maximized window really gives up its own title bar
 
 **What a user saw.** With the bar on top and `顶栏不透明度` below 100 %, a maximized window showed its *own* caption — and its

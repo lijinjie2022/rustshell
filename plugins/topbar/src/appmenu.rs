@@ -342,19 +342,23 @@ unsafe fn menu_of(sub: HMENU, depth: i32) -> (Vec<fly::MItem>, Vec<u32>) {
             continue;
         }
         let text = String::from_utf16_lossy(&buf[..(mi.cch as usize).min(256)]);
-        let (head, accel) = match text.split_once('\t') {
-            Some((l, a)) => (plain(l), a.trim().to_string()),
-            None => (plain(&text), String::new()),
+        // an item keeps the letter its accelerator names ("撤销(U)"): Windows draws that suffix in the row, so a menu
+        // that stands in for the app's own menu shows it too - only the mnemonic's & goes, since this shell draws its
+        // menu text with DT_NOPREFIX and would otherwise print the ampersand. A title the bar shows on its own is
+        // stripped of the suffix entirely.
+        let (label, accel) = match text.split_once('\t') {
+            Some((l, a)) => (l.replace('&', ""), a.trim().to_string()),
+            None => (text.replace('&', ""), String::new()),
         };
         if !mi.hSubMenu.is_null() && depth < 2 {
-            items.push(fly::MItem::head(head));
+            items.push(fly::MItem::head(plain(&label)));
             cmds.push(0);
             let (sub_items, sub_cmds) = menu_of(mi.hSubMenu, depth + 1);
             items.extend(sub_items);
             cmds.extend(sub_cmds);
             continue;
         }
-        let mut it = fly::MItem::new(head);
+        let mut it = fly::MItem::new(label);
         if !accel.is_empty() {
             it = it.hint(accel);
         }
