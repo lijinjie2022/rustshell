@@ -38,7 +38,8 @@ pub(crate) fn pos_of(id: i32) -> Option<i32> {
 #[derive(Clone)]
 struct Held {
     win: HWND,
-    off: i32,    // caption plus menu height: how far the window sits above the bar
+    off: i32,    // what sits above the client area of a taken window: its menu row, wherever the app keeps it
+    menu: *mut core::ffi::c_void, // the menu the window came with, taken off while the bar answers for it and put back when it is let go
     style: i32,  // the window style it had while maximized, to give back
     max: RECT,   // the rect it had while maximized, to give back
     back: RECT,  // where it goes when the green button gives it its own bar back: the size it had before maximizing
@@ -216,7 +217,6 @@ pub(crate) unsafe fn paint(dc: HDC, left: i32, top: i32, bot: i32, hot: i32) -> 
 
 /// Answers a click on the row: the window buttons act on the window, a menu title drops that menu under the bar.
 pub(crate) unsafe fn activate(id: i32) {
-
     let Some(h) = cur() else { return };
     let win = h.win;
     match id {
@@ -256,7 +256,8 @@ pub(crate) unsafe fn activate(id: i32) {
                 row_menu(&h, i);
                 return;
             }
-            let hm = GetMenu(win);
+            // while the bar answers for the window the menu is off the window and kept in `h`, so read it from there
+            let hm = if h.menu.is_null() { GetMenu(win) } else { h.menu };
             if hm.is_null() {
                 return;
             }
@@ -501,7 +502,8 @@ unsafe extern "system" fn here_cb(w: HWND, p: isize) -> i32 {
     }
     let style = GetWindowLongW(w, GWL_STYLE) as u32;
     let ex = GetWindowLongW(w, GWL_EXSTYLE) as u32;
-    if style & WS_CAPTION != WS_CAPTION || ex & WS_EX_TOOLWINDOW != 0 && ex & WS_EX_APPWINDOW == 0 {
+    // a window this bar took has no caption of its own any more, and is still the very window this screen is showing
+    if (style & WS_CAPTION != WS_CAPTION && !holds(w)) || ex & WS_EX_TOOLWINDOW != 0 && ex & WS_EX_APPWINDOW == 0 {
         return 1;
     }
     if MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) as isize != s.mon {
@@ -615,6 +617,12 @@ unsafe fn follow_front() {
                     None => give_back(&h),
                 }
             } else {
+                // the app may have put its caption back while laying itself out (some do on every frame change): off again
+                // before the window is put in place, otherwise it shows through the bar as a second title bar
+                if GetWindowLongW(fg, GWL_STYLE) as u32 & WS_CAPTION != 0 {
+                    SetWindowLongW(fg, GWL_STYLE, h.style & !(WS_MAXIMIZE as i32) & !(WS_CAPTION as i32));
+                    SetWindowPos(fg, null_mut(), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
+                }
                 place(fg, &h.want);
             }
         }
@@ -731,6 +739,7 @@ unsafe fn give_back(h: &Held) {
 /// so that its frame is never drawn covering the screen on the way there.
 unsafe fn give_style(h: &Held) {
     if IsWindow(h.win) != 0 {
+        strip_home(h);
         SetWindowLongW(h.win, GWL_STYLE, h.style);
     }
 }
@@ -842,8 +851,9 @@ unsafe fn place(win: HWND, want: &RECT) {
     }
 }
 
-/// Takes the bar of a maximized window: it becomes an ordinary window sitting just high enough for its caption and menu to
-/// hide behind this bar, and what the bar draws for it is read off the window itself.
+/// Takes the bar of a maximized window: its caption is taken off and it becomes an ordinary window whose client area starts
+/// right under this bar, with only what cannot come off - a menu row - parked out of sight behind it, and what the bar draws
+/// for the window is read off the window itself.
 unsafe fn take(win: HWND) -> Option<Held> {
     if win.is_null() || IsWindowVisible(win) == 0 || IsIconic(win) != 0 {
         return None;
@@ -880,7 +890,7 @@ unsafe fn take(win: HWND) -> Option<Held> {
     }
     let hm = GetMenu(win);
     // how much of the window sits above its client area: the caption and the menu, nothing else
-    let off = pt.y - wr.top;
+    let mut off = pt.y - wr.top;
     if off <= 2 || off > sc(120) {
         return None;
     }
@@ -897,12 +907,19 @@ unsafe fn take(win: HWND) -> Option<Held> {
         return None;
     }
     let row_h = row.as_ref().map_or(0, |f| f.h);
-    let hide = off + row_h; // what the bar hides of the window: caption and the menu, wherever the app keeps it
-    // a rectangle left over from a screen layout that no longer exists: the window goes back onto this screen first, and is
-    // taken again from there, instead of being lifted to a place where its caption was never on screen to begin with
-    if lifted && known && wr.top + hide < mi.rcMonitor.top {
-        return None;
-    }
+    let (top0, hide0) = (wr.top, off + row_h);
+    let maximized = wr; // the rectangle the window wears while it is maximized: what it is put back to
+    // the window is taken up to the edges of this screen and no further: a rectangle that reaches past them is stale, and
+    // taking it at its word would leave a window taller than the desk, with nothing on the bar to answer for it
+    let (wl, wright, wb) = if known {
+        (
+            wr.left.max(mi.rcWork.left - sc(16)),
+            wr.right.min(mi.rcWork.right + sc(16)),
+            wr.bottom.min(mi.rcWork.bottom + sc(16)),
+        )
+    } else {
+        (wr.left, wr.right, wr.bottom)
+    };
     let dc = CreateCompatibleDC(null_mut());
     let f = bar_fonts()[0];
     let of = SelectObject(dc, f);
@@ -935,34 +952,24 @@ unsafe fn take(win: HWND) -> Option<Held> {
     if items.is_empty() && !bare {
         return None;
     }
+    // a rectangle left over from a screen layout that no longer exists: the window goes back onto this screen first, and is
+    // taken again from there, instead of being lifted to a place where its caption was never on screen to begin with. Every
+    // check that can still turn the window down has to be made before it is touched at all, or it is left without its caption
+    // and with nothing on the bar answering for it.
+    if lifted && known && top0 + hide0 < mi.rcMonitor.top {
+        return None;
+    }
     let style_last = style;
     // what the window would be restored to once the maximize bit is gone: clearing the bit makes Windows forget it, and a
     // window with an empty restore rectangle cannot be brought back by anything that restores rather than maximizes it
     let mut wp: WINDOWPLACEMENT = zeroed();
     wp.length = size_of::<WINDOWPLACEMENT>() as u32;
     let placed = GetWindowPlacement(win, &mut wp) != 0;
-
-    // the window is taken up to the edges of this screen and no further: a rectangle that reaches past them is stale, and
-    // taking it at its word would leave a window taller than the desk, with nothing on the bar to answer for it
-    let (wl, wright, wb) = if known {
-        (
-            wr.left.max(mi.rcWork.left - sc(16)),
-            wr.right.min(mi.rcWork.right + sc(16)),
-            wr.bottom.min(mi.rcWork.bottom + sc(16)),
-        )
-    } else {
-        (wr.left, wr.right, wr.bottom)
-    };
-    let want = RECT { left: wl, top: bar_h() - hide, right: wright, bottom: wb };
-    let max = if lifted {
-        RECT { left: wl, top: wr.top + hide, right: wright, bottom: wb }
-    } else if full {
-        place(win, &want);
-        wr
-    } else {
-        // the bit comes off, the restore rectangle is written down and the window is placed all in one go, and nothing of
-        // what it passes through in between is drawn: the app would otherwise be seen shrinking to its restored size and
-        // growing again before it finally sits here
+    // a maximized window is made an ordinary one of the same size first: the bit comes off and the rectangle it is restored
+    // to is written down in one go, and nothing of what it passes through in between is drawn. Only then can its frame be
+    // read: one that still wears the bit lays itself out anew on every frame change, so what is measured off it is a leftover
+    // of that and not the height of its caption and menus.
+    if zoomed {
         let _ = LockWindowUpdate(win);
         SetWindowLongW(win, GWL_STYLE, style_last & !(WS_MAXIMIZE as i32));
         if placed {
@@ -976,11 +983,37 @@ unsafe fn take(win: HWND) -> Option<Held> {
             wp.flags |= 4; // WPF_ASYNCWINDOWPLACEMENT: a busy app must not stall the bar
             let _ = SetWindowPlacement(win, &wp);
         }
-        place(win, &want);
+    }
+    // the app's menu comes off as well: the bar draws that row itself, and one left standing behind a see-through bar shows
+    // through as a second row under the one the bar draws. It is put back the moment the window gets its own bar back.
+    if !hm.is_null() {
+        SetMenu(win, null_mut());
+    }
+    // the caption comes off for real instead of only being parked behind the bar: the bar is see-through, and a caption that
+    // is merely covered shows through it as a second title bar under the one the bar draws. What still sits above the client
+    // area afterwards is a menu row the app owns and cannot be taken away from it, which the bar hides; the style the window
+    // came with is kept in Held and goes back the moment the window is let go.
+    if GetWindowLongW(win, GWL_STYLE) as u32 & WS_CAPTION != 0 {
+        SetWindowLongW(win, GWL_STYLE, GetWindowLongW(win, GWL_STYLE) & !(WS_CAPTION as i32));
+        SetWindowPos(win, null_mut(), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
+        // the app may have laid itself out again the moment its frame changed: what is left above the client area is read off
+        // the window as it stands now. `pt` still holds a screen point from before, so a fresh client origin is taken --
+        // handing an already converted point back to ClientToScreen adds the origin a second time.
+        GetWindowRect(win, &mut wr);
+        let mut at = POINT { x: 0, y: 0 };
+        ClientToScreen(win, &mut at);
+        off = (at.y - wr.top).max(0);
+    }
+    let hide = off + row_h; // what the bar hides of the window: the menu, wherever the app keeps it, and nothing else
+    let want = RECT { left: wl, top: bar_h() - hide, right: wright, bottom: wb };
+    // where it was before the bar took it: the rectangle it was maximized at, or, for a window a bar that is gone lifted,
+    // the place it stood at before that
+    let max = if lifted { RECT { left: wl, top: top0 + hide0, right: wright, bottom: wb } } else { maximized };
+    place(win, &want);
+    if zoomed {
         LockWindowUpdate(null_mut());
         RedrawWindow(win, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW | RDW_FRAME);
-        wr
-    };
+    }
     // where the green button puts it: the size the window had before it was maximized, which an app that never came out of
     // the maximized state leaves behind as either nothing or the maximized rectangle itself
     let back = if lifted { max } else { back_rect(&from_placement(&wp.rcNormalPosition, &mi), &mi) };
@@ -990,7 +1023,24 @@ unsafe fn take(win: HWND) -> Option<Held> {
         Some(found) => (found.owner as isize, Vec::new(), found.origin - wr.left, found.x - found.origin, 0, false),
         None => (0, Vec::new(), 0, 0, 0, false),
     };
-    Some(Held { win, off, style: style_last, max, back, want, title, title_w, items, strip, path, strip_x, strip0, row_x, anchor })
+    Some(Held {
+        win,
+        off,
+        menu: hm,
+        style: style_last,
+        max,
+        back,
+        want,
+        title,
+        title_w,
+        items,
+        strip,
+        path,
+        strip_x,
+        strip0,
+        row_x,
+        anchor,
+    })
 }
 
 // ---------- menus an app draws inside its own client area ----------
@@ -1241,6 +1291,11 @@ unsafe fn align_strip() {
 /// Puts the app's own row back where the app had it, for when the window gets its own bar back: a row left shifted would
 /// sit crooked inside a window the bar no longer answers for.
 unsafe fn strip_home(h: &Held) {
+    // the app's menu goes back on first: the bar took it off so that a see-through bar does not show the app's own row
+    // through itself a second time, and a window without it answers no menu at all
+    if !h.menu.is_null() && IsWindow(h.win) != 0 && GetMenu(h.win).is_null() {
+        SetMenu(h.win, h.menu);
+    }
     if h.strip == 0 || h.anchor || IsWindow(h.win) == 0 {
         return;
     }

@@ -2571,6 +2571,9 @@ unsafe fn fg_covers(bar: HWND) -> Option<RECT> {
     }
     let mut r: RECT = zeroed();
     GetWindowRect(fg, &mut r);
+    if appmenu::holds(fg) {
+        return None; // a window that handed its bar over wears exactly this shape: it is no game
+    }
     let caption = GetWindowLongW(fg, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION;
     let fs = covers_monitor(r, m, caption, IsZoomed(fg) != 0);
     if fs {

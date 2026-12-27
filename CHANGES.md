@@ -4,6 +4,24 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-27 — a maximized window really gives up its own title bar
+
+**What a user saw.** With the bar on top and `顶栏不透明度` below 100 %, a maximized window showed its *own* caption — and its
+own menu row — through the bar: two title rows stacked, one of them a ghost. The bar only parked the window's frame behind
+itself, so the frame was still there to be seen.
+
+**The frame comes off instead of being parked.** A window the bar answers for now loses `WS_CAPTION` for real (after giving
+up `WS_MAXIMIZE`, so the frame is measured once and measured right), and it loses its Win32 menu as well — the bar draws that
+row itself, and one left standing behind a see-through bar is a second row. The client area lands exactly on the bar's lower
+edge, so nothing of the window is behind the bar at all, at any opacity.
+
+**Everything comes back when the window gets its own bar back.** The green button, minimize, and every give-back path restore
+the original style word *and* put the menu back on the window; a window that is not held never notices. The bar keeps re-taking
+the frame each tick in case an app resets its styles on a frame change.
+
+**One guard.** A held window is moved up so its (now empty) frame edge sits under the bar; that must not be mistaken for a
+full-screen game by the auto-hide logic, so `fg_covers` skips windows the menu bar answers for.
+
 ## 2026-12-26 — the shipped defaults are the look this shell is developed on
 
 A machine with no settings yet used to come up as upstream does: the bar at 100 % on the bottom edge, snapping off, mods
