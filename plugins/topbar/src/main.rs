@@ -1159,8 +1159,50 @@ unsafe fn fit_restored(w: HWND) {
     SetWindowPos(w, null_mut(), work.left, work.top, work.right - work.left, work.bottom - work.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
 }
 
-// ---------- data: windows, pins, tray apps, volume, wifi, battery ----------
+/// A window that gives itself nearly the size of the screen without asking Windows to maximize it - its own "maximize", a
+/// saved layout, a window restored from maximized by its app - sits with its caption under the bar: only a window Windows
+/// itself maximizes is moved by the work area. Bring such a window in under the bar instead, keeping the height it had up to
+/// what is left. A framed window near the screen's size on both axes is one laid out against the screen, so one someone
+/// dragged up there (smaller) is left alone, and so is a borderless fullscreen game (no caption to uncover).
+unsafe fn fit_screen_sized(w: HWND) {
+    if IsWindowVisible(w) == 0 || IsIconic(w) != 0 || IsZoomed(w) != 0 || IsHungAppWindow(w) != 0 || appmenu::holds(w) {
+        return;
+    }
+    if GetWindowLongW(w, GWL_STYLE) as u32 & (WS_CAPTION | WS_THICKFRAME) != WS_CAPTION | WS_THICKFRAME {
+        return;
+    }
+    let mut r: RECT = zeroed();
+    let mut mi: MONITORINFO = zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    if GetWindowRect(w, &mut r) == 0 || GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 {
+        return;
+    }
+    let mon = mi.rcMonitor;
+    let work = mi.rcWork;
+    if (work.left, work.top, work.right, work.bottom) == (mon.left, mon.top, mon.right, mon.bottom) {
+        return; // nothing claims an edge on this monitor: no bar to come out from under
+    }
+    if appmenu::covers_work_area(w, &r, &mi) {
+        return; // laid out onto the screen itself: the bar takes that one over as a maximized window instead
+    }
+    let (mw, mh) = (mon.right - mon.left, mon.bottom - mon.top);
+    if (r.right - r.left) * 10 < mw * 8 || (r.bottom - r.top) * 10 < mh * 8 {
+        return;
+    }
+    let hit = |v: i32, lo: i32, hi: i32| v.max(lo).min(hi);
+    let n = RECT {
+        left: if work.left > mon.left { hit(r.left, work.left, mon.right) } else { r.left },
+        top: if work.top > mon.top { hit(r.top, work.top, mon.bottom) } else { r.top },
+        right: if work.right < mon.right { hit(r.right, mon.left, work.right) } else { r.right },
+        bottom: if work.bottom < mon.bottom { hit(r.bottom, mon.top, work.bottom) } else { r.bottom },
+    };
+    if (n.left, n.top, n.right, n.bottom) == (r.left, r.top, r.right, r.bottom) || n.right - n.left < mw / 2 || n.bottom - n.top < mh / 2 {
+        return;
+    }
+    SetWindowPos(w, null_mut(), n.left, n.top, n.right - n.left, n.bottom - n.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+}
 
+// ---------- data: windows, pins, tray apps, volume, wifi, battery ----------
 thread_local! {
     static EXE_CACHE: RefCell<HashMap<usize, (u32, String)>> = RefCell::new(HashMap::new()); // hwnd -> (pid, exe): refresh runs twice a second
 }
@@ -1837,7 +1879,7 @@ fn refresh() {
 /// The buttons: on window events (win_event) and every few seconds as a safety net.
 fn refresh_windows() {
     refresh_buttons();
-    BTNS.with_borrow(|b| b.iter().flat_map(|b| &b.wins).for_each(|&w| unsafe { hide_stub(w); fit_normal(w); fit_restored(w) }));
+    BTNS.with_borrow(|b| b.iter().flat_map(|b| &b.wins).for_each(|&w| unsafe { hide_stub(w); fit_normal(w); fit_restored(w); fit_screen_sized(w) }));
 }
 
 /// Everything polled once a second: battery, volume, wifi, explorer, dead tray icons.

@@ -476,20 +476,30 @@ unsafe fn asked_again(win: HWND) -> bool {
 /// Whether a window covers the whole work area of its monitor, its own frame included: either laid out onto it exactly (how
 /// this shell lays a window out when it is maximized through its own maximize box) or grown over it by the app itself, which
 /// some windows do. Either way its caption ends up behind the bar, so either way the bar takes it.
-unsafe fn covers_work_area(win: HWND, wr: &RECT, mi: &MONITORINFO) -> bool {
+///
+/// "Covers" allows a window to fall a little short of the work area, because an app that laid itself out onto the screen it
+/// found at start - the work area as it was before this bar claimed its edge, a screen remembered from a maximized session,
+/// a window that reserves a strip of its own - comes up a bar's height short of it and would otherwise sit with its caption
+/// and its menu row behind the bar, neither taken nor uncovered. Anything within one bar of every edge is such a window; a
+/// window merely large stops well short and is left alone.
+pub(crate) unsafe fn covers_work_area(win: HWND, wr: &RECT, mi: &MONITORINFO) -> bool {
     let style = GetWindowLongW(win, GWL_STYLE) as u32;
     if style & (WS_CAPTION | WS_THICKFRAME) != WS_CAPTION | WS_THICKFRAME {
         return false;
     }
     // a frame wider than this on any side is a window that merely happens to be large, not one that filled the screen
     let frame = sc(48);
-    wr.left <= mi.rcWork.left + sc(8)
+    // ...nor, while its caption sits behind the bar, one that stops a bar's height short of an edge. A window inside the work
+    // area that merely stops short is one the user placed there, and the slack it gets stays what it was.
+    let behind = wr.top < mi.rcWork.top || wr.left < mi.rcWork.left;
+    let short = if behind { sc(64) } else { sc(8) };
+    wr.left <= mi.rcWork.left + short
         && wr.left >= mi.rcWork.left - frame
-        && wr.top <= mi.rcWork.top + sc(8)
+        && wr.top <= mi.rcWork.top + short
         && wr.top >= mi.rcWork.top - frame
-        && wr.right >= mi.rcWork.right - sc(8)
+        && wr.right >= mi.rcWork.right - short
         && wr.right <= mi.rcWork.right + frame
-        && wr.bottom >= mi.rcWork.bottom - sc(8)
+        && wr.bottom >= mi.rcWork.bottom - short
         && wr.bottom <= mi.rcWork.bottom + frame
 }
 

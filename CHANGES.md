@@ -4,6 +4,22 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-27 — a window laid out onto the screen comes in under the bar too
+
+Some apps open with a window the size of the screen without ever asking Windows to maximize it: they lay themselves out onto
+the work area they found at start (which, before this bar claimed its edge, was one bar taller), or onto a screen remembered
+from a maximized session. Windows only moves a window it maximized itself, so such a window kept its caption and its menu row
+behind the bar - neither taken over by the bar nor uncovered.
+
+The bar now reads "covers the work area" with a bar's worth of slack **while the window's caption sits behind the bar**: one
+that stops up to 64 px short of an edge is laid out onto the screen just the same, and is taken over exactly like a maximized
+window - caption off, let into the bar's lower edge, title and menus on the bar. A window that sits inside the work area and
+merely stops short is one the user placed, and keeps the tight slack it had before.
+
+A window that is the screen's width but clearly shorter than it (a player, a tool panel) is not taken over; the bar instead
+fits it in under itself - down by what the bar takes, its height cut to what is left - too big to have been dragged there
+(80 % of the screen on both axes), and so is a window nothing claims an edge over.
+
 ## 2026-12-27 — the menu the bar draws reads like the app's own menu
 
 The bar draws an app's menu row itself, and its fly-out menus stood in for that app's menus while looking nothing like them:
