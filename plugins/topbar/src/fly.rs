@@ -1406,15 +1406,18 @@ fn menu_rows() -> (Vec<(i32, i32)>, i32) {
     let rows = MITEMS.with_borrow(|m| {
         m.iter()
             .map(|it| {
+                // A line that stands on its own - a Windows menu's separator, which carries no label - takes 15 px in total
+                // whatever the rows above and below are. A row that merely asks for a line above it (`sep`) is an ordinary
+                // row with air above it: giving it the height of a separator left its letters cut to a sliver of a pixel at
+                // the bottom of every menu (Close Window, Close the Bar, About This PC).
+                let line = it.sep && it.label.is_empty();
                 if it.sep {
                     y += MSEP;
                 }
-                // a separator is a line with air either side, not a row of its own: a Windows menu gives it the same
-                // 15 px in total whatever the rows above and below are
-                let h = if it.sep { 1 } else if it.head { 28 } else { MROW };
+                let h = if line { 1 } else if it.head { 28 } else { MROW };
                 y += h;
                 let top = y - h;
-                if it.sep {
+                if line {
                     y += MSEP;
                 }
                 (top, top + h)
