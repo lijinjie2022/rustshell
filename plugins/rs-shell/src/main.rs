@@ -238,9 +238,14 @@ fn restart_shell() {
     log(&format!("restart: still missing (bar {}, desktop {})", bar_up(), desk_up()));
 }
 
-fn poll_restart() {
+/// True when a request was taken and carried out. Callers that can be left with nothing else to do (a copy that gave the
+/// session back to Explorer) still have to ask, or Settings' "Restart RustShell" would write a file nobody reads.
+fn poll_restart() -> bool {
     if rustshell_common::updatecheck::take_restart_request() {
         restart_shell();
+        true
+    } else {
+        false
     }
 }
 
@@ -619,14 +624,32 @@ fn start_autostart() {
 /// Keeps topbar and the desktop alive. With `replace` it also ends the shell Explorer as soon as both are up, and gives it back
 /// (so the user is never left without a shell) if the bar will not stay up.
 fn overlay_watch(replace: bool, desktop: PathBuf, up: impl Fn() -> bool) {
-    if gave_up_recently() {
-        log(&format!("overlay: gave up less than {GIVE_UP_SECS} s ago, leaving the bar alone"));
-        return;
-    }
     let (mut starts, mut misses, mut dmiss, mut stable, mut killed, mut runtime) = (0, 0, 0, 0, false, false);
-    let began = Instant::now();
+    // A bar that would not stay up left a cool-down behind: leave it alone. The loop still runs, though: this is the only
+    // thread that serves `restart-shell.txt`, and Settings' "Restart RustShell" is how the user gets out of that state.
+    let mut given_up = gave_up_recently();
+    if given_up {
+        log(&format!("overlay: gave up less than {GIVE_UP_SECS} s ago, leaving the bar alone"));
+    }
+    let mut began = Instant::now();
     loop {
-        poll_restart();
+        if poll_restart() {
+            // the bar, the desktop and the mods are on the installed files now. A copy that had given up takes the
+            // session over again, the way a logon does: cooldown cleared, adoption restarted.
+            if given_up {
+                clear_gave_up();
+                given_up = false;
+                killed = false;
+                began = Instant::now();
+                log("overlay: a restart was asked for, watching the bar again");
+            }
+            (starts, misses, dmiss, stable) = (0, 0, 0, 0);
+            continue;
+        }
+        if given_up {
+            thread::sleep(Duration::from_secs(3));
+            continue;
+        }
         // a second between looks until the system's shell is gone (#207: Explorer's desktop showed for 90 s at every logon),
         // then the old, calm pace
         let quick = !killed && began.elapsed() < ADOPT_WAIT;
@@ -667,12 +690,15 @@ fn overlay_watch(replace: bool, desktop: PathBuf, up: impl Fn() -> bool) {
         if misses < 2 { continue; }
         starts += 1;
         if starts > 3 || quiet(find_exe("topbar.exe")).spawn().is_err() {
-            // the bar will not stay up: give the system's taskbar (and, if we ended it, Explorer) back and stop
+            // the bar will not stay up: give the system's taskbar (and, if we ended it, Explorer) back and stop supervising.
+            // Not a `return`: the loop stays, so a restart request can still reach `restart_shell` and re-arm the shell.
             let _ = quiet(find_exe("topbar.exe")).arg("--restore").creation_flags(NO_WINDOW).status();
             if replace { start_shell_explorer(); }
             mark_gave_up();
             log("overlay: topbar keeps dying, system shell restored");
-            return;
+            given_up = true;
+            (starts, misses, dmiss) = (0, 0, 0);
+            continue;
         }
         misses = 0;
     }
