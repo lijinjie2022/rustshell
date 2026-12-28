@@ -1,5 +1,5 @@
 # RustShell: modified from WinRust (https://github.com/Lemxy/WinRust). Changes: see CHANGES.md. Copyright (c) 2026 lijinjie2022 for these changes.
-# Commits and pushes the working tree to origin/main with safety checks.
+# Commits and pushes the working tree to origin/main with safety checks, then mirrors the branch to the GitCode remote.
 #   publish.ps1                 commit everything that changed, push (message made from the changed files)
 #   publish.ps1 -Message "..."  same with your own message
 #   publish.ps1 -Auto           used by the Claude Stop hook: silent when there is nothing to do
@@ -34,3 +34,15 @@ git commit -q -m $Message
 git push -q origin main
 if ($LASTEXITCODE) { Fail 'git push failed' }
 Write-Host "publish: pushed - $Message"
+
+# The GitCode mirror carries the same branch for machines where github.com is slow (see CHANGES.md, 2026-12-28). Its
+# token stays outside the repository - ~/.rustshell/gitcode-token.txt, read by a repo-local credential helper - so a
+# machine without one simply skips the mirror. GitHub already has the commit at this point, so a mirror that does not
+# answer is reported rather than turned into a failure.
+if (git remote get-url gitcode 2>$null) {
+    if (Test-Path "$HOME\.rustshell\gitcode-token.txt") {
+        git push -q gitcode main 2>&1 | Out-Null
+        if ($LASTEXITCODE) { Write-Host 'publish: GitCode mirror NOT pushed - git push gitcode failed' -ForegroundColor Yellow }
+        else { Write-Host 'publish: GitCode mirror pushed' }
+    } else { Write-Host 'publish: GitCode mirror skipped - no ~/.rustshell/gitcode-token.txt' }
+}
