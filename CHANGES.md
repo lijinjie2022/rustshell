@@ -4,6 +4,37 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-28 — the update source is the user's choice, and a mirror is not a second-class one
+
+GitHub answers slowly or not at all from mainland China, and the release had one address to go to: `github.com`, with
+`gh-proxy.com` and `ghproxy.net` as prefixes when the direct download stalled. A user who knows which host reaches them
+had no way to say so, and the repository is now mirrored to GitCode, which is a release host of a different shape.
+
+**The choice.** Settings → 关于 → **更新源** offers five: `自动`（GitHub, then both proxies - what this shell did before),
+`GitHub 直连`, `GitCode 镜像`, `gh-proxy 代理`, and **自定义地址**. Typing an address - a release host `…/releases` or a
+proxy prefix - is choosing it, so the custom entry applies at once; the row under it shows what is set and a click edits it.
+
+**One description of a source, not two.** `common/src/updatesrc.rs` answers "which addresses serve this file" for both
+sides (the Settings/bar's look and the launcher's install), from `%ProgramData%\RustShell\update-from.txt` (id) and
+`…\update-url.txt` (the custom address). A release host keeps GitHub's layout - `<host>/<owner>/<repo>/releases` holds
+`latest/download/<file>` and `download/<tag>/<file>` - which is what GitCode mirrors; a proxy is a prefix put in front of
+the GitHub address.
+
+**The look no longer asks `api.github.com`.** The lightweight check used GitHub's API, which a mirror of the repository's
+releases does not answer: it now reads `version v…` out of the signed `manifest.txt` of the newest release on the chosen
+source, trying the next source when one does not answer. The install itself never trusted an unsourced answer and still
+does not: `manifest.sig` is checked with the owner's key and every file against the sha256 that manifest names, so a
+mirror can be chosen freely without handing it the right to install something.
+
+`update-source.txt` records `<source id> <place>`, so a source that delivered last is remembered only for that source and
+switching from one to another starts at its first address instead of a place that meant something else.
+
+A failure names the host and the reason in one line (`gitcode.com: no release file there (a web page came back)`), because
+the bar that shows it fits one line and a full address pushed the reason out of sight. GitCode holds a mirror of the
+repository but **not yet its release files**: uploading `RustShell.exe`, `manifest.txt`, `manifest.sig` and the zip to a
+release of `gitcode.com/lijinjie/rustshell` is what makes that source usable; `scripts/release.ps1` still publishes to
+GitHub alone.
+
 ## 2026-12-28 — the bar's own menu titles take their size from the system's menu font
 
 The bar's own menu titles (文件 / 编辑 / 显示 / 前往 / 窗口 / 帮助) were drawn at a hard-coded 13 px, so they stood out against

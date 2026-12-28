@@ -130,6 +130,8 @@ enum Op {
     Opacity,  // the bar's transparency
     Look,     // a saved look (theme + colours + transparency), applied on a pick
     Every,    // how often the About page's update check runs on its own
+    Source,   // where an update is looked for and downloaded from (GitHub, GitCode, a proxy, or an address of one's own)
+    SrcUrl,   // asks for that address
     ModsElev, // load mods even when the shell runs elevated (a machine with UAC switched off)
 }
 
@@ -237,6 +239,8 @@ enum Prompt {
     /// The mobile hotspot's network name / password.
     HotName,
     HotPass,
+    /// The address of an update source of one's own: a release host (`.../releases`) or a proxy prefix.
+    SrcUrl,
 }
 thread_local! { static APP: RefCell<App> = RefCell::new(App::default()) }
 
@@ -500,7 +504,7 @@ const SMOOTH_KEY: &str = r"Control Panel\Desktop";
 /// Rows whose value is picked from a list (the others act on a click). Screen modes need a second screen.
 fn listed(op: Op) -> bool {
     matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::BarSize | Op::IconSize | Op::BarSide | Op::DeskPlate | Op::DeskFace | Op::DeskPt | Op::MenuPt | Op::SmoothType)
-        || matches!(op, Op::Theme | Op::Align | Op::StartPos | Op::Opacity | Op::Look | Op::Every)
+        || matches!(op, Op::Theme | Op::Align | Op::StartPos | Op::Opacity | Op::Look | Op::Every | Op::Source)
         || (matches!(op, Op::Topology) && display::connected() > 1)
 }
 
@@ -561,6 +565,13 @@ fn choices(op: Op) -> Option<(Vec<String>, Option<usize>)> {
             (theme_names().iter().map(|s| s.to_string()).collect(), ALL.iter().position(|&s| s == style()))
         }
         Op::StartPos | Op::Opacity | Op::Look | Op::Align | Op::Every => choices_of(op)?,
+        // where an update comes from: the list, each entry naming what it does
+        Op::Source => {
+            use rustshell_common::updatesrc::SOURCES;
+            let names = SOURCES.iter().map(|id| source_name(id).to_string()).collect();
+            let cur = rustshell_common::updatesrc::chosen();
+            (names, SOURCES.iter().position(|id| *id == cur).or(Some(0)))
+        }
         Op::DeskPlate => {
             use rustshell_common::style::PLATE_STEPS;
             let cur = rustshell_common::style::desk_plate();
@@ -718,6 +729,14 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
         (Op::Screen, _) => power::set_timeout(power::Timeout::Screen, i),
         (Op::Sleep, _) => power::set_timeout(power::Timeout::Sleep, i),
         (Op::Every, _) => rustshell_common::updatecheck::set_interval(i),
+        (Op::Source, _) => {
+            use rustshell_common::updatesrc::SOURCES;
+            rustshell_common::updatesrc::set_chosen(SOURCES.get(i).copied().unwrap_or("auto"));
+            // a source of one's own is only a source once there is an address: ask for it right away
+            if SOURCES.get(i) == Some(&"custom") && rustshell_common::updatesrc::custom().trim().is_empty() {
+                unsafe { open_prompt(hwnd, Prompt::SrcUrl) };
+            }
+        }
         (Op::DeskPlate, _) => rustshell_common::style::set_desk_plate(*rustshell_common::style::PLATE_STEPS.get(i).unwrap_or(&rustshell_common::style::PLATE_DEFAULT)),
         (Op::DeskFace, _) => rustshell_common::style::set_desk_face(rustshell_common::style::FACES.get(i).copied().unwrap_or("")),
         (Op::DeskPt, _) => rustshell_common::style::set_desk_pt(*rustshell_common::style::PT_STEPS.get(i).unwrap_or(&rustshell_common::style::PT_DEFAULT)),
@@ -1243,6 +1262,10 @@ fn pages() -> Vec<Page> {
                 // without signing out (the bar offers the same thing when it notices the new version)
                 Row::Item(t!("Перезапустить RustShell", "Restart RustShell", ja: "RustShell を再起動", pt: "Reiniciar o RustShell", zh: "重启 RustShell").into(), String::new(), Cmd::RestartShell),
                 Row::Cycle(t!("Проверять автоматически", "Check automatically", ja: "自動的に確認", pt: "Verificar automaticamente", zh: "自动检查").into(), every_text, Op::Every),
+                // GitHub answers slowly or not at all from mainland China: the same release is on GitCode and behind two
+                // proxies, so which one the shell talks to is the user's choice (and a mirror of their own is allowed)
+                Row::Cycle(t!("Источник обновлений", "Update source", ja: "更新元", pt: "Origem das atualizações", zh: "更新源").into(), update_source_text, Op::Source),
+                Row::Cycle(t!("Свой адрес источника", "Source address of my own", ja: "自分の更新元アドレス", pt: "Endereço próprio da origem", zh: "自定义更新源地址").into(), src_url_text, Op::SrcUrl),
                 Row::Info(t!("Разработчик", "Developer", ja: "開発者", pt: "Desenvolvedor", zh: "开发者").into(), "lijinjie2022".into()),
                 Row::Item(t!("Репозиторий на GitHub", "GitHub repository", ja: "GitHub リポジトリ", pt: "Repositório no GitHub", zh: "GitHub 仓库").into(), "github.com/lijinjie2022/rustshell".into(), Cmd::Link("https://github.com/lijinjie2022/rustshell")),
                 Row::Item(t!("Вопросы и предложения", "Issues and requests", ja: "問題と要望", pt: "Problemas e pedidos", zh: "问题与建议").into(), "…/rustshell/issues".into(), Cmd::Link("https://github.com/lijinjie2022/rustshell/issues")),
@@ -1738,6 +1761,7 @@ unsafe fn paint(hwnd: HWND) {
                     Prompt::Ssid => t!("Имя скрытой сети", "Hidden network name", ja: "非表示のネットワーク名", pt: "Nome da rede oculta", zh: "隐藏网络名称").into(),
                     Prompt::Proxy(false) => t!("Прокси: адрес:порт (пусто: убрать)", "Proxy: host:port (empty: remove)", ja: "プロキシ: ホスト:ポート (空欄で削除)", pt: "Proxy: host:porta (vazio: remover)", zh: "代理：主机:端口（留空：移除）").into(),
                     Prompt::Proxy(true) => t!("Адрес скрипта PAC (пусто: убрать)", "PAC script address (empty: remove)", ja: "PAC スクリプトのアドレス (空欄で削除)", pt: "Endereço do script PAC (vazio: remover)", zh: "PAC 脚本地址（留空：移除）").into(),
+                    Prompt::SrcUrl => t!("Адрес источника обновлений: …/releases или адрес прокси", "Update source address: .../releases or a proxy prefix", ja: "更新元のアドレス: …/releases またはプロキシの接頭辞", pt: "Endereço da origem: …/releases ou prefixo de proxy", zh: "更新源地址：…/releases 或代理前缀").into(),
                     Prompt::EapUser(n) => tf!("Имя пользователя для «{}» (домен\\имя)", "User name for \"{}\" (domain\\name)", ja: "「{}」のユーザー名 (ドメイン\\名前)", pt: "Nome de usuário para \"{}\" (domínio\\nome)", zh: "“{}”的用户名（域\\用户名）", n.ssid),
                     Prompt::EapPass(n, _) => tf!("Пароль «{}»", "Password for \"{}\"", ja: "「{}」のパスワード", pt: "Senha de \"{}\"", zh: "“{}”的密码", n.ssid),
                     Prompt::Key(n, true) => tf!("Пароль «{}» (пусто: открытая)", "Password for \"{}\" (empty: open)", ja: "「{}」のパスワード (空欄: オープン)", pt: "Senha de \"{}\" (vazio: aberta)", zh: "“{}”的密码（留空：开放网络）", n.ssid),
@@ -1943,6 +1967,7 @@ unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
         Op::HotPass => unsafe { open_prompt(_hwnd, Prompt::HotPass) },
         Op::Proxy => unsafe { open_prompt(_hwnd, Prompt::Proxy(false)) },
         Op::Pac => unsafe { open_prompt(_hwnd, Prompt::Proxy(true)) },
+        Op::SrcUrl => unsafe { open_prompt(_hwnd, Prompt::SrcUrl) },
         _ => {}
     }
 }
@@ -2078,6 +2103,29 @@ fn every_names() -> [String; 7] {
 
 fn every_text() -> String {
     every_names()[rustshell_common::updatecheck::interval().min(6)].clone()
+}
+
+/// The name of one update source, as the list on the About page shows it.
+fn source_name(id: &str) -> String {
+    let s = match id {
+        "github" => t!("GitHub, напрямую", "GitHub, direct", ja: "GitHub (直接)", pt: "GitHub, direto", zh: "GitHub 直连"),
+        "gitcode" => t!("Зеркало GitCode (быстрее в Китае)", "GitCode mirror (faster in China)", ja: "GitCode ミラー (中国で高速)", pt: "Espelho GitCode (mais rápido na China)", zh: "GitCode 镜像（国内较快）"),
+        "ghproxy" => t!("Прокси gh-proxy", "gh-proxy mirror", ja: "gh-proxy ミラー", pt: "Espelho gh-proxy", zh: "gh-proxy 代理"),
+        "custom" => t!("Свой адрес", "An address of my own", ja: "自分のアドレス", pt: "Endereço próprio", zh: "自定义地址"),
+        _ => t!("Автоматически (GitHub, затем зеркала)", "Automatic (GitHub, then a mirror)", ja: "自動 (GitHub、次にミラー)", pt: "Automático (GitHub, depois um espelho)", zh: "自动（先 GitHub，失败走镜像）"),
+    };
+    s.to_string()
+}
+
+/// The chosen update source, as the row on the About page shows it.
+fn update_source_text() -> String {
+    source_name(&rustshell_common::updatesrc::chosen())
+}
+
+/// The address of a source of the user's own ("" when none was given).
+fn src_url_text() -> String {
+    let c = rustshell_common::updatesrc::custom();
+    if c.trim().is_empty() { t!("Не задан", "Not set", ja: "未設定", pt: "Não definido", zh: "尚未设置").to_string() } else { c }
 }
 
 /// The update the About page started, while it runs. The launcher's `autoupdate` writes what it is doing into
@@ -2494,6 +2542,7 @@ unsafe fn open_prompt(hwnd: HWND, pr: Prompt) {
         let limit = match pr {
             Prompt::Ssid => 32,
             Prompt::Proxy(_) => 300,
+            Prompt::SrcUrl => 300,
             Prompt::EapUser(_) => 64,
             Prompt::HotName => 32,
             Prompt::HotPass => 63,
@@ -2578,6 +2627,18 @@ unsafe fn submit_prompt(hwnd: HWND) {
                     refresh_page(hwnd);
                 } else {
                     APP.with_borrow_mut(|a| (a.prompt, a.msg) = (Some(Prompt::Proxy(pac)), Some(t!("Неверный адрес", "Not a valid address", ja: "無効なアドレスです", pt: "Endereço inválido", zh: "地址无效").into())));
+                }
+            }
+            Some(Prompt::SrcUrl) => {
+                let v = s.trim().to_string();
+                if rustshell_common::updatesrc::valid(&v) {
+                    rustshell_common::updatesrc::set_custom(&v);
+                    rustshell_common::updatesrc::set_chosen("custom"); // typing an address is choosing it
+                    close_prompt(hwnd);
+                    refresh_page(hwnd);
+                    note(t!("Источник обновлений: проверьте его кнопкой «Проверить обновления».", "The new source is in use: check it with \"Check for updates\".", ja: "新しい更新元を使います: 「更新を確認」で試してください。", pt: "A nova origem está em uso: teste com \"Verificar atualizações\".", zh: "已切换到新更新源：可用「检查更新」试一下。").to_string());
+                } else {
+                    APP.with_borrow_mut(|a| (a.prompt, a.msg) = (Some(Prompt::SrcUrl), Some(t!("Нужен адрес http(s), который оканчивается на /releases или на /", "Needs an http(s) address ending in /releases or /", ja: "http(s) のアドレスを入力してください (/releases または / で終わる)", pt: "Precisa de um endereço http(s) terminando em /releases ou /", zh: "需要 http(s) 地址，以 /releases 或 / 结尾").into())));
                 }
             }
             Some(Prompt::HotName) if !hotspot::valid_ssid(&s) => {

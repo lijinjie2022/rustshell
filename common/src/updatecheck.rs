@@ -5,10 +5,12 @@
 //! * `update-check.txt`: how often to look — `off`, `1h`, `2h`, `6h`, `12h`, `1d` (the default) or `1w`;
 //! * `update-latest.txt`: what the last look found — `v0.12.0 <unix seconds>`, or `- <unix seconds>` for a failed look.
 //!
-//! A look asks GitHub for the newest release's tag (`api.github.com`, no signature check: this only decides whether to
-//! tell the user, nothing is installed). The install itself stays with the launcher's `autoupdate`, whose signed
-//! manifest is what may replace a file: the manual button only runs the scheduled task that already does that as SYSTEM,
-//! so no UAC prompt is needed and nothing is ever installed from an unchecked source.
+//! A look reads the newest release's `manifest.txt` from the source the user chose (`updatesrc`) and takes the `version`
+//! line from it (`api.github.com` used to be asked instead, which needs GitHub itself - a mirror that hosts releases and
+//! nothing else could not be used). No signature check here: this only decides whether to tell the user, nothing is
+//! installed. The install itself stays with the launcher's `autoupdate`, whose signed manifest is what may replace a file:
+//! the manual button only runs the scheduled task that already does that as SYSTEM, so no UAC prompt is needed and nothing
+//! is ever installed from an unchecked source.
 use std::{
     path::PathBuf,
     process::{Command, Stdio},
@@ -18,11 +20,10 @@ use std::{
 /// The intervals the Settings window offers, in its order: the key written to the file and its length in seconds.
 pub const INTERVALS: [(&str, u64); 7] = [("off", 0), ("1h", 3600), ("2h", 7200), ("6h", 21600), ("12h", 43200), ("1d", 86400), ("1w", 604800)];
 pub const DEFAULT_INTERVAL: usize = 5; // 1d
-const API: &str = "https://api.github.com/repos/lijinjie2022/rustshell/releases/latest";
-/// `api.github.com` does not always answer from mainland China; the same proxy the launcher uses for its assets
-/// (`src/update/mod.rs`) mirrors the API too.
-const MIRROR: &str = "https://gh-proxy.com/";
 const TASK: &str = "RustShell-update";
+/// What follows a release host's address: the newest release's manifest.
+const MANIFEST: &str = "latest/download/manifest.txt";
+
 
 fn dir() -> Option<PathBuf> {
     std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("RustShell"))
@@ -94,13 +95,42 @@ pub fn cached() -> Option<(Option<String>, u64)> {
 
 /// Looks for a newer release (a few seconds over the network), records the answer and returns it.
 pub fn check() -> Result<String, String> {
-    let tag = curl(API).and_then(|body| tag_of(&body))?;
+    let body = look()?;
+    let tag = version_of(&body).ok_or("no version line in the manifest")?;
     let f = cache_file().ok_or("no %ProgramData%")?;
     if let Some(d) = f.parent() {
         let _ = std::fs::create_dir_all(d);
     }
     let _ = std::fs::write(&f, format!("{tag} {}", now()));
     Ok(tag)
+}
+
+/// `https://gitcode.com/…` -> `gitcode.com`: the bar that shows a failure is one line wide, so the host is what tells the
+/// sources apart and the address would only push the reason out of sight.
+fn host_of(url: &str) -> &str {
+    url.split("//").nth(1).unwrap_or(url).split('/').next().unwrap_or(url)
+}
+
+/// The manifest of the newest release, from the first source that answers.
+fn look() -> Result<String, String> {
+    let mut errs = vec![];
+    for url in crate::updatesrc::urls(MANIFEST) {
+        match curl(&url) {
+            Ok(body) => {
+                if version_of(&body).is_some() {
+                    return Ok(body);
+                }
+                // a release host with nothing released answers with its own web page instead of a 404
+                errs.push(if body.trim_start().starts_with('<') {
+                    format!("{}: no release file there (a web page came back)", host_of(&url))
+                } else {
+                    format!("{}: no version line in the manifest", host_of(&url))
+                });
+            }
+            Err(e) => errs.push(e),
+        }
+    }
+    Err(if errs.is_empty() { "no source to ask".into() } else { errs.join("; ") })
 }
 
 /// Remembers that a failed look happened, so the Settings window can say so instead of "never checked".
@@ -200,39 +230,37 @@ pub fn clear_progress() {
     }
 }
 
-/// `"tag_name": "v0.12.0"` out of GitHub's answer, without a JSON parser.
-fn tag_of(body: &str) -> Result<String, String> {
-    let at = body.find("\"tag_name\"").ok_or("no tag_name in the answer")?;
-    let rest = &body[at + 10..];
-    let open = rest.find('"').ok_or("no tag_name value")?;
-    let rest = &rest[open + 1..];
-    let close = rest.find('"').ok_or("no tag_name value")?;
-    let v = rest[..close].trim();
-    parts(v).ok_or_else(|| format!("unexpected tag {v}"))?;
-    Ok(v.to_string())
+/// The `version v1.2.3` line of a release manifest, which is the first line after the `rustshell-manifest 1` header.
+fn version_of(body: &str) -> Option<String> {
+    let line = body.lines().find_map(|l| l.trim().strip_prefix("version "))?;
+    let v = line.trim();
+    parts(v)?;
+    Some(v.to_string())
 }
 
-/// The API answer, from GitHub or from a mirror of it: this only decides whether to tell the user about a release, so
-/// either source will do. The install itself never trusts an unsiged answer (see the module comment).
+/// One source's manifest: this only decides whether to tell the user about a release, so any mirror will do. The install
+/// itself never trusts an unsigned answer (see the module comment).
 fn curl(url: &str) -> Result<String, String> {
     use std::os::windows::process::CommandExt;
     let exe = PathBuf::from(std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into())).join(r"System32\curl.exe");
-    let direct = url.to_string();
-    let mirrored = format!("{MIRROR}{url}");
-    let mut err = String::new();
-    for u in [&direct, &mirrored] {
-        let out = Command::new(&exe)
-            .args(["-fsSL", "--connect-timeout", "10", "--retry", "1", "--max-time", "25", "-H", "Accept: application/vnd.github+json", u])
-            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW: no console flash behind the bar
-            .stderr(Stdio::null())
-            .output()
-            .map_err(|e| format!("{}: {e}", exe.display()))?;
-        if out.status.success() {
-            return String::from_utf8(out.stdout).map_err(|e| e.to_string());
-        }
-        err = format!("{}: {}", exe.display(), out.status);
+    let out = Command::new(&exe)
+        .args(["-fsSL", "--connect-timeout", "10", "--retry", "1", "--max-time", "25", url])
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW: no console flash behind the bar
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("{}: {e}", exe.display()))?;
+    if out.status.success() {
+        return String::from_utf8(out.stdout).map_err(|e| e.to_string());
     }
-    Err(err)
+    let h = host_of(url);
+    Err(match out.status.code() {
+        Some(22) => format!("{h}: no such file in the release (404)"),
+        Some(28) => format!("{h}: took too long"),
+        Some(6) => format!("{h}: address does not resolve"),
+        Some(7) => format!("{h}: cannot connect"),
+        Some(c) => format!("{h}: curl {c}"),
+        None => format!("{h}: stopped"),
+    })
 }
 
 #[cfg(test)]
@@ -250,8 +278,10 @@ mod tests {
     }
 
     #[test]
-    fn tag_is_read() {
-        assert_eq!(tag_of(r#"{"url":"x","tag_name":"v0.12.0","name":"RustShell"}"#).unwrap(), "v0.12.0");
-        assert!(tag_of("{}").is_err());
+    fn the_version_line_is_read() {
+        let m = "rustshell-manifest 1\nversion v0.12.12\n03a0cf3e RustShell.exe\n";
+        assert_eq!(version_of(m).as_deref(), Some("v0.12.12"));
+        assert!(version_of("rustshell-manifest 1\n").is_none());
+        assert!(version_of("version nonsense\n").is_none());
     }
 }

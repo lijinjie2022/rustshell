@@ -10,11 +10,14 @@ use crate::*;
 mod manifest;
 mod swap;
 use manifest::{sha256_hex, verify, ver};
+use rustshell_common::updatesrc;
 use swap::swap_all;
 
 /// The owner's ed25519 public key (`rustshell-sign keygen`). The private half never enters the repository.
 const KEY: &str = include_str!("../../update-key.pub");
-pub(crate) const BASE: &str = "https://github.com/lijinjie2022/rustshell/releases";
+/// What follows a release host's address for the newest release's signed manifest and for one of its files.
+const MANIFEST: &str = "latest/download/manifest.txt";
+const SIGNATURE: &str = "latest/download/manifest.sig";
 const TASK: &str = "RustShell-update";
 /// The "Installed apps" entry: RustShell can be removed from Windows Settings even when the downloaded exe is gone (#178).
 const ARP: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\RustShell";
@@ -45,24 +48,23 @@ fn targets(name: &str) -> Vec<PathBuf> {
 
 /// curl.exe ships with Windows 10 1803+ and Windows 11 (schannel TLS, the system's certificates).
 ///
+/// `path` is what follows a release host's address - `latest/download/manifest.txt` or `download/v1.2.3/RustShell.exe` -
+/// and the hosts to try for it come from the source the user chose (`updatesrc`), the nearest first.
+///
 /// The file grows while curl writes it, and Settings shows a bar from that growth: `update-progress.txt` gets the bytes
 /// written so far and the size the asset announced (a HEAD request; 0 when it does not say). The stage marks around the
 /// run say what is happening, so the About page can name the step as well as the percentage.
-fn fetch(url: &str, dst: &Path) -> Result<(), String> {
+fn fetch(path: &str, dst: &Path) -> Result<(), String> {
     use std::{thread, time::Duration};
     let curl = PathBuf::from(env::var("SystemRoot").unwrap_or(r"C:\Windows".into())).join(r"System32\curl.exe");
     let name = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     // the two manifest files are small and part of "looking": no progress line for them
     let report = !(name.ends_with(".txt") || name.ends_with(".sig"));
-    let mut urls: Vec<String> = vec![url.to_string()];
-    urls.extend(MIRRORS.iter().map(|m| format!("{m}{url}")));
+    let urls = updatesrc::urls(path);
     // start where the last file came from: the next one does not sit out the same timeout again
-    let start = source().min(urls.len() - 1);
-    // the size for the bar: GitHub may not answer HEAD when its download would not arrive either
-    let mut total = size_of_asset(&curl, url);
-    if total == 0 {
-        total = size_of_asset(&curl, &urls[start]);
-    }
+    let start = source(urls.len()).min(urls.len() - 1);
+    // the size for the bar: the source that is about to be asked may not answer HEAD when its download would not arrive
+    let total = size_of_asset(&curl, &urls[start]);
     let mut errs: Vec<String> = vec![];
     for i in (0..urls.len()).map(|i| (start + i) % urls.len()) {
         let _ = fs::remove_file(dst);
@@ -106,37 +108,27 @@ fn fetch(url: &str, dst: &Path) -> Result<(), String> {
     Err(errs.join("; "))
 }
 
-/// Where a release file can be had when GitHub itself does not deliver: `<mirror><the same url>`. In mainland China a
-/// direct download of an 11 MB asset stalls after a few hundred kilobytes and then times out, which is what made
-/// updates fail here. Trust does not ride on the source: `manifest.sig` is checked with the owner's key and every file
-/// with the sha256 that signed manifest names, so a mirror that served anything else fails the check and is dropped.
-const MIRRORS: [&str; 2] = ["https://gh-proxy.com/", "https://ghproxy.net/"];
+/// The sources are not named here: a release host is the layout GitHub's releases have, and `updatesrc` holds the list
+/// the user picks from (GitHub, its mirror on GitCode, the prefix proxies, or an address of their own).
 
-/// The source that delivered last (0 = GitHub itself, then `MIRRORS`). Kept in `update-source.txt` so the daily run
-/// starts where the previous one ended instead of sitting out the same connect timeout against a source that does not
-/// answer here.
-static SOURCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
-
+/// The source that delivered last: its place in the list this source offered (0 = the first address, which for `auto`
+/// is GitHub itself). Kept in `update-source.txt` as `<source id> <place>` so the daily run starts where the previous one
+/// ended instead of sitting out the same connect timeout against an address that does not answer here, and so a change of
+/// source does not start from a place that meant something else.
 fn source_file() -> PathBuf {
     program_data().join("RustShell").join("update-source.txt")
 }
 
-fn source() -> usize {
-    use std::sync::atomic::Ordering;
-    let i = SOURCE.load(Ordering::Relaxed);
-    if i <= MIRRORS.len() {
-        return i;
-    }
-    let saved = fs::read_to_string(source_file()).ok().and_then(|s| s.trim().parse::<usize>().ok()).filter(|i| *i <= MIRRORS.len()).unwrap_or(0);
-    SOURCE.store(saved, Ordering::Relaxed);
-    saved
+fn source(n: usize) -> usize {
+    let s = fs::read_to_string(source_file()).unwrap_or_default();
+    let mut it = s.split_whitespace();
+    let id = it.next().unwrap_or_default();
+    let i = it.next().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    if id == updatesrc::chosen() && i < n { i } else { 0 }
 }
 
 fn remember(i: usize) {
-    use std::sync::atomic::Ordering;
-    if SOURCE.swap(i, Ordering::Relaxed) != i {
-        let _ = fs::write(source_file(), i.to_string());
-    }
+    let _ = fs::write(source_file(), format!("{} {i}", updatesrc::chosen()));
 }
 
 /// `%ProgramData%\RustShell\update-proxy.txt`, one line like `http://127.0.0.1:7897`. The task runs as SYSTEM, which has
@@ -284,8 +276,8 @@ pub(crate) fn look_for_update() -> Option<String> {
     fs::create_dir_all(&work).ok()?;
     let r = (|| {
         let (mt, ms) = (work.join("manifest.txt"), work.join("manifest.sig"));
-        fetch(&format!("{BASE}/latest/download/manifest.txt"), &mt).ok()?;
-        fetch(&format!("{BASE}/latest/download/manifest.sig"), &ms).ok()?;
+        fetch(MANIFEST, &mt).ok()?;
+        fetch(SIGNATURE, &ms).ok()?;
         let m = verify(&fs::read(&mt).ok()?, &fs::read_to_string(&ms).ok()?, KEY).ok()?;
         (ver(&m.version)? > ver(current())?).then_some(m.version)
     })();
@@ -296,8 +288,8 @@ pub(crate) fn look_for_update() -> Option<String> {
 
 fn check(work: &Path) -> Result<String, String> {
     let (mt, ms) = (work.join("manifest.txt"), work.join("manifest.sig"));
-    fetch(&format!("{BASE}/latest/download/manifest.txt"), &mt)?;
-    fetch(&format!("{BASE}/latest/download/manifest.sig"), &ms)?;
+    fetch(MANIFEST, &mt)?;
+    fetch(SIGNATURE, &ms)?;
     let text = fs::read(&mt).map_err(|e| e.to_string())?;
     let sig = fs::read_to_string(&ms).map_err(|e| e.to_string())?;
     let m = verify(&text, &sig, KEY)?;
@@ -321,7 +313,7 @@ fn check(work: &Path) -> Result<String, String> {
         }
         let tmp = work.join(name);
         // GitHub turns spaces in asset names into dots
-        let got = fetch(&format!("{BASE}/download/{}/{}", m.version, name.replace(' ', ".")), &tmp).and_then(|_| {
+        let got = fetch(&format!("download/{}/{}", m.version, name.replace(' ', ".")), &tmp).and_then(|_| {
             let b = fs::read(&tmp).map_err(|e| e.to_string())?;
             if sha256_hex(&b) == *sha { Ok(()) } else { Err(tf!("{name}: хеш не совпадает с манифестом", "{name}: hash does not match the manifest", ja: "{name}: ハッシュがマニフェストと一致しません", pt: "{name}: o hash não corresponde ao manifesto", zh: "{name}：哈希与清单不匹配")) }
         });

@@ -930,7 +930,8 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
             repaint();
         }
         (_, ID_UPDATE) => {
-            let _ = Command::new("explorer.exe").arg(format!("{}/latest", update::BASE)).spawn();
+            // the page everyone can open, whatever source the shell downloads from
+            let _ = Command::new("explorer.exe").arg(format!("{}/latest", rustshell_common::updatesrc::GITHUB)).spawn();
         }
         (0, ID_EXPRESS) | (0, ID_CUSTOM) => {
             CUSTOM.set(id == ID_CUSTOM);
