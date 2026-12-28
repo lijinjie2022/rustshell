@@ -4,6 +4,21 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-29 — v0.12.13: the update source ships, and the mirror rides along with every publish
+
+The update-source work described in the 2026-12-28 section below reaches a release here; v0.12.12 predates it. Two
+follow-ups came with it.
+
+**No proxy in `auto`.** The two named proxies left the list as well as the default chain: `自动` is GitHub direct and then
+the GitCode mirror, and a user who wants a proxy types one as a custom address (the prefix form is still accepted there).
+A mirror that answers in the country needs nothing in front of it.
+
+**`scripts/publish.ps1` pushes the mirror too.** It used to push `origin` alone; it now pushes the same branch to the
+`gitcode` remote afterwards, so one command keeps both copies level. GitHub stays the one that counts: its push failing
+stops the publish, while a mirror that does not answer is reported in one line, and a machine without
+`~/.rustshell/gitcode-token.txt` skips the mirror. The token lives outside the repository, read by a repo-local
+credential helper, so it is never written into `.git/config`, an artifact or a diff.
+
 ## 2026-12-28 — the update source is the user's choice, and a mirror is not a second-class one
 
 GitHub answers slowly or not at all from mainland China, and the release had one address to go to: `github.com`, with
