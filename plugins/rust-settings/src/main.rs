@@ -2110,9 +2110,8 @@ fn source_name(id: &str) -> String {
     let s = match id {
         "github" => t!("GitHub, напрямую", "GitHub, direct", ja: "GitHub (直接)", pt: "GitHub, direto", zh: "GitHub 直连"),
         "gitcode" => t!("Зеркало GitCode (быстрее в Китае)", "GitCode mirror (faster in China)", ja: "GitCode ミラー (中国で高速)", pt: "Espelho GitCode (mais rápido na China)", zh: "GitCode 镜像（国内较快）"),
-        "ghproxy" => t!("Прокси gh-proxy", "gh-proxy mirror", ja: "gh-proxy ミラー", pt: "Espelho gh-proxy", zh: "gh-proxy 代理"),
         "custom" => t!("Свой адрес", "An address of my own", ja: "自分のアドレス", pt: "Endereço próprio", zh: "自定义地址"),
-        _ => t!("Автоматически (GitHub, затем зеркала)", "Automatic (GitHub, then a mirror)", ja: "自動 (GitHub、次にミラー)", pt: "Automático (GitHub, depois um espelho)", zh: "自动（先 GitHub，失败走镜像）"),
+        _ => t!("Автоматически (GitHub, затем GitCode)", "Automatic (GitHub, then GitCode)", ja: "自動 (GitHub、次に GitCode)", pt: "Automático (GitHub, depois GitCode)", zh: "自动（先 GitHub，失败走 GitCode）"),
     };
     s.to_string()
 }

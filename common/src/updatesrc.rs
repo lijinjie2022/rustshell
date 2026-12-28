@@ -6,10 +6,11 @@
 //! * `update-from.txt`: the chosen source's id (see `SOURCES`), `auto` when nothing was chosen;
 //! * `update-url.txt`: the address of the source `custom` means.
 //!
-//! A **release host** keeps the layout GitHub's releases have - `<host>/<owner>/<repo>/releases` holds
-//! `latest/download/<file>` for the newest release and `download/<tag>/<file>` for an older one - so one address describes
-//! a whole source: GitCode mirrors the same repository that way. A **proxy** is a prefix instead: the address of the
-//! GitHub file with `https://gh-proxy.com/` in front of it.
+//! A **release host** keeps the layout GitHub's releases have - `<host>/<owner>/<repo>/releases` holds the newest
+//! release's files and `download/<tag>/<file>` for a named one - so one address describes a whole source: GitCode mirrors
+//! the same repository that way. A **proxy** is a prefix instead: the address of the GitHub file with something like
+//! `https://gh-proxy.com/` in front of it; one can still be typed as a source of one's own, but none is offered by name -
+//! GitCode answers in mainland China without a proxy in the middle.
 //!
 //! Trust does not ride on the source: `manifest.sig` is checked with the owner's key and every file against the sha256
 //! that signed manifest names, so a mirror that served anything else fails the check and is dropped.
@@ -19,12 +20,10 @@ use std::path::PathBuf;
 pub const GITHUB: &str = "https://github.com/lijinjie2022/rustshell/releases";
 /// The same repository mirrored to GitCode, which answers in mainland China.
 pub const GITCODE: &str = "https://gitcode.com/lijinjie/rustshell/releases";
-/// Prefix proxies for GitHub: `<prefix><the github url>`.
-pub const PROXIES: [&str; 2] = ["https://gh-proxy.com/", "https://ghproxy.net/"];
 
-/// What a user can choose, in the order Settings lists it. `auto` tries GitHub itself and then the proxies, which is what
-/// this shell did before there was a choice.
-pub const SOURCES: [&str; 5] = ["auto", "github", "gitcode", "ghproxy", "custom"];
+/// What a user can choose, in the order Settings lists it. `auto` takes GitHub itself and falls back to the GitCode
+/// mirror, which is what a machine in mainland China needs without having to choose.
+pub const SOURCES: [&str; 4] = ["auto", "github", "gitcode", "custom"];
 pub const DEFAULT: &str = "auto";
 
 fn dir() -> Option<PathBuf> {
@@ -101,15 +100,14 @@ enum Style {
 
 /// The addresses to try, nearest first, in the order they belong to the chosen source.
 ///
-/// `auto` answers GitHub and then both proxies, so a machine that cannot reach GitHub keeps working as it did; a chosen
-/// host answers alone, and a chosen proxy answers with the proxies behind it in the order they are listed.
+/// `auto` answers GitHub and then the GitCode mirror, so a machine that cannot reach GitHub keeps working without a
+/// choice; a chosen host answers alone.
 fn bases() -> Vec<(String, Style)> {
     let one = |h: String, s: Style| vec![(h, s)];
     match chosen().as_str() {
         "github" => one(GITHUB.to_string(), Style::LatestDir),
         // GitCode mirrors the layout but not the `latest/` alias: its newest release is `download/latest/<file>`
         "gitcode" => one(GITCODE.to_string(), Style::LatestTag),
-        "ghproxy" => PROXIES.iter().map(|p| (format!("{p}{GITHUB}"), Style::LatestDir)).collect(),
         "custom" => {
             let c = custom();
             if c.trim().is_empty() {
@@ -122,11 +120,7 @@ fn bases() -> Vec<(String, Style)> {
                 one(format!("{}{GITHUB}", prefix(&c)), Style::LatestDir)
             }
         }
-        _ => {
-            let mut v = vec![(GITHUB.to_string(), Style::LatestDir)];
-            v.extend(PROXIES.iter().map(|p| (format!("{p}{GITHUB}"), Style::LatestDir)));
-            v
-        }
+        _ => vec![(GITHUB.to_string(), Style::LatestDir), (GITCODE.to_string(), Style::LatestTag)],
     }
 }
 

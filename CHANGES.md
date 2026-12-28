@@ -10,14 +10,16 @@ GitHub answers slowly or not at all from mainland China, and the release had one
 `gh-proxy.com` and `ghproxy.net` as prefixes when the direct download stalled. A user who knows which host reaches them
 had no way to say so, and the repository is now mirrored to GitCode, which is a release host of a different shape.
 
-**The choice.** Settings → 关于 → **更新源** offers five: `自动`（GitHub, then both proxies - what this shell did before),
-`GitHub 直连`, `GitCode 镜像`, `gh-proxy 代理`, and **自定义地址**. Typing an address - a release host `…/releases` or a
-proxy prefix - is choosing it, so the custom entry applies at once; the row under it shows what is set and a click edits it.
+**The choice.** Settings → 关于 → **更新源** offers four: `自动`（GitHub, then the GitCode mirror), `GitHub 直连`,
+`GitCode 镜像`, and **自定义地址**. Typing an address - a release host `…/releases` or a proxy prefix - is choosing it, so
+the custom entry applies at once; the row under it shows what is set and a click edits it. The two named proxies
+(`gh-proxy.com`, `ghproxy.net`) are no longer offered: the GitCode mirror answers in mainland China without a proxy in
+front of it, and both remain reachable by typing one as a custom address.
 
 **One description of a source, not two.** `common/src/updatesrc.rs` answers "which addresses serve this file" for both
 sides (the Settings/bar's look and the launcher's install), from `%ProgramData%\RustShell\update-from.txt` (id) and
-`…\update-url.txt` (the custom address). A release host keeps GitHub's layout - `<host>/<owner>/<repo>/releases` holds
-`latest/download/<file>` and `download/<tag>/<file>` - which is what GitCode mirrors; a proxy is a prefix put in front of
+`…\update-url.txt` (the custom address). A release host keeps GitHub's layout - `<host>/<owner>/<repo>/releases` holds the
+newest release's files and `download/<tag>/<file>` - which is what GitCode mirrors; a proxy is a prefix put in front of
 the GitHub address.
 
 **The look no longer asks `api.github.com`.** The lightweight check used GitHub's API, which a mirror of the repository's
