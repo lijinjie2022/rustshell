@@ -21,8 +21,9 @@ use std::{
 pub const INTERVALS: [(&str, u64); 7] = [("off", 0), ("1h", 3600), ("2h", 7200), ("6h", 21600), ("12h", 43200), ("1d", 86400), ("1w", 604800)];
 pub const DEFAULT_INTERVAL: usize = 5; // 1d
 const TASK: &str = "RustShell-update";
-/// What follows a release host's address: the newest release's manifest.
-const MANIFEST: &str = "latest/download/manifest.txt";
+/// The file a release host keeps for the newest release; the addresses that serve it come from `updatesrc` (GitHub and
+/// GitCode spell "newest" differently).
+const MANIFEST: &str = "manifest.txt";
 
 
 fn dir() -> Option<PathBuf> {
@@ -114,7 +115,7 @@ fn host_of(url: &str) -> &str {
 /// The manifest of the newest release, from the first source that answers.
 fn look() -> Result<String, String> {
     let mut errs = vec![];
-    for url in crate::updatesrc::urls(MANIFEST) {
+    for url in crate::updatesrc::latest(MANIFEST) {
         match curl(&url) {
             Ok(body) => {
                 if version_of(&body).is_some() {

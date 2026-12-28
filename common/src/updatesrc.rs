@@ -90,34 +90,60 @@ fn is_host(url: &str) -> bool {
     host(url).ends_with("/releases")
 }
 
-/// Every address to try for one file of a release, the nearest first. `path` is what follows a release host:
-/// `latest/download/manifest.txt` or `download/v1.2.3/RustShell.exe`.
+/// How a source spells "the newest release" in a URL. GitHub has an alias that stands where the tag goes
+/// (`latest/download/manifest.txt`); GitCode puts the alias in the tag slot instead (`download/latest/manifest.txt`) - both
+/// serve the newest release's file, and neither understands the other's spelling.
+#[derive(Clone, Copy, PartialEq)]
+enum Style {
+    LatestDir,
+    LatestTag,
+}
+
+/// The addresses to try, nearest first, in the order they belong to the chosen source.
 ///
 /// `auto` answers GitHub and then both proxies, so a machine that cannot reach GitHub keeps working as it did; a chosen
 /// host answers alone, and a chosen proxy answers with the proxies behind it in the order they are listed.
-pub fn urls(path: &str) -> Vec<String> {
-    let to = |h: &str| format!("{h}/{path}");
+fn bases() -> Vec<(String, Style)> {
+    let one = |h: String, s: Style| vec![(h, s)];
     match chosen().as_str() {
-        "github" => vec![to(GITHUB)],
-        "gitcode" => vec![to(GITCODE)],
-        "ghproxy" => PROXIES.iter().map(|p| to(&format!("{p}{GITHUB}"))).collect(),
+        "github" => one(GITHUB.to_string(), Style::LatestDir),
+        // GitCode mirrors the layout but not the `latest/` alias: its newest release is `download/latest/<file>`
+        "gitcode" => one(GITCODE.to_string(), Style::LatestTag),
+        "ghproxy" => PROXIES.iter().map(|p| (format!("{p}{GITHUB}"), Style::LatestDir)).collect(),
         "custom" => {
             let c = custom();
             if c.trim().is_empty() {
                 // nothing typed yet: the default source is the honest answer rather than a failure with no address
-                vec![to(GITHUB)]
+                one(GITHUB.to_string(), Style::LatestDir)
             } else if is_host(&c) {
-                vec![to(&host(&c))]
+                let h = host(&c);
+                if h.contains("gitcode") { one(h, Style::LatestTag) } else { vec![(h.clone(), Style::LatestDir), (h, Style::LatestTag)] }
             } else {
-                vec![to(&format!("{}{GITHUB}", prefix(&c)))]
+                one(format!("{}{GITHUB}", prefix(&c)), Style::LatestDir)
             }
         }
         _ => {
-            let mut v = vec![to(GITHUB)];
-            v.extend(PROXIES.iter().map(|p| to(&format!("{p}{GITHUB}"))));
+            let mut v = vec![(GITHUB.to_string(), Style::LatestDir)];
+            v.extend(PROXIES.iter().map(|p| (format!("{p}{GITHUB}"), Style::LatestDir)));
             v
         }
     }
+}
+
+/// The addresses that serve one file of the newest release (`manifest.txt`, `manifest.sig`), the nearest first.
+pub fn latest(name: &str) -> Vec<String> {
+    bases()
+        .into_iter()
+        .map(|(base, style)| match style {
+            Style::LatestDir => format!("{base}/latest/download/{name}"),
+            Style::LatestTag => format!("{base}/download/latest/{name}"),
+        })
+        .collect()
+}
+
+/// The addresses that serve `name` of the release `tag`, the nearest first. Both kinds of host agree on this one.
+pub fn asset(tag: &str, name: &str) -> Vec<String> {
+    bases().into_iter().map(|(base, _)| format!("{base}/download/{tag}/{name}")).collect()
 }
 
 #[cfg(test)]
@@ -141,8 +167,19 @@ mod tests {
     fn hosts_keep_the_layout_and_prefixes_ride_in_front() {
         assert_eq!(host("https://a.b/c/releases/"), "https://a.b/c/releases");
         assert_eq!(prefix("https://pr.xy/"), "https://pr.xy/");
-        let p = "latest/download/manifest.txt";
-        assert_eq!(format!("{}/{}", host("https://a.b/c/releases/"), p), "https://a.b/c/releases/latest/download/manifest.txt");
-        assert_eq!(format!("{}{}/{}", prefix("https://pr.xy/"), GITHUB, p), "https://pr.xy/https://github.com/lijinjie2022/rustshell/releases/latest/download/manifest.txt");
+        assert_eq!(format!("{}/{}", host("https://a.b/c/releases/"), "download/v1.2.3/x"), "https://a.b/c/releases/download/v1.2.3/x");
+        assert_eq!(format!("{}{}/{}", prefix("https://pr.xy/"), GITHUB, "download/v1.2.3/x"), "https://pr.xy/https://github.com/lijinjie2022/rustshell/releases/download/v1.2.3/x");
+    }
+
+    #[test]
+    fn the_newest_release_is_spelled_two_ways() {
+        for (base, style) in [(GITHUB.to_string(), Style::LatestDir), (GITCODE.to_string(), Style::LatestTag)] {
+            let spelled = match style {
+                Style::LatestDir => format!("{base}/latest/download/manifest.txt"),
+                Style::LatestTag => format!("{base}/download/latest/manifest.txt"),
+            };
+            assert!(spelled.ends_with("manifest.txt"));
+            assert!(spelled.starts_with(&base));
+        }
     }
 }

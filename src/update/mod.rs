@@ -15,9 +15,9 @@ use swap::swap_all;
 
 /// The owner's ed25519 public key (`rustshell-sign keygen`). The private half never enters the repository.
 const KEY: &str = include_str!("../../update-key.pub");
-/// What follows a release host's address for the newest release's signed manifest and for one of its files.
-const MANIFEST: &str = "latest/download/manifest.txt";
-const SIGNATURE: &str = "latest/download/manifest.sig";
+/// The files the updater reads of a release: the newest release's signed manifest, then whatever that manifest names.
+const MANIFEST_NAME: &str = "manifest.txt";
+const SIGNATURE_NAME: &str = "manifest.sig";
 const TASK: &str = "RustShell-update";
 /// The "Installed apps" entry: RustShell can be removed from Windows Settings even when the downloaded exe is gone (#178).
 const ARP: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\RustShell";
@@ -48,19 +48,21 @@ fn targets(name: &str) -> Vec<PathBuf> {
 
 /// curl.exe ships with Windows 10 1803+ and Windows 11 (schannel TLS, the system's certificates).
 ///
-/// `path` is what follows a release host's address - `latest/download/manifest.txt` or `download/v1.2.3/RustShell.exe` -
-/// and the hosts to try for it come from the source the user chose (`updatesrc`), the nearest first.
+/// `urls` are the addresses to try, nearest first, as the source the user chose spells them (`updatesrc`: the newest
+/// release's manifest, or one asset of a released tag).
 ///
 /// The file grows while curl writes it, and Settings shows a bar from that growth: `update-progress.txt` gets the bytes
 /// written so far and the size the asset announced (a HEAD request; 0 when it does not say). The stage marks around the
 /// run say what is happening, so the About page can name the step as well as the percentage.
-fn fetch(path: &str, dst: &Path) -> Result<(), String> {
+fn fetch(urls: &[String], dst: &Path) -> Result<(), String> {
     use std::{thread, time::Duration};
     let curl = PathBuf::from(env::var("SystemRoot").unwrap_or(r"C:\Windows".into())).join(r"System32\curl.exe");
     let name = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     // the two manifest files are small and part of "looking": no progress line for them
     let report = !(name.ends_with(".txt") || name.ends_with(".sig"));
-    let urls = updatesrc::urls(path);
+    if urls.is_empty() {
+        return Err("no address to ask".into());
+    }
     // start where the last file came from: the next one does not sit out the same timeout again
     let start = source(urls.len()).min(urls.len() - 1);
     // the size for the bar: the source that is about to be asked may not answer HEAD when its download would not arrive
@@ -276,8 +278,8 @@ pub(crate) fn look_for_update() -> Option<String> {
     fs::create_dir_all(&work).ok()?;
     let r = (|| {
         let (mt, ms) = (work.join("manifest.txt"), work.join("manifest.sig"));
-        fetch(MANIFEST, &mt).ok()?;
-        fetch(SIGNATURE, &ms).ok()?;
+        fetch(&updatesrc::latest(MANIFEST_NAME), &mt).ok()?;
+        fetch(&updatesrc::latest(SIGNATURE_NAME), &ms).ok()?;
         let m = verify(&fs::read(&mt).ok()?, &fs::read_to_string(&ms).ok()?, KEY).ok()?;
         (ver(&m.version)? > ver(current())?).then_some(m.version)
     })();
@@ -288,8 +290,8 @@ pub(crate) fn look_for_update() -> Option<String> {
 
 fn check(work: &Path) -> Result<String, String> {
     let (mt, ms) = (work.join("manifest.txt"), work.join("manifest.sig"));
-    fetch(MANIFEST, &mt)?;
-    fetch(SIGNATURE, &ms)?;
+    fetch(&updatesrc::latest(MANIFEST_NAME), &mt)?;
+    fetch(&updatesrc::latest(SIGNATURE_NAME), &ms)?;
     let text = fs::read(&mt).map_err(|e| e.to_string())?;
     let sig = fs::read_to_string(&ms).map_err(|e| e.to_string())?;
     let m = verify(&text, &sig, KEY)?;
@@ -313,7 +315,7 @@ fn check(work: &Path) -> Result<String, String> {
         }
         let tmp = work.join(name);
         // GitHub turns spaces in asset names into dots
-        let got = fetch(&format!("download/{}/{}", m.version, name.replace(' ', ".")), &tmp).and_then(|_| {
+        let got = fetch(&updatesrc::asset(&m.version, &name.replace(' ', ".")), &tmp).and_then(|_| {
             let b = fs::read(&tmp).map_err(|e| e.to_string())?;
             if sha256_hex(&b) == *sha { Ok(()) } else { Err(tf!("{name}: хеш не совпадает с манифестом", "{name}: hash does not match the manifest", ja: "{name}: ハッシュがマニフェストと一致しません", pt: "{name}: o hash não corresponde ao manifesto", zh: "{name}：哈希与清单不匹配")) }
         });

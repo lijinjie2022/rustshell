@@ -30,10 +30,14 @@ mirror can be chosen freely without handing it the right to install something.
 switching from one to another starts at its first address instead of a place that meant something else.
 
 A failure names the host and the reason in one line (`gitcode.com: no release file there (a web page came back)`), because
-the bar that shows it fits one line and a full address pushed the reason out of sight. GitCode holds a mirror of the
-repository but **not yet its release files**: uploading `RustShell.exe`, `manifest.txt`, `manifest.sig` and the zip to a
-release of `gitcode.com/lijinjie/rustshell` is what makes that source usable; `scripts/release.ps1` still publishes to
-GitHub alone.
+the bar that shows it fits one line and a full address pushed the reason out of sight.
+
+**The two hosts spell "newest" differently.** GitHub has an alias that stands where the tag goes
+(`releases/latest/download/manifest.txt`); GitCode puts the alias in the tag slot instead
+(`releases/download/latest/manifest.txt`) and answers the other spelling with its own web page, status 200. So a source is
+now a base address **plus** a spelling, and `updatesrc::latest(name)` / `updatesrc::asset(tag, name)` build the addresses
+for both kinds. A typed address of one's own is guessed from its host (`gitcode` in it → GitCode's spelling) and, when the
+host says nothing, both spellings are tried in turn.
 
 ## 2026-12-28 — the bar's own menu titles take their size from the system's menu font
 
