@@ -117,3 +117,16 @@ foreach ($a in $assets) {
 }
 gh release edit $Version --repo $repo --draft=false
 if ($LASTEXITCODE) { throw "gh release edit failed: the draft $Version has its assets, publish it by hand" }
+
+# The GitCode mirror gets the release and its assets, not just the tag: its repository mirror copies refs only, and a
+# source that answers in mainland China is pointless if the version it reports is a release without files. GitHub is done
+# at this point, so a mirror that does not answer is reported rather than turned into a failed release.
+$eap = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+    & "$PSScriptRoot\sync-gitcode-release.ps1" -Version $Version -Dir $dir -Notes $Notes
+    if ($LASTEXITCODE) { Write-Host 'release: GitCode mirror is NOT complete - rerun scripts\sync-gitcode-release.ps1 by hand' -ForegroundColor Yellow }
+} catch {
+    Write-Host "release: GitCode mirror failed - $($_.Exception.Message)" -ForegroundColor Yellow
+}
+$ErrorActionPreference = $eap

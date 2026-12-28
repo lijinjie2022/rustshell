@@ -19,6 +19,13 @@ stops the publish, while a mirror that does not answer is reported in one line, 
 `~/.rustshell/gitcode-token.txt` skips the mirror. The token lives outside the repository, read by a repo-local
 credential helper, so it is never written into `.git/config`, an artifact or a diff.
 
+**The mirror carries the release, not only the tag.** GitCode's repository mirror copies refs, so `v0.12.13` arrived
+there as a tag with no release behind it, and the update source that reads GitCode would have reported the previous
+version. `scripts/sync-gitcode-release.ps1` now creates (or updates) the release through GitCode's v5 API and puts every
+asset on it through the presigned upload slot the API hands out per file, and `release.ps1` runs it once GitHub has
+published. An asset already there at the right size is skipped, so rerunning is harmless; what the script cannot do is
+reported in one line, and the release stays published on GitHub either way.
+
 ## 2026-12-28 — the update source is the user's choice, and a mirror is not a second-class one
 
 GitHub answers slowly or not at all from mainland China, and the release had one address to go to: `github.com`, with
