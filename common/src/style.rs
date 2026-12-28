@@ -1040,6 +1040,31 @@ pub fn set_desk_pt(v: i32) {
 pub const PT_DEFAULT: i32 = 10;
 /// The sizes the Settings window offers, in points.
 pub const PT_STEPS: [i32; 7] = [8, 9, 10, 11, 12, 14, 16];
+
+/// The size of the bar's own menu titles (File / Edit / ...) and of the menus they open, in points. 0 - the default - means
+/// "as large as the system's own menu font", which is what this kind of bar follows on a Mac; anything else pins it.
+/// %ProgramData%\RustShell\menu-size.txt.
+pub fn menu_pt() -> i32 {
+    if now_ms().saturating_sub(MENU_AT.load(Relaxed)) > 1000 {
+        let v = mag_file("menu-size.txt").and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|s| s.trim().parse::<i32>().ok()).filter(|v| (0..=20).contains(v)).unwrap_or(MENU_DEFAULT);
+        MENU.store(v, Relaxed);
+        MENU_AT.store(now_ms(), Relaxed);
+    }
+    MENU.load(Relaxed)
+}
+
+pub fn set_menu_pt(v: i32) {
+    let v = v.clamp(0, 20);
+    MENU.store(v, Relaxed);
+    MENU_AT.store(now_ms(), Relaxed);
+    write_file(mag_file("menu-size.txt"), &v.to_string());
+}
+
+/// The menu font size by default: the system's own.
+pub const MENU_DEFAULT: i32 = 0;
+/// The sizes the Settings window offers, in points; the first, 0, is "跟随系统" (the system's menu font).
+pub const MENU_STEPS: [i32; 6] = [0, 9, 10, 11, 12, 14];
 /// The families the Settings window offers (the first entry, empty, means "the shell's own face"). English family names
 /// on purpose: they resolve on every localized Windows.
 pub const FACES: [&str; 9] = ["", "Microsoft YaHei", "DengXian", "SimSun", "SimHei", "KaiTi", "FangSong", "Segoe UI", "Arial"];
@@ -1050,6 +1075,8 @@ static FACE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static FACE_AT: AtomicU64 = AtomicU64::new(0);
 static PT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(PT_DEFAULT);
 static PT_AT: AtomicU64 = AtomicU64::new(0);
+static MENU: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(MENU_DEFAULT);
+static MENU_AT: AtomicU64 = AtomicU64::new(0);
 
 static DOCK_MAG: AtomicU8 = AtomicU8::new(1);
 static DOCK_MAG_AT: AtomicU64 = AtomicU64::new(0);

@@ -1304,8 +1304,30 @@ thread_local! {
 }
 const MW: i32 = 272; // menu width
 // A menu that answers a Windows app's own menu wears that app's letters, so its rows are the height a Windows menu gives
-// them (12 px letters in a 25 px row at 100 %), not the roomier rows of this shell's own panels.
-const MROW: i32 = 25;
+// them (12 px letters in a 25 px row at 100 %), not the roomier rows of this shell's own panels. The size of those letters
+// follows the system's menu font unless the settings pin one (Style::menu_pt).
+const MROW_PAD: i32 = 13; // the air a row adds around its letters, as a Windows menu does
+
+/// The pixel height of the letters a menu is drawn with: the system's own menu font, or the size the settings ask for.
+pub(crate) fn menu_px() -> i32 {
+    let pt = rustshell_common::style::menu_pt();
+    if pt > 0 {
+        return (pt * 4 / 3).clamp(9, 30);
+    }
+    unsafe {
+        let mut ncm: NONCLIENTMETRICSW = zeroed();
+        ncm.cbSize = std::mem::size_of::<NONCLIENTMETRICSW>() as u32;
+        if SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, ncm.cbSize, &mut ncm as *mut _ as *mut _, 0) != 0 && ncm.lfMenuFont.lfHeight != 0 {
+            return (-ncm.lfMenuFont.lfHeight).clamp(9, 30);
+        }
+    }
+    12
+}
+
+/// The height of one row of a menu, in logical px: the letters plus the air a Windows menu leaves them.
+fn mrow() -> i32 {
+    (menu_px() + MROW_PAD).max(20)
+}
 const MSEP: i32 = 7; // the air a separator line takes above the row it stands on
 const MHEAD_H: i32 = 58;
 thread_local! { static MENU_BOTTOM: Cell<i32> = const { Cell::new(0) }; } // 0: hang from the bar, else above this screen y (the dock)
@@ -1377,9 +1399,11 @@ pub fn menu_at(x: i32, head: Option<(HICON, &'static str, String, String)>, item
 thread_local! { static MFONT: Cell<(HFONT, u64)> = const { Cell::new((null_mut(), 0)) }; }
 
 /// The letters a Windows menu is drawn with: the non-client metrics' own menu font, so a menu that answers an app's menu
-/// reads exactly like that app's menu - same face, same size, same weight - instead of the bar's roomier UI face.
+/// reads exactly like that app's menu - same face, same size, same weight - instead of the bar's roomier UI face. The size is
+/// the one the settings ask for when they pin one (Style::menu_pt), the system's own otherwise.
 unsafe fn menu_font() -> HFONT {
-    let key = (SCALE.get() * 1000.0) as u64;
+    let pt = rustshell_common::style::menu_pt();
+    let key = key_of((SCALE.get().to_bits(), pt));
     let (held, k) = MFONT.get();
     if k == key && !held.is_null() {
         return held;
@@ -1391,10 +1415,14 @@ unsafe fn menu_font() -> HFONT {
     ncm.cbSize = std::mem::size_of::<NONCLIENTMETRICSW>() as u32;
     let mut f = null_mut();
     if SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, ncm.cbSize, &mut ncm as *mut _ as *mut _, 0) != 0 {
-        f = CreateFontIndirectW(&ncm.lfMenuFont);
+        let mut lf = ncm.lfMenuFont;
+        if pt > 0 {
+            lf.lfHeight = -sc(menu_px()); // that app's face and weight, at the size the settings ask for
+        }
+        f = CreateFontIndirectW(&lf);
     }
     if f.is_null() {
-        f = CreateFontW(-sc(12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
+        f = CreateFontW(-sc(menu_px()), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
     }
     MFONT.set((f, key));
     f
@@ -1414,7 +1442,7 @@ fn menu_rows() -> (Vec<(i32, i32)>, i32) {
                 if it.sep {
                     y += MSEP;
                 }
-                let h = if line { 1 } else if it.head { 28 } else { MROW };
+                let h = if line { 1 } else if it.head { 28 } else { mrow() };
                 y += h;
                 let top = y - h;
                 if line {

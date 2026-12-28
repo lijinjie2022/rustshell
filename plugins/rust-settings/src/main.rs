@@ -117,6 +117,7 @@ enum Op {
     DeskPlate, // how deep the background of a chosen desktop icon is
     DeskFace,  // the family the desktop's icon names are drawn with
     DeskPt,    // their size, in points
+    MenuPt,    // the size of the bar's own menu titles and menus, in points (0: the system's menu font)
     Smooth,     // Windows' font smoothing on/off
     SmoothType, // Windows' font smoothing: ClearType (subpixel) or plain grayscale
     Theme,    // the look of the bar and of every RustShell window
@@ -418,6 +419,14 @@ fn desk_pt_text() -> String {
     format!("{} pt", rustshell_common::style::desk_pt())
 }
 
+/// The bar's menu size: "跟随系统" when the setting is 0, else the pinned size.
+fn menu_pt_text() -> String {
+    match rustshell_common::style::menu_pt() {
+        0 => t!("Как в системе", "Same as the system", ja: "システムと同じ", pt: "Como o sistema", zh: "跟随系统").to_string(),
+        p => format!("{p} pt"),
+    }
+}
+
 /// Windows' font smoothing as it is in force: 2 = ClearType, 1 = grayscale, 0 = off (the third is not offered here; the
 /// switch above the row turns it off). The value is REG_SZ, hence `sys::num`.
 fn smooth_type() -> u32 {
@@ -490,7 +499,7 @@ const SMOOTH_KEY: &str = r"Control Panel\Desktop";
 
 /// Rows whose value is picked from a list (the others act on a click). Screen modes need a second screen.
 fn listed(op: Op) -> bool {
-    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::BarSize | Op::IconSize | Op::BarSide | Op::DeskPlate | Op::DeskFace | Op::DeskPt | Op::SmoothType)
+    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::BarSize | Op::IconSize | Op::BarSide | Op::DeskPlate | Op::DeskFace | Op::DeskPt | Op::MenuPt | Op::SmoothType)
         || matches!(op, Op::Theme | Op::Align | Op::StartPos | Op::Opacity | Op::Look | Op::Every)
         || (matches!(op, Op::Topology) && display::connected() > 1)
 }
@@ -565,6 +574,15 @@ fn choices(op: Op) -> Option<(Vec<String>, Option<usize>)> {
             use rustshell_common::style::PT_STEPS;
             let cur = rustshell_common::style::desk_pt();
             (PT_STEPS.iter().map(|p| format!("{p} pt")).collect(), PT_STEPS.iter().position(|&p| p == cur))
+        }
+        Op::MenuPt => {
+            use rustshell_common::style::{menu_pt, MENU_STEPS};
+            let cur = menu_pt();
+            let names = MENU_STEPS
+                .iter()
+                .map(|&p| if p == 0 { t!("Как в системе", "Same as the system", ja: "システムと同じ", pt: "Como o sistema", zh: "跟随系统").to_string() } else { format!("{p} pt") })
+                .collect();
+            (names, MENU_STEPS.iter().position(|&p| p == cur))
         }
         Op::SmoothType => (smooth_type_names().iter().map(|s| s.to_string()).collect(), Some(usize::from(smooth_type() != 2))),
         _ => return None,
@@ -703,6 +721,7 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
         (Op::DeskPlate, _) => rustshell_common::style::set_desk_plate(*rustshell_common::style::PLATE_STEPS.get(i).unwrap_or(&rustshell_common::style::PLATE_DEFAULT)),
         (Op::DeskFace, _) => rustshell_common::style::set_desk_face(rustshell_common::style::FACES.get(i).copied().unwrap_or("")),
         (Op::DeskPt, _) => rustshell_common::style::set_desk_pt(*rustshell_common::style::PT_STEPS.get(i).unwrap_or(&rustshell_common::style::PT_DEFAULT)),
+        (Op::MenuPt, _) => rustshell_common::style::set_menu_pt(*rustshell_common::style::MENU_STEPS.get(i).unwrap_or(&rustshell_common::style::MENU_DEFAULT)),
         (Op::SmoothType, _) => set_smooth_type(if i == 0 { 2 } else { 1 }),
         _ => {}
     }
@@ -1184,6 +1203,7 @@ fn pages() -> Vec<Page> {
                 Row::Header(t!("Внешний вид", "Look", ja: "外観", pt: "Aparência", zh: "外观").into()),
                 Row::Cycle(t!("Тема", "Theme", ja: "テーマ", pt: "Tema", zh: "主题").into(), theme_text, Op::Theme),
                 Row::Cycle(t!("Прозрачность панели", "Bar opacity", ja: "バーの不透明度", pt: "Opacidade da barra", zh: "任务栏不透明度").into(), opacity_text, Op::Opacity),
+                Row::Cycle(t!("Размер шрифта меню", "Menu font size", ja: "メニューの文字サイズ", pt: "Tamanho da fonte do menu", zh: "菜单字号").into(), menu_pt_text, Op::MenuPt),
                 Row::Header(t!("Цвета (справа: сейчас)", "Colors (right: what is shown)", ja: "色 (右: 現在)", pt: "Cores (direita: o que aparece)", zh: "颜色（右侧为当前值）").into()),
                 Row::Item(t!("Фон", "Background", ja: "背景", pt: "Fundo", zh: "背景").into(), color_text(0), Cmd::Color(0)),
                 Row::Item(t!("Линии и рамки", "Lines and borders", ja: "線と枠", pt: "Linhas e bordas", zh: "线条与边框").into(), color_text(1), Cmd::Color(1)),

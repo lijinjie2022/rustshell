@@ -29,18 +29,37 @@ fn titles() -> [&'static str; COUNT] {
 
 thread_local! {
     static CACHE: RefCell<Option<(u64, [i32; COUNT])>> = const { RefCell::new(None) }; // widths, by language and scale
+    static TITLE: Cell<(HFONT, u64)> = const { Cell::new((null_mut(), 0)) }; // the face the titles are drawn with
+}
+
+/// The letters of the bar's own menu titles: this shell's UI face - not the system's menu face, so the row reads as part of the
+/// bar and not as a Windows menu - at the size of the menus it opens. That size is the system's menu font's own, as Windows
+/// gives it to a Mac's bar too, unless the settings pin one (Style::menu_pt, "菜单字号").
+unsafe fn title_font() -> HFONT {
+    let key = key_of((SCALE.get().to_bits(), fly::menu_px(), ui_face()));
+    let (held, k) = TITLE.get();
+    if k == key && !held.is_null() {
+        return held;
+    }
+    if !held.is_null() {
+        DeleteObject(held);
+    }
+    let face = wide(ui_face());
+    let f = CreateFontW(-sc(fly::menu_px()), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+    TITLE.set((f, key));
+    f
 }
 
 /// The width of every title (text + its air), measured once per language and scale.
 fn measure() -> [i32; COUNT] {
-    let key = key_of((i18n::lang() as u8, SCALE.get().to_bits()));
+    let key = key_of((i18n::lang() as u8, SCALE.get().to_bits(), fly::menu_px()));
     if let Some((k, w)) = CACHE.with(|c| *c.borrow()) {
         if k == key {
             return w;
         }
     }
     let w = unsafe {
-        let [f_txt, ..] = bar_fonts();
+        let f_txt = title_font();
         let dc = CreateCompatibleDC(null_mut());
         let mut a = [0; COUNT];
         for (i, title) in titles().iter().enumerate() {
@@ -105,7 +124,7 @@ pub(crate) unsafe fn paint(dc: HDC, left: i32, top: i32, bot: i32, hot: i32) {
         return;
     }
     let ws = measure();
-    let of = SelectObject(dc, bar_fonts()[0]);
+    let of = SelectObject(dc, title_font());
     let mut x = left;
     for (i, w) in ws.iter().enumerate() {
         let r = RECT { left: x, top: top + sc(2), right: x + w, bottom: bot - sc(2) };
