@@ -4,6 +4,71 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-28 — the bar's own menu titles take their size from the system's menu font
+
+The bar's own menu titles (文件 / 编辑 / 显示 / 前往 / 窗口 / 帮助) were drawn at a hard-coded 13 px, so they stood out against
+every other menu on the machine - the fly-outs they open, the clock, the menus of the apps the bar answers for.
+
+They now take their height from the system's own menu font (`NONCLIENTMETRICS.lfMenuFont`, 12 px at 96 dpi here), which is the
+size a system menu bar's titles have too. Settings → 任务栏 → 外观 → **菜单字号** pins it instead when a fixed size is wanted:
+`跟随系统` (the default), 9, 10, 11, 12 or 14 pt. The value lives in `%ProgramData%\RustShell\menu-size.txt`; `0` or no file
+means "the system's".
+
+The fly-out menus follow the same size: their rows are the letters plus the 13 px of air a Windows menu leaves them, instead of
+the 25 px that were right for 12 px letters only. The titles' width cache is keyed by the size, so a change redraws the row
+without a restart.
+
+## 2026-12-28 — a menu's last row is no longer cut to a sliver
+
+**What a user saw.** `文件` ended in a single pixel line where `关闭窗口 Ctrl+W` should be, and `帮助` cut `任务栏设置…` in half:
+any menu whose last item asked for a line above it lost that item.
+
+**A line above is not a line of its own.** `sep` says "draw a line above this row"; the height code read it as "this row *is* a
+line" and gave a labelled row 1 px, so everything after the line was drawn inside a sliver and clipped. Now only a row that
+carries no label at all is the 1 px separator (with 7 px of air either side); a labelled row keeps its full height and merely
+gets the 7 px of air above it.
+
+## 2026-12-28 — the bar keeps the windows it can answer for
+
+**A window that came back fought the bar.** Taking a window over means turning it into an ordinary window of the same size
+first, and that step also wrote a `WINDOWPLACEMENT` - `SetWindowPlacement` then put the window back on its old restore
+rectangle, toolkits such as LCL read that as "the user restored me" and maximized themselves again, the next tick saw a window
+that had "moved itself" and gave the title bar back, and the window was shunned from then on. The placement is now written
+only when the app has no usable restore rectangle of its own, so the takeover no longer pushes the window around.
+
+**A held window that maximizes itself is put back.** When the bar is not the foreground window and something maximizes a
+window it answers for, that window was left without a caption, sitting over the bar. It is now put back under the bar on the
+next tick, like a maximized window the bar holds.
+
+## 2026-12-27 — "重启 RustShell" works even after the bar was given up on
+
+**What a user saw.** 关于 → 重启 RustShell put a request in `restart-shell.txt` that sat there for minutes; the bar never
+came back.
+
+**Why.** After four failed starts `overlay_watch` wrote `gave-up.txt`, handed the desktop back to Explorer - and returned,
+leaving the process alive with no one left to look at the request; a start that found a recent `gave-up.txt` returned the same
+way. Every later request went into a file nobody read.
+
+**Now.** The give-up is a state, not an exit: the loop keeps running, serves a pending request at the top of every pass, clears
+the marker, and puts the bar back under watch. A request that arrives while the bar is not being supervised is carried out
+within the next three seconds - measured: request written at 23:4x, `overlay: a restart was asked for, watching the bar again`
+and the bar's own `restart:` line right after.
+
+## 2026-12-27 — only Notepad's menu row is merged into the bar
+
+The bar used to draw an app's menu row itself for every window it answered for. Two things made that wrong for most apps:
+
+* a window that draws its own menu row (LCL, Qt, most toolkits) is not a Win32 menu at all - the bar has nothing to read, and
+  the row it drew was a copy of nothing;
+* an app's menu items can carry bitmaps (`MIIM_BITMAP`), and a bitmap cannot be copied out of another process
+  (`GetObjectType` and `GetObjectW` across processes come back empty), so a merged menu loses every icon - Lazarus' IDE menu
+  came out as bare text next to its own icon-laden menus.
+
+Two rounds narrowed it. First only windows with a real `HMENU` were merged (the rest kept their own row, still hidden under the
+bar while the bar answered for the window). Then the rule became one app: **`notepad.exe` is merged, everything else gives up
+its title bar only and keeps its own menu row** - which is what a system menu bar does with such apps anyway. The interim
+"leave the menu row to the app" switch went away with that; there is nothing left to choose.
+
 ## 2026-12-27 — a window laid out onto the screen comes in under the bar too
 
 Some apps open with a window the size of the screen without ever asking Windows to maximize it: they lay themselves out onto
