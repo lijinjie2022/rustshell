@@ -32,6 +32,7 @@ const PLUS: i32 = 7;
 const NEWB: i32 = 8; // the action band's "New", "Sort" and "View": a glyph, a word and a chevron each
 const SORTB: i32 = 9;
 const VIEWB: i32 = 15;
+const PAIRB: i32 = 16; // the 并排对比 switch: a second file area beside this one, for comparing two folders
 const CMD: i32 = 10; // + 0..5: cut, copy, paste, rename, delete (Windows 11 command buttons)
 const CMD_GLYPHS: [&str; 5] = ["\u{E8C6}", "\u{E8C8}", "\u{E77F}", "\u{E8AC}", "\u{E74D}"];
 const TAB: i32 = 100; // + index
@@ -793,7 +794,7 @@ unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id:
 
 // ---------- layout and hit testing ----------
 
-struct Layout { tabs: Vec<RECT>, close: Vec<RECT>, plus: RECT, back: RECT, fwd: RECT, up: RECT, reload: RECT, pill: RECT, search: RECT, view: RECT, cmds: Vec<RECT>, new: RECT, sort: RECT }
+struct Layout { tabs: Vec<RECT>, close: Vec<RECT>, plus: RECT, back: RECT, fwd: RECT, up: RECT, reload: RECT, pill: RECT, search: RECT, view: RECT, pair: RECT, cmds: Vec<RECT>, new: RECT, sort: RECT }
 
 fn rc(l: i32, t: i32, r: i32, b: i32) -> RECT { RECT { left: l, top: t, right: r, bottom: b } }
 
@@ -821,7 +822,9 @@ fn layout(cw: i32, n: usize) -> Layout {
     let sort = rc(x, ay0, x + sc(92), ay1);
     x = sort.right + sc(12);
     let view = rc(x, ay0, x + sc(96), ay1);
-    Layout { tabs, close, plus, back: btn(0), fwd: btn(1), up: btn(2), reload, pill, search, view, cmds, new, sort }
+    // the side-by-side switch stands after 查看: it changes the window's shape, not what the list shows
+    let pair = rc(view.right + sc(8), ay0, view.right + sc(8) + sc(104), ay1);
+    Layout { tabs, close, plus, back: btn(0), fwd: btn(1), up: btn(2), reload, pill, search, view, pair, cmds, new, sort }
 }
 
 fn inside(r: &RECT, x: i32, y: i32) -> bool { x >= r.left && x < r.right && y >= r.top && y < r.bottom }
@@ -829,7 +832,8 @@ fn inside(r: &RECT, x: i32, y: i32) -> bool { x >= r.left && x < r.right && y >=
 fn hit(l: &Layout, x: i32, y: i32) -> i32 {
     for (i, c) in l.close.iter().enumerate() { if inside(c, x, y) && l.tabs.len() > 1 { return CLOSE + i as i32; } }
     for (i, t) in l.tabs.iter().enumerate() { if inside(t, x, y) { return TAB + i as i32; } }
-    for (k, r) in [(BACK, &l.back), (FWD, &l.fwd), (UP, &l.up), (RELOAD, &l.reload), (SEARCH, &l.search), (VIEWB, &l.view), (PLUS, &l.plus), (NEWB, &l.new), (SORTB, &l.sort)] {
+    for (k, r) in [(BACK, &l.back), (FWD, &l.fwd), (UP, &l.up), (RELOAD, &l.reload), (SEARCH, &l.search), (VIEWB, &l.view), (PAIRB, &l.pair), (PLUS, &l.plus), (NEWB, &l.new), (SORTB, &l.sort)] {
+        if k == PAIRB && super::pane_mode() { continue; } // the paired window has no switch of its own: it *is* the second side
         if inside(r, x, y) { return k; }
     }
     for (i, r) in l.cmds.iter().enumerate() { if inside(r, x, y) { return CMD + i as i32; } }
@@ -867,6 +871,7 @@ fn tip_text(k: i32) -> Option<&'static str> {
         RELOAD => t!("Обновить (F5)", "Refresh (F5)", ja: "最新の情報に更新 (F5)", pt: "Atualizar (F5)", zh: "刷新 (F5)"),
         SEARCH => t!("Поиск (Ctrl+E)", "Search (Ctrl+E)", ja: "検索 (Ctrl+E)", pt: "Pesquisar (Ctrl+E)", zh: "在此电脑中搜索 (Ctrl+E)"),
         VIEWB => t!("Вид", "View", ja: "表示", pt: "Exibir", zh: "查看"),
+        PAIRB => t!("Бок о бок: два окна рядом (Ctrl+Shift+D)", "Side by side: two windows (Ctrl+Shift+D)", ja: "並べて表示: 2 つのウィンドウ (Ctrl+Shift+D)", pt: "Lado a lado: duas janelas (Ctrl+Shift+D)", zh: "并排对比：两个窗口 (Ctrl+Shift+D)"),
         NEWB => t!("Создать", "New", ja: "新規作成", pt: "Novo", zh: "新建"),
         SORTB => t!("Сортировка", "Sort", ja: "並べ替え", pt: "Classificar", zh: "排序"),
         PLUS => t!("Новая вкладка (Ctrl+T)", "New tab (Ctrl+T)", ja: "新しいタブ (Ctrl+T)", pt: "Nova guia (Ctrl+T)", zh: "新建标签页 (Ctrl+T)"),
@@ -884,7 +889,7 @@ fn tip_text(k: i32) -> Option<&'static str> {
 
 fn key_rect(l: &Layout, k: i32) -> Option<RECT> {
     Some(match k {
-        BACK => l.back, FWD => l.fwd, UP => l.up, RELOAD => l.reload, SEARCH => l.search, VIEWB => l.view, PLUS => l.plus, NEWB => l.new, SORTB => l.sort,
+        BACK => l.back, FWD => l.fwd, UP => l.up, RELOAD => l.reload, SEARCH => l.search, VIEWB => l.view, PAIRB => l.pair, PLUS => l.plus, NEWB => l.new, SORTB => l.sort,
         k if (CMD..CMD + 5).contains(&k) => *l.cmds.get((k - CMD) as usize)?,
         k if (CLOSE..CLOSE + 64).contains(&k) => *l.close.get((k - CLOSE) as usize)?,
         _ => return None,
@@ -1532,8 +1537,9 @@ unsafe fn paint_chrome(hwnd: HWND) {
     text(dc, t!("Поиск на этом компьютере", "Search This PC", ja: "PC 内を検索", pt: "Pesquisar neste computador", zh: "在此电脑中搜索"), rc(l.search.left + sc(32), l.search.top, l.search.right - sc(8), l.search.bottom), off(), DT_LEFT);
 
     // third band: new | clipboard | sort | view -- a glyph, the word and a chevron each, the groups split by rules
-    let word = |dc: HDC, key: i32, r: RECT, glyph: &str, label: &str| {
-        glow(dc, key, r, pal().bg, pal().hover, sc(6), hot == key);
+    let word = |dc: HDC, key: i32, r: RECT, glyph: &str, label: &str, on: bool| {
+        // a switch that is on keeps a tinted plate, so the window's shape can be read off the button itself
+        glow(dc, key, r, if on { mix(pal().bg, pal().hover, 0.55) } else { pal().bg }, pal().hover, sc(6), hot == key || on);
         SelectObject(dc, f_glyph);
         text(dc, glyph, rc(r.left + sc(2), r.top, r.left + sc(26), r.bottom), pal().text, DT_CENTER);
         SelectObject(dc, f_txt);
@@ -1546,9 +1552,12 @@ unsafe fn paint_chrome(hwnd: HWND) {
         SelectObject(dc, f_small);
         text(dc, "\u{E70D}", rc(cx, r.top, cx + sc(14), r.bottom), mix(pal().dim, pal().text, 0.35), DT_CENTER);
     };
-    word(dc, NEWB, l.new, "\u{E710}", t!("Создать", "New", ja: "新規作成", pt: "Novo", zh: "新建"));
-    word(dc, SORTB, l.sort, "\u{E8CB}", t!("Сортировка", "Sort", ja: "並べ替え", pt: "Classificar", zh: "排序"));
-    word(dc, VIEWB, l.view, view_glyph(), t!("Вид", "View", ja: "表示", pt: "Exibir", zh: "查看"));
+    word(dc, NEWB, l.new, "\u{E710}", t!("Создать", "New", ja: "新規作成", pt: "Novo", zh: "新建"), false);
+    word(dc, SORTB, l.sort, "\u{E8CB}", t!("Сортировка", "Sort", ja: "並べ替え", pt: "Classificar", zh: "排序"), false);
+    word(dc, VIEWB, l.view, view_glyph(), t!("Вид", "View", ja: "表示", pt: "Exibir", zh: "查看"), false);
+    if !super::pane_mode() {
+        word(dc, PAIRB, l.pair, "\u{E7C4}", t!("Бок о бок", "Side by side", ja: "並べて表示", pt: "Lado a lado", zh: "并排对比"), super::pair_on());
+    }
     for x in [l.new.right + sc(5), l.sort.left - sc(6)] {
         fill(dc, rc(x, sc(96), x + 1, sc(116)), mix(pal().line, pal().text, 0.18), 0);
     }
@@ -1685,6 +1694,7 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
         layout(r.right, ST.with(|c| c.try_borrow().map_or(1, |s| s.tabs.len())))
     };
     match m {
+        WM_CREATE => { CHROMEWND.set(h as isize); }
         WM_PAINT => { crate::mark("chrome paint begin"); let r = paint_chrome(h); crate::mark("chrome paint end"); r },
         WM_ERASEBKGND => return 1,
         WM_SIZE => { place_edit(h); InvalidateRect(h, ptr::null(), 0); } // the pill and the tabs re-flow: repaint it all
@@ -1734,7 +1744,7 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
             PRESS.set((k, now()));
             InvalidateRect(h, ptr::null(), 0);
             let (act, idx) = match k {
-                k if (CMD..CMD + 5).contains(&k) => (k as usize - CMD as usize + 10, 0), BACK => (4, 0), FWD => (5, 0), UP => (6, 0), RELOAD => (7, 0), SEARCH => (9, 0), NEWB => (15, 0), SORTB => (16, 0), VIEWB => (18, 0), PLUS => (3, 0),
+                k if (CMD..CMD + 5).contains(&k) => (k as usize - CMD as usize + 10, 0), BACK => (4, 0), FWD => (5, 0), UP => (6, 0), RELOAD => (7, 0), SEARCH => (9, 0), NEWB => (15, 0), SORTB => (16, 0), VIEWB => (18, 0), PAIRB => (19, 0), PLUS => (3, 0),
                 k if k >= CLOSE => (2, (k - CLOSE) as isize),
                 k => (if m == WM_MBUTTONDOWN { 2 } else { 1 }, (k - TAB) as isize), // middle click on a tab closes it
             };
@@ -2302,6 +2312,14 @@ pub fn nav_dirty() {
     if !h.is_null() { unsafe { InvalidateRect(h, ptr::null(), 0) }; }
 }
 
+thread_local! { static CHROMEWND: Cell<isize> = const { Cell::new(0) }; } // the tab / toolbar / address window
+
+/// Repaints the toolbar: the 并排对比 switch changed state (its tint has to follow).
+pub fn chrome_dirty() {
+    let h = CHROMEWND.get() as HWND;
+    if !h.is_null() { unsafe { InvalidateRect(h, ptr::null(), 0) }; }
+}
+
 // ---------- the Network band ----------
 
 /// Explorer's 网络 ribbon: the 位置 and 网络 groups, drawn above the list while it shows Network (and only then).
@@ -2520,7 +2538,8 @@ pub unsafe fn layout_children(cw: i32, ch: i32) {
     let nav = NAVWND.get() as HWND;
     let rib = RIBBON.get() as HWND;
     let (top, status) = (sc(CHROME_H), sc(STATUS_H));
-    let nw = if cw > sc(760) { sc(nav_width()) } else { 0 };
+    // the paired window of the side-by-side view is the file area only: no tree at all, so the list starts at x 0
+    let nw = if super::pane_mode() { 0 } else if cw > sc(760) { sc(nav_width()) } else { 0 };
     if nw == 0 && cw > 0 { nav_log(format!("layout: pane closed, cw={cw} ch={ch} scale={} nav_w={}", SCALE.get(), nav_width())); }
     let h = (ch - top - status).max(0);
     // the Network band takes its height from the list while it stands

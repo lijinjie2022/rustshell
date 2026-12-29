@@ -19,7 +19,7 @@
 //   shortcuts: wallpaper is loaded once (changing it needs a restart), icon labels are always white, no background menu /
 //   drag-to-position / auto-arrange, items from the public desktop can't be renamed.
 #![windows_subsystem = "windows"]
-use std::{cell::RefCell, env, fs, os::windows::fs::MetadataExt, path::{Path, PathBuf}, process::Command, ptr, sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}};
+use std::{cell::RefCell, env, fs, os::windows::fs::MetadataExt, path::{Path, PathBuf}, process::Command, ptr, sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering::Relaxed}};
 use rustshell_common::{t, tf};
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::{DrawTextW, GetDC, GetStockObject, GetTextExtentPoint32W, GetTextMetricsW, HGDIOBJ, InvalidateRect, ReleaseDC, ScreenToClient, RedrawWindow, SelectObject, SetBkMode, SetTextColor, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_WORDBREAK, RDW_INVALIDATE, RDW_UPDATENOW, RDW_ERASE, TEXTMETRICW, TRANSPARENT}, System::LibraryLoader::GetModuleHandleW, UI::{Controls::*, Input::KeyboardAndMouse::{GetCapture, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL}, Shell::*, WindowsAndMessaging::*}};
 
@@ -37,6 +37,15 @@ mod clash; // "already there: replace, or keep both?" before a copy or a move ov
 
 static DESKTOP: AtomicBool = AtomicBool::new(false);
 fn desk() -> bool { DESKTOP.load(Relaxed) }
+/// `--pane`: the second window of the side-by-side view. It is the file area only -- the navigation pane, its ~330 ms of
+/// shell icons and the ribbon belong to the window it was paired from -- and it takes its place from that window
+/// (RX_PAIR_RECT) instead of from window.txt, so pairing never rewrites where the user keeps this window.
+static PANE: AtomicBool = AtomicBool::new(false);
+pub fn pane_mode() -> bool { PANE.load(Relaxed) }
+/// Side by side: this window on the left half of its monitor's work area, a `--pane` window on the right half.
+static PAIR: AtomicBool = AtomicBool::new(false);
+static PAIR_H: AtomicIsize = AtomicIsize::new(0); // the second window's handle, sent over (WM_PAIRED) once it stands
+pub fn pair_on() -> bool { PAIR.load(Relaxed) }
 const CLR_NONE: isize = 0xFFFF_FFFF; // list background / text background: let the parent's wallpaper show through
 thread_local! { static WALL: std::cell::Cell<(isize, i32, i32)> = const { std::cell::Cell::new((0, 0, 0)) }; } // (HBITMAP, w, h)
 /// The virtual screen (every monitor): x, y, width, height. The desktop window covers it so each monitor gets its wallpaper.
@@ -182,6 +191,70 @@ unsafe fn fit_saved(h: HWND) {
     let ny = if r.top >= wa.top && r.top + nh <= wa.bottom { r.top } else { wa.top + (wh - nh) / 2 };
     unsafe { SetWindowPos(h, 0 as _, nx, ny, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE) };
 }
+/// Where the window stood before it was split in two: %APPDATA%\rust-explorer\pair.txt, the same format as window.txt, so
+/// that turning the switch off puts the window back exactly where it was.
+fn pair_file() -> PathBuf { place_file().with_file_name("pair.txt") }
+/// The work area of the monitor the window stands on (its own screen, not the whole virtual screen).
+unsafe fn win_work(h: HWND) -> RECT {
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    let mut mi: MONITORINFO = unsafe { std::mem::zeroed() };
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    if unsafe { GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi) } == 0 {
+        return RECT { left: 0, top: 0, right: unsafe { GetSystemMetrics(SM_CXSCREEN) }, bottom: unsafe { GetSystemMetrics(SM_CYSCREEN) } };
+    }
+    mi.rcWork
+}
+
+/// Side by side on / off. On: this window takes the left half of its monitor, and a `--pane` window (the file area only,
+/// no navigation pane) opens on the right half at the same folder, so two folders can be compared. Off: the second
+/// window closes and this one goes back to the place it stood at.
+unsafe fn pair_toggle(h: HWND) {
+    if PAIR.load(Relaxed) { pair_close(h); return; }
+    let wa = win_work(h);
+    let gap = ui::sc(8).max(6);
+    let mid = wa.left + (wa.right - wa.left) / 2;
+    // the place to come back to: a maximized window's restore rectangle, so it comes back maximized
+    let max = unsafe { IsZoomed(h) } != 0;
+    let mut r: RECT = unsafe { std::mem::zeroed() };
+    if max {
+        let mut wp: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
+        wp.length = size_of::<WINDOWPLACEMENT>() as u32;
+        if unsafe { GetWindowPlacement(h, &mut wp) } != 0 { r = wp.rcNormalPosition; }
+    } else { unsafe { GetWindowRect(h, &mut r) }; }
+    if r.right > r.left && r.bottom > r.top {
+        if let Some(d) = pair_file().parent() { let _ = fs::create_dir_all(d); }
+        let _ = fs::write(pair_file(), format!("{} {} {} {} {}", if max { "max" } else { "normal" }, r.left, r.top, r.right, r.bottom));
+    }
+    if max { unsafe { ShowWindow(h, SW_RESTORE) }; }
+    unsafe { SetWindowPos(h, 0 as _, wa.left, wa.top, (mid - gap / 2) - wa.left, wa.bottom - wa.top, SWP_NOZORDER | SWP_NOACTIVATE) };
+    // the second window: the file area only, on the right half; it reads its rectangle from RX_PAIR_RECT and reports
+    // itself back with RX_PAIR_TOKEN, so this window never has to hunt for it
+    let (rx, rw) = (mid + gap / 2, wa.right - (mid + gap / 2));
+    if let Ok(exe) = env::current_exe() {
+        let dir = cur_dir();
+        let mut cmd = Command::new(exe);
+        cmd.arg("--pane");
+        if dir.is_dir() { cmd.arg(&dir); }
+        cmd.env("RX_PAIR_RECT", format!("{rx} {} {rw} {}", wa.top, wa.bottom - wa.top));
+        cmd.env("RX_PAIR_TOKEN", format!("{}", h as isize));
+        if cmd.spawn().is_ok() { PAIR.store(true, Relaxed); }
+    }
+    ui::chrome_dirty();
+}
+
+/// Ends the side-by-side view: the second window closes, this one goes back where it stood, and the switch goes off.
+unsafe fn pair_close(h: HWND) {
+    PAIR.store(false, Relaxed);
+    let p = PAIR_H.swap(0, Relaxed);
+    if p != 0 && unsafe { IsWindow(p as HWND) } != 0 { unsafe { PostMessageW(p as HWND, WM_CLOSE, 0, 0) }; }
+    if let Some((max, r)) = parse_place(&fs::read_to_string(pair_file()).unwrap_or_default()) {
+        unsafe { SetWindowPos(h, 0 as _, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE) };
+        if max { unsafe { ShowWindow(h, SW_SHOWMAXIMIZED) }; } else { unsafe { note_restore(h) }; }
+        let _ = fs::remove_file(pair_file());
+    }
+    ui::chrome_dirty();
+}
+
 /// The bar's actual edge wins over a stale work area left by its previous position.
 fn bar_strips(side: rustshell_common::style::Side, theme: rustshell_common::style::Style, autohide: bool, b: RECT, sh: i32) -> (i32, i32) {
     use rustshell_common::style::{Side, Style};
@@ -587,6 +660,8 @@ static NS_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 static NS_SINCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); // when it started (ms), for a stuck one
 static NS_PEND: std::sync::Mutex<String> = std::sync::Mutex::new(String::new()); // the page a worker is asking for
 const WM_NS: u32 = WM_APP + 12; // address-page worker -> UI: wp = Box<(address, name, Vec<(String, String, i32, bool, Vec<u8>)>)>
+const WM_PAIRED: u32 = WM_APP + 14; // a --pane window -> the window that started it: lp = its HWND (the side-by-side view)
+const WM_PAIRTOGGLE: u32 = WM_APP + 15; // the message loop -> the window: Ctrl+Shift+D, side-by-side on / off
 
 fn mixed_marker() -> PathBuf { PathBuf::from(env::var_os("APPDATA").unwrap_or_default()).join("rust-explorer").join("folders-mixed") }
 fn group_marker() -> PathBuf { PathBuf::from(env::var_os("APPDATA").unwrap_or_default()).join(r"rust-explorer\group-by-date") }
@@ -1575,7 +1650,8 @@ fn drive_root(p: PathBuf) -> PathBuf {
 /// Command line -> (folder to open, file to select there). Understands `/select,"C:\a\b.txt"` (what browsers and other
 /// apps pass for "show in folder"), a plain folder, or a plain file path (its folder, file selected).
 fn start_target() -> (PathBuf, Option<String>) {
-    let mut a = env::args().skip(1);
+    // "--pane" is the side-by-side view's own window, not a folder to open
+    let mut a = env::args().skip(1).filter(|x| x != "--pane");
     let mut p = a.next().unwrap_or_default();
     if p.to_lowercase().starts_with("/select,") || p.to_lowercase().starts_with("--select") {
         p = p.get(8..).unwrap_or("").trim_start_matches(',').to_string();
@@ -5630,13 +5706,17 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     // the chrome (tabs, toolbar, address pill) is one painted window; the address box is a real edit inside its pill
                     tab = CreateWindowExW(0, w("RxChrome").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
                     mark("chrome");
-                    ui::nav_attach(CreateWindowExW(0, w("RxNav").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, h, 0 as _, inst, ptr::null()));
-                    // the tree itself is built once the window is on screen (WM_NAVBUILD): its shell icons cost ~330 ms of
-                    // shell start-up, and a window that waits for them is a window that is not there yet
-                    PostMessageW(h, WM_NAVBUILD, 0, 0);
-                    mark("nav pane");
-                    // the 网络 ribbon: hidden until Network is open (it takes its height from the list then)
-                    ui::ribbon_init(CreateWindowExW(0, w("RxRibbon").as_ptr(), ptr::null(), WS_CHILD, 0, 0, 0, 0, h, 0 as _, inst, ptr::null()));
+                    // the paired window is the file area only: the tree (and its ~330 ms of shell icons) and the Network
+                    // ribbon stay with the window it was paired from
+                    if !pane_mode() {
+                        ui::nav_attach(CreateWindowExW(0, w("RxNav").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, h, 0 as _, inst, ptr::null()));
+                        // the tree itself is built once the window is on screen (WM_NAVBUILD): its shell icons cost ~330 ms of
+                        // shell start-up, and a window that waits for them is a window that is not there yet
+                        PostMessageW(h, WM_NAVBUILD, 0, 0);
+                        mark("nav pane");
+                        // the 网络 ribbon: hidden until Network is open (it takes its height from the list then)
+                        ui::ribbon_init(CreateWindowExW(0, w("RxRibbon").as_ptr(), ptr::null(), WS_CHILD, 0, 0, 0, 0, h, 0 as _, inst, ptr::null()));
+                    }
                     edit = CreateWindowExW(0, w("EDIT").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32, 0, 0, 0, 0, tab, 0 as _, inst, ptr::null());
                     put(edit, WM_SETFONT, ui::font(14, 400, ui::ui_face()) as usize, 1);
                     EDIT_OLD.store(SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const () as isize), std::sync::atomic::Ordering::Relaxed);
@@ -5704,8 +5784,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 if !desk() { ui::place_edit(tab); }
                 mark("view applied");
                 let _ = sh::register_drop(list as _, h as isize);
-                if !desk() { let _ = sh::register_drop(ui::nav_window() as _, h as isize); } // drops onto the left pane's folders
-                if desk() && icons_hidden() { ShowWindow(list, SW_HIDE); }
+                if !desk() { let _ = sh::register_drop(ui::nav_window() as _, h as isize); } // drops onto the left pane's folders                if desk() && icons_hidden() { ShowWindow(list, SW_HIDE); }
                 // live wallpaper: the list is see-through (colour key), so over empty desktop OLE finds the wallpaper window under it,
                 // and walks up from there to the desktop window: it must accept the drop too
                 if desk() { let _ = sh::register_drop(h as _, h as isize); }
@@ -5724,6 +5803,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 } else {
                     shellwin::navigated(&cur_dir());
                     shellwin::register(h as isize);
+                }
+                // a paired window says hello to the window that started it: that one can close it again, and it notices
+                // when the user closes this side instead
+                if pane_mode() {
+                    if let Some(t) = env::var("RX_PAIR_TOKEN").ok().and_then(|v| v.trim().parse::<isize>().ok()) {
+                        if t != 0 { PostMessageW(t as HWND, WM_PAIRED, 0, h as isize); }
+                    }
                 }
                 0
             }
@@ -5781,6 +5867,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 0
             }
             WM_PAINT if !desk() => { ui::paint_status(h); 0 }
+            // the second window of the side-by-side view has come up: keep its handle, so this one can close it again
+            WM_PAIRED => { PAIR_H.store(lp, Relaxed); 0 }
+            // Ctrl+Shift+D from the message loop (the switch does the same thing when clicked)
+            WM_PAIRTOGGLE => { if !desk() && !pane_mode() { pair_toggle(h); } 0 }
             ui::WM_UI => {
                 match wp {
                     1 => { let n = ST.with_borrow(|st| st.tabs.len()); if (lp as usize) < n { tab_select(h, lp as usize); } }
@@ -5808,6 +5898,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     15 => tool_menu_new(h),
                     16 => tool_menu_sort(h),
                     18 => tool_menu_view(h),
+                    19 => pair_toggle(h), // the side-by-side switch in the toolbar
                     20 => { if let Some(p) = ui::nav_path(lp as usize) { load(h, p); } } // a folder in the left pane
                     21 => { if let Some(p) = ui::crumb_path(lp as usize) { load(h, p); } } // a part of the path in the address pill
                     // the 网络 ribbon's buttons: each one hands the work to the Windows page that owns it
@@ -6109,6 +6200,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             // the details list shows sizes: the folders it is showing that are still unmeasured are asked for here, so a
             // folder's walk never blocks the listing itself and scrolling into view is what starts it
             WM_TIMER if !desk() && wp == 13 => { size_visible(h); 0 }
+            // the side-by-side view: when the user closes the other window, this one goes back where it stood and the
+            // switch goes off, rather than the two staying half a screen wide with a switch that lies
+            WM_TIMER if !desk() && wp == 14 => {
+                if PAIR.load(Relaxed) {
+                    let p = PAIR_H.load(Relaxed);
+                    if p != 0 && IsWindow(p as HWND) == 0 { pair_close(h); }
+                }
+                0
+            }
             // the safety net for a window laid out before the shell settled the monitor's scaling: one more layout
             WM_TIMER if !desk() && wp == 12 => {
                 KillTimer(h, 12);
@@ -6225,8 +6325,20 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             WM_CLOSE if desk() => { power::ask(); 0 }
             // the size is remembered as soon as the drag ends, not only on a clean close: a window that is killed
             // (a restart of the shell, a crash) otherwise comes back with the size it had before the user resized it
-            WM_EXITSIZEMOVE => { if !desk() { save_place(h); } 0 }
-            WM_DESTROY => { if !desk() { save_place(h); } shellwin::revoke(); PostQuitMessage(0); 0 }
+            // a half screen window of the side-by-side view is not a place the user chose: window.txt keeps the place it
+            // had before the split (pair.txt), so the next window opens the size it always had
+            WM_EXITSIZEMOVE => { if !desk() && !pane_mode() && !PAIR.load(Relaxed) { save_place(h); } 0 }
+            WM_DESTROY => {
+                // closing this side closes the other one too: a paired window left on its own would have nothing to come
+                // back to, and the switch lives in this window
+                let paired = PAIR.swap(false, Relaxed);
+                let p = PAIR_H.swap(0, Relaxed);
+                if paired && p != 0 && IsWindow(p as HWND) != 0 { PostMessageW(p as HWND, WM_CLOSE, 0, 0); }
+                if !desk() && !pane_mode() && !paired { save_place(h); }
+                shellwin::revoke();
+                PostQuitMessage(0);
+                0
+            }
             _ => DefWindowProcW(h, m, wp, lp),
         }
     }
@@ -6317,6 +6429,8 @@ fn main() {
     mark("shell + COM ready");
     unsafe {
         let desktop = env::args().nth(1).as_deref() == Some("--desktop");
+        // --pane: the file area only, opened by the side-by-side switch of another window
+        if env::args().any(|a| a == "--pane") { PANE.store(true, Relaxed); }
         // A folder window is per-monitor DPI aware, so 150 % draws 9 pt text at 18 px, exactly like Explorer, instead of a
         // 96 dpi drawing stretched by the system (which is why its text came out smaller than Explorer's). The desktop stays
         // system aware: its fences are stored in the old pixel space and must not move.
@@ -6375,12 +6489,20 @@ fn main() {
             ui::init_scale_for(win); // this monitor's real DPI, now that there is a window to ask
             // a place that covers the work area is the shell's full screen layout rather than a window the user sized (an
             // older build wrote one down): the default size is used then, as on a first start
-            let start = saved_place().filter(|p| p.0 || !fills_work(&p.1));
+            // a paired window is placed by the window that started it (RX_PAIR_RECT, screen pixels): that place is not
+            // its own to keep, so window.txt is neither read nor written for it
+            let pair_rect = env::var("RX_PAIR_RECT").ok().and_then(|v| {
+                let n: Vec<i32> = v.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+                match &n[..] { [l, t, w, ht] if *w > 100 && *ht > 100 => Some(RECT { left: *l, top: *t, right: l + w, bottom: t + ht }), _ => None }
+            });
+            let start = pair_rect.map(|r| (false, r)).or_else(|| saved_place().filter(|p| p.0 || !fills_work(&p.1)));
             match start {
                 // screen pixels, which is what save_place writes: the window comes back at the size it was closed at
                 Some((max, r)) => {
                     SetWindowPos(win, 0 as _, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
-                    if !max { fit_saved(win); } // a saved size off another screen / scale still fits this one
+                    // a paired window takes the half its partner handed it: clamping it to nine tenths of the screen
+                    // would leave it shorter than the window beside it, and the two would not line up
+                    if !max && pair_rect.is_none() { fit_saved(win); } // a saved size off another screen / scale still fits this one
                     ShowWindow(win, if max { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL });
                     // an ordinary window says where it belongs, so that the dock brings it back there rather than over the
                     // screen; a maximized one already has the screen as its own place
@@ -6404,6 +6526,7 @@ fn main() {
             mark("children laid out");
             SetTimer(win, 12, 4000, None);
             SetTimer(win, 13, 700, None); // the details list: sizes of the folders it shows, asked as they come into view
+            SetTimer(win, 14, 900, None); // the side-by-side view: has the other window been closed?
             mark("window shown, children laid out");
         }
         let mut msg = std::mem::zeroed();
@@ -6412,6 +6535,11 @@ fn main() {
             if msg.message == WM_SYSKEYDOWN && !desk() {
                 let act = match msg.wParam { 0x25 => 1, 0x27 => 2, 0x0D => 3, 0x26 => 4, _ => 0 };
                 if act != 0 { PostMessageW(GetAncestor(msg.hwnd, GA_ROOT), WM_NAV, act, 0); continue; }
+            }
+            // Ctrl+Shift+D: the side-by-side view on / off, wherever the focus is in the window
+            if msg.message == WM_KEYDOWN && msg.wParam == 0x44 && !desk() && !pane_mode() {
+                let down = |v: i32| (GetKeyState(v) as u16 & 0x8000) != 0;
+                if down(VK_CONTROL as i32) && down(0x10) { PostMessageW(GetAncestor(msg.hwnd, GA_ROOT), WM_PAIRTOGGLE, 0, 0); continue; }
             }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
