@@ -343,6 +343,24 @@ fn fill_rect(dc: HDC, r: RECT, c: u32) {
     }
 }
 
+/// GDI+ has to be started once before a plate can be drawn with it: without that `GdipCreateFromHDC` fails and every rounded plate
+/// here quietly falls back to a square one. Started on the first plate drawn; the process takes it down with itself.
+fn gdiplus() -> bool {
+    static ON: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    match ON.load(Relaxed) {
+        0 => {
+            use windows_sys::Win32::Graphics::GdiPlus::*;
+            let input = GdiplusStartupInput { GdiplusVersion: 1, ..unsafe { std::mem::zeroed() } };
+            let mut token: usize = 0;
+            let ok = unsafe { GdiplusStartup(&mut token, &input, null_mut()) } == 0;
+            ON.store(if ok { 1 } else { 2 }, Relaxed);
+            ok
+        }
+        1 => true,
+        _ => false,
+    }
+}
+
 /// Fills `r` in `c` with its corners rounded by `rad` (a corner diameter), anti-aliased through GDI+ — the same plate the rest of
 /// the shell draws under a button. A square style gets square corners, and a GDI+ that will not start gets a plain one.
 fn fill_round(dc: HDC, r: RECT, c: u32, rad: i32) {
@@ -360,7 +378,7 @@ fn fill_round_a(dc: HDC, r: RECT, c: u32, rad: i32, alpha: u8) {
     }
     unsafe {
         let mut g: *mut GpGraphics = null_mut();
-        if rad <= 0 || GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
+        if rad <= 0 || !gdiplus() || GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
             fill_rect(dc, r, c);
             return;
         }
@@ -430,16 +448,19 @@ unsafe fn paint(hwnd: HWND) {
         }
         let hover = APP.with_borrow(|a| a.hover);
 
-        // the two arrows that walk the folder, at the edges of the picture: a plate a step deeper than the picture, part see-through
-        // so a photograph of any colour still lets them read, a hairline around it, and the glyph a shade brighter with the pointer on
-        // it. Nothing to walk to means the plate stays but fades back
+        // the two arrows that walk the folder, at the edges of the picture: a round plate over the picture, see-through enough to
+        // leave the photograph alone while the pointer is elsewhere (40 percent), a good deal more solid under the pointer (70), and
+        // a hairline of the frame colour around it so it reads on a picture of any colour. Nothing to walk to means the plate stays
+        // but fades back
         for (id, r) in APP.with_borrow(|a| sides(a, cw, ch)) {
             let on = APP.with_borrow(|a| enabled(a, id));
             let hot = on && hover == Some(id);
             let ring = RECT { left: r.left - 1, top: r.top - 1, right: r.right + 1, bottom: r.bottom + 1 };
-            let (plate, fill, edge) = if !on { (p.active, 70, 70) } else if hot { (p.active, 215, 190) } else { (p.active, 150, 130) };
-            fill_round_a(mem, ring, p.line, 11 * u, edge);
-            fill_round_a(mem, r, plate, 10 * u, fill);
+            // a corner diameter of the whole side, not half of it: that is what makes the plate round rather than a rounded square
+            let rad = r.bottom - r.top;
+            let (fill, edge) = if !on { (60, 60) } else if hot { (179, 140) } else { (102, 80) };
+            fill_round_a(mem, ring, p.line, rad, edge);
+            fill_round_a(mem, r, p.active, rad, fill);
             let Some(s) = TOOLBAR.iter().flatten().find(|(i, _)| *i == id).map(|(_, s)| *s)
                 .or_else(|| match id { CMD_PREV => Some("\u{E76B}"), CMD_NEXT => Some("\u{E76C}"), _ => None })
             else {
