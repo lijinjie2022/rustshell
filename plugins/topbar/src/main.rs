@@ -3207,8 +3207,8 @@ unsafe fn bg_layer(wdc: HDC, cr: RECT) -> HDC {
     rustshell_common::style::backdrop(dc, cr, sc(100) as f32 / 100.0);
     // only when the palette has been overridden on purpose does the mac pane wear the palette's colour: a hair lighter under
     // its rim than at its free edge. untouched, the pane keeps the stock mac surface, so the light theme stays stock light
-    if !vert() && rustshell_common::style::custom_colors().is_some() && matches!(style(), Style::Macos | Style::MacosDark) {
-        let (top, bottom) = if style() == Style::Macos { (mix(p.bg, 0xFFFFFF, 0.55), p.bg) } else { (mix(p.bg, 0xFFFFFF, 0.085), mix(p.bg, 0x000000, 0.22)) };
+    if !vert() && rustshell_common::style::custom_colors().is_some() && style().mac_like() {
+        let (top, bottom) = if style().light() { (mix(p.bg, 0xFFFFFF, 0.55), p.bg) } else { (mix(p.bg, 0xFFFFFF, 0.085), mix(p.bg, 0x000000, 0.22)) };
         for y in 0..h {
             let t = y as f32 / h.max(1) as f32;
             fill(dc, RECT { left: 0, top: y, right: cr.right, bottom: y + 1 }, mix(top, bottom, t), 0);

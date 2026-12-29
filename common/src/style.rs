@@ -25,9 +25,10 @@ pub enum Style {
     KdeLight, // KDE Plasma / Breeze (light): Breeze paper panel, the same blue accent
     Macos,    // macOS Sonoma: vibrancy grey menu bar, Apple system blue, one hairline on the free edge
     MacosDark, // macOS Sonoma in dark mode
+    Auto,     // follows Windows: its light/dark choice and its accent colour, surfaces in the Mac layout
 }
 
-pub const ALL: [Style; 16] = [Style::Normal, Style::Terminal, Style::Dock, Style::Tiling, Style::Road, Style::Ruby, Style::Aurora, Style::Mist, Style::Win98, Style::Win7, Style::Gnome, Style::Ubuntu, Style::Kde, Style::KdeLight, Style::Macos, Style::MacosDark];
+pub const ALL: [Style; 17] = [Style::Normal, Style::Terminal, Style::Dock, Style::Tiling, Style::Road, Style::Ruby, Style::Aurora, Style::Mist, Style::Win98, Style::Win7, Style::Gnome, Style::Ubuntu, Style::Kde, Style::KdeLight, Style::Macos, Style::MacosDark, Style::Auto];
 
 impl Style {
     pub fn name(self) -> &'static str {
@@ -48,6 +49,7 @@ impl Style {
             Style::KdeLight => "kde-light",
             Style::Macos => "macos",
             Style::MacosDark => "macos-dark",
+            Style::Auto => "auto",
         }
     }
     /// Unknown or empty text (a hand edit, a template line that lost its style) is the normal style.
@@ -68,10 +70,74 @@ impl Style {
     pub fn mono(self) -> bool {
         self == Style::Terminal
     }
-    /// Dark text on a light background.
+    /// Dark text on a light background. The Auto style asks Windows which one it is in.
     pub fn light(self) -> bool {
-        matches!(self, Style::Road | Style::Mist | Style::Win98 | Style::KdeLight | Style::Macos)
+        match self {
+            Style::Auto => system_light(),
+            _ => matches!(self, Style::Road | Style::Mist | Style::Win98 | Style::KdeLight | Style::Macos),
+        }
     }
+    /// The macOS family: the vibrancy bar, the dock, the in-bar menu row. Auto belongs to it, only its shades come from Windows.
+    pub fn mac_like(self) -> bool {
+        matches!(self, Style::Macos | Style::MacosDark | Style::Auto)
+    }
+}
+
+const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+const ACCENT: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent";
+
+fn reg_dword(key: &str, name: &str) -> Option<u32> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let k: Vec<u16> = key.encode_utf16().chain(std::iter::once(0)).collect();
+    let n: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    let (mut v, mut sz) = (0u32, 4u32);
+    let rc = unsafe { RegGetValueW(HKEY_CURRENT_USER, k.as_ptr(), n.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), &mut v as *mut u32 as *mut _, &mut sz) };
+    (rc == 0).then_some(v)
+}
+
+static SYS_LIGHT: AtomicU8 = AtomicU8::new(1);
+static SYS_ACCENT: AtomicU32 = AtomicU32::new(0);
+static SYS_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Windows' own light choice (AppsUseLightTheme; 0 = dark) and its accent colour as a COLORREF (AccentColorMenu holds it in
+/// its low 24 bits, ABGR). Re-read once a second, so a theme switch in Windows shows up without any broadcast.
+fn system_colors() -> (bool, u32) {
+    if now_ms().saturating_sub(SYS_AT.load(Relaxed)) > 1000 {
+        let light = reg_dword(PERSONALIZE, "AppsUseLightTheme").map_or(true, |v| v != 0);
+        let accent = reg_dword(ACCENT, "AccentColorMenu").map_or(0, |v| v & 0x00FF_FFFF);
+        SYS_LIGHT.store(light as u8, Relaxed);
+        SYS_ACCENT.store(if accent == 0 { rgb(0, 120, 215) } else { accent }, Relaxed);
+        SYS_AT.store(now_ms(), Relaxed);
+    }
+    (SYS_LIGHT.load(Relaxed) == 1, SYS_ACCENT.load(Relaxed))
+}
+
+fn system_light() -> bool {
+    system_colors().0
+}
+
+/// Windows' surfaces in the Mac layout: Mica-ish paper when Windows is light, the dark sheet when it is not, one accent --
+/// the user's own, so a RustShell window and a Windows window carry the same highlight.
+fn system_pal_of(light: bool, accent: u32) -> Pal {
+    if light {
+        Pal { bg: rgb(243, 243, 243), line: rgb(224, 224, 224), hover: rgb(234, 234, 234), active: rgb(221, 221, 221), accent, text: rgb(26, 26, 26), dim: rgb(118, 118, 118) }
+    } else {
+        Pal { bg: rgb(32, 32, 32), line: rgb(58, 58, 58), hover: rgb(44, 44, 44), active: rgb(54, 54, 54), accent, text: rgb(245, 245, 245), dim: rgb(148, 148, 148) }
+    }
+}
+
+fn system_pal() -> &'static Pal {
+    let key = system_colors();
+    static CACHE: std::sync::Mutex<Option<((bool, u32), &'static Pal)>> = std::sync::Mutex::new(None);
+    let mut c = CACHE.lock().unwrap();
+    if let Some((k, p)) = *c {
+        if k == key {
+            return p;
+        }
+    }
+    let p: &'static Pal = Box::leak(Box::new(system_pal_of(key.0, key.1)));
+    *c = Some((key, p));
+    p
 }
 
 static CUR: AtomicU8 = AtomicU8::new(u8::MAX); // index into ALL; MAX = not read yet
@@ -322,7 +388,7 @@ pub const fn rgb(r: u8, g: u8, b: u8) -> u32 {
 }
 
 /// In the order of `ALL`. Neutral, low-contrast surfaces and one restrained accent (the look of macOS / modern fintech apps).
-pub const PALS: [Pal; 16] = [
+pub const PALS: [Pal; 17] = [
     // normal: graphite with the Apple system blue
     Pal { bg: rgb(22, 22, 24), line: rgb(46, 46, 50), hover: rgb(36, 36, 40), active: rgb(44, 44, 49), accent: rgb(10, 132, 255), text: rgb(245, 245, 247), dim: rgb(142, 142, 147) },
     // terminal: green on black
@@ -355,6 +421,8 @@ pub const PALS: [Pal; 16] = [
     Pal { bg: rgb(246, 246, 248), line: rgb(212, 212, 219), hover: rgb(233, 233, 238), active: rgb(222, 222, 229), accent: rgb(0, 122, 255), text: rgb(29, 29, 31), dim: rgb(134, 134, 139) },
     // macos-dark: the same bar in dark mode, #0a84ff accent, #98989d secondary
     Pal { bg: rgb(30, 30, 32), line: rgb(58, 58, 60), hover: rgb(44, 44, 46), active: rgb(54, 54, 58), accent: rgb(10, 132, 255), text: rgb(245, 245, 247), dim: rgb(152, 152, 157) },
+    // auto: a placeholder -- the colours come from Windows itself (system_pal), 1:16 dark is what an unreachable registry falls back to
+    Pal { bg: rgb(32, 32, 32), line: rgb(58, 58, 58), hover: rgb(44, 44, 44), active: rgb(54, 54, 54), accent: rgb(0, 120, 215), text: rgb(245, 245, 245), dim: rgb(148, 148, 148) },
 ];
 
 /// Status colours shared by every style (Apple's dark-mode system green, yellow, red).
@@ -363,7 +431,8 @@ pub const WARN: u32 = rgb(255, 214, 10);
 pub const BAD: u32 = rgb(255, 69, 58);
 
 pub fn pal() -> &'static Pal {
-    let base = &PALS[ALL.iter().position(|&s| s == style()).unwrap_or(0)];
+    let cur = style();
+    let base: &'static Pal = if cur == Style::Auto { system_pal() } else { &PALS[ALL.iter().position(|&s| s == cur).unwrap_or(0)] };
     let Some(o) = custom_colors() else { return base };
     // one leaked copy per (style, overrides): a handful at most, and pal() has to hand out a reference
     static CACHE: std::sync::Mutex<Vec<(usize, [u32; 7], &'static Pal)>> = std::sync::Mutex::new(Vec::new());
@@ -559,7 +628,14 @@ pub fn card() -> u32 {
 
 /// Text and glyphs drawn on an accent fill.
 pub fn on_accent() -> u32 {
-    if style().light() || style() == Style::Ruby { rgb(255, 255, 255) } else { pal().bg }
+    let s = style();
+    if s == Style::Auto {
+        // Windows' accent can be anything from pale sand to deep navy: the ink is whichever of the two the fill carries
+        let a = pal().accent;
+        let lum = (a & 255) as f32 * 0.299 + ((a >> 8) & 255) as f32 * 0.587 + ((a >> 16) & 255) as f32 * 0.114;
+        return if lum > 150.0 { rgb(20, 20, 20) } else { rgb(255, 255, 255) };
+    }
+    if s.light() || s == Style::Ruby { rgb(255, 255, 255) } else { pal().bg }
 }
 
 /// `a` moved toward `b` by `t` (0..1), per channel.
@@ -580,7 +656,7 @@ pub unsafe fn backdrop(dc: windows_sys::Win32::Graphics::Gdi::HDC, r: windows_sy
     let aurora = cur_style == Style::Aurora;
     let mist = cur_style == Style::Mist;
     let linux = matches!(cur_style, Style::Gnome | Style::Ubuntu | Style::Kde | Style::KdeLight);
-    let macos = matches!(cur_style, Style::Macos | Style::MacosDark);
+    let macos = cur_style.mac_like();
     if !cur_style.light() && !ruby && !aurora && !linux && !macos {
         return;
     }
@@ -675,7 +751,7 @@ pub unsafe fn backdrop(dc: windows_sys::Win32::Graphics::Gdi::HDC, r: windows_sy
     if macos {
         // vibrancy: the menu bar is a frosted pane, so the shade is nearly flat and one hairline marks its free edge
         let (x, y, w, h) = (r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1));
-        let day = cur_style == Style::Macos;
+        let day = cur_style.light();
         let (top, bottom) = if day { (rgb(251, 251, 252), rgb(238, 238, 242)) } else { (rgb(48, 48, 50), rgb(26, 26, 28)) };
         unsafe {
             GdipSetSmoothingMode(g, SmoothingModeAntiAlias);

@@ -13,7 +13,7 @@ const PAD: i32 = 9; // air on each side of a title, logical px
 
 /// The row belongs to the macOS looks, on the top edge, in the horizontal bar only.
 pub(crate) fn wanted() -> bool {
-    matches!(style(), Style::Macos | Style::MacosDark) && at_top() && !vert()
+    style().mac_like() && at_top() && !vert()
 }
 
 fn titles() -> [&'static str; COUNT] {
@@ -217,7 +217,7 @@ unsafe fn edit_menu(x: i32) {
 /// View: the light / dark look, the desktop, tiling, and the bar's own hiding.
 unsafe fn view_menu(x: i32) {
     use i18n::style as st;
-    let dark = matches!(style(), Style::MacosDark);
+    let dark = !style().light();
     let hide = st::autohide();
     let items = vec![
         fly::MItem::new(t!("Тёмное оформление", "Dark Appearance", ja: "ダークな外観", pt: "Aparência escura", zh: "深色外观")).on(dark),

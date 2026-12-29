@@ -301,7 +301,7 @@ unsafe fn files_from_items(data: &IDataObject) -> Vec<String> {
 /// The dock takes the app buttons away from the bar: macOS themes only, and only with the bar at the top (otherwise the two
 /// would sit on the same edge).
 pub(crate) fn wanted() -> bool {
-    matches!(style(), Style::Macos | Style::MacosDark) && at_top()
+    style().mac_like() && at_top()
 }
 
 /// How many app buttons the dock shows: every button but Start, which stays on the menu bar.
@@ -394,7 +394,7 @@ fn width(n: i32) -> i32 {
 fn key() -> u64 {
     let mut h = HOT.get() as u32 as u64;
     h = h.wrapping_mul(1_000_003).wrapping_add(pin_end() as u64); // a running app opens or closes: the row is cut elsewhere
-    h = h.wrapping_mul(1_000_003).wrapping_add(matches!(style(), Style::MacosDark) as u64); // light / dark swap
+    h = h.wrapping_mul(1_000_003).wrapping_add((!style().light()) as u64); // light / dark swap
     h = h.wrapping_mul(1_000_003).wrapping_add(bin_full() as u64);
     h = h.wrapping_mul(1_000_003).wrapping_add((EXT_GAP.get() + 1) as u64); // an app dragged in opens a gap in the row
     // the trash icons arrive from the helper: a frame drawn before them must not stay
@@ -995,7 +995,7 @@ unsafe fn paint(hwnd: HWND) {
     };
     SetBkMode(dc, TRANSPARENT as i32);
 
-    let light = matches!(style(), Style::Macos);
+    let light = style().light();
     // the frosted panel: a white sheet on the light theme, smoked glass on the dark one -- a pane a little lighter than the
     // bar it hangs under, the way a Mac dock reads -- with a hairline rim
     let pill = if light { mix(pal().bg, 0xFFFFFF, 0.72) } else { mix(pal().bg, 0xFFFFFF, 0.16) };

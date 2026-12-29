@@ -37,6 +37,9 @@ mod clash; // "already there: replace, or keep both?" before a copy or a move ov
 
 static DESKTOP: AtomicBool = AtomicBool::new(false);
 fn desk() -> bool { DESKTOP.load(Relaxed) }
+/// The style the desktop was last painted in. The "style changed" broadcast can be dropped while a nested dispatch
+/// holds the state, so the two-second tick compares against this and repaints what it missed. u8::MAX: never painted.
+thread_local! { static PAINTED_STYLE: std::cell::Cell<u8> = const { std::cell::Cell::new(u8::MAX) }; }
 /// `--pane`: the second window of the side-by-side view. It is the file area only -- the navigation pane, its ~330 ms of
 /// shell icons and the ribbon belong to the window it was paired from -- and it takes its place from that window
 /// (RX_PAIR_RECT) instead of from window.txt, so pairing never rewrites where the user keeps this window.
@@ -4361,6 +4364,10 @@ mod desk {
         if !fw.is_null() { unsafe { InvalidateRect(fw, ptr::null(), 1) }; }
     }
 
+    /// The RustShell style changed: the boxes are painted in their own see-through layer above the icon list, so
+    /// repainting the desktop frame alone leaves them in the old colours until something else redraws that layer
+    pub fn fences_restyle() { fence_invalidate(); }
+
     /// Marks a box as the selected one (`usize::MAX` = nothing selected). Only the frame and its title change colour,
     /// so only the box that loses the accent and the one that takes it are repainted: asking for the whole layer was
     /// a full-screen repaint on every click, and the other boxes blinked while it went out.
@@ -5687,12 +5694,22 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         if matches!(m, 0x0204 | 0x0205 | 0x020A | 0x007B | 0x004E | 0x000F) {
             let _code = if m == 0x004E { (*(lp as *const NMHDR)).code as i32 } else { -1 };
         }
+        // the topbar switched the RustShell style: the desktop half is taken before the state guard below, since it
+        // only reloads a file into atomics and asks for a repaint. Behind the guard a broadcast that arrived while a
+        // nested dispatch held the state was dropped, and the boxes kept their old colours until a click redrew them
+        if m == rustshell_common::style::msg() {
+            rustshell_common::style::reload();
+            if desk() {
+                desk::fences_restyle(); // the boxes are painted in a see-through layer of their own, above the icon list
+                InvalidateRect(h, ptr::null(), 1);
+                return 0;
+            }
+        }
         // same guard as the box window: a nested dispatch (the shell pumping while we hold ST) is dropped
         if ST.with(|c| c.try_borrow().is_err()) { return DefWindowProcW(h, m, wp, lp); }
         if m == rustshell_common::style::msg() {
-            // the topbar switched the RustShell style: take it now (the desktop's list keeps its see-through colours)
-            rustshell_common::style::reload();
-            if desk() { InvalidateRect(h, ptr::null(), 1); } else { ui::restyle(h); }
+            // a window with chrome: the tabs, the toolbar and the address pill follow, and the window frame too
+            ui::restyle(h);
             return 0;
         }
         match m {
@@ -6309,6 +6326,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             }
             WM_TIMER if desk() && wp == 7 => {
                 follow_wallpaper(h);
+                // the style may have moved on without the broadcast reaching this window: the boxes and the icons
+                // wear the new colours from here, two seconds at most after the switch
+                let st = rustshell_common::style::style() as u8;
+                if PAINTED_STYLE.with(|c| c.replace(st)) != st {
+                    desk::fences_restyle();
+                    InvalidateRect(h, ptr::null(), 1);
+                }
                 let list = ST.with_borrow(|st| st.list);
                 // the face and the size of the desktop's names are Settings' to change: taken on here, two seconds at
                 // most after the click, because a font may only be swapped between paints, never inside one

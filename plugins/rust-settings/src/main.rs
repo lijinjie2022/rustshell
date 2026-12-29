@@ -48,6 +48,8 @@ use windows_sys::Win32::{
 };
 
 const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+const ACCENT_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent";
+const DWM_KEY: &str = r"Software\Microsoft\Windows\DWM";
 const STORAGE_SENSE: &str = r"Software\Microsoft\Windows\CurrentVersion\StorageSense\Parameters\StoragePolicy";
 const NT: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
 
@@ -348,7 +350,7 @@ fn hdr_on() -> Option<bool> {
 }
 
 /// The names of the looks, in the order of `rustshell_common::style::ALL` (the old gear menu's theme page).
-fn theme_names() -> [&'static str; 16] {
+fn theme_names() -> [&'static str; 17] {
     [
         t!("Обычный", "Normal", ja: "通常", pt: "Normal", zh: "正常"),
         t!("Терминал", "Terminal", ja: "ターミナル", pt: "Terminal", zh: "终端"),
@@ -366,6 +368,7 @@ fn theme_names() -> [&'static str; 16] {
         t!("Рабочий стол KDE Plasma (светлый)", "KDE Plasma desktop (light)", ja: "KDE Plasma デスクトップ (ライト)", pt: "Área de trabalho KDE Plasma (clara)", zh: "KDE Plasma 桌面（浅色）"),
         t!("Рабочий стол macOS", "macOS desktop", ja: "macOS デスクトップ", pt: "Área de trabalho macOS", zh: "macOS 桌面"),
         t!("Рабочий стол macOS (тёмный)", "macOS desktop (dark)", ja: "macOS デスクトップ (ダーク)", pt: "Área de trabalho macOS (escura)", zh: "macOS 桌面（深色）"),
+        t!("Как в Windows", "Follow Windows", ja: "Windows に合わせる", pt: "Seguir o Windows", zh: "跟随系统"),
     ]
 }
 
@@ -730,11 +733,12 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
                 rustshell_common::style::set_style(s);
                 // the dock only exists with the bar at the top (the two would fight over the bottom edge), so choosing a
                 // macOS look puts the bar where macOS keeps it and the dock appears on its own
-                if matches!(s, rustshell_common::style::Style::Macos | rustshell_common::style::Style::MacosDark) {
+                if matches!(s, rustshell_common::style::Style::Macos | rustshell_common::style::Style::MacosDark | rustshell_common::style::Style::Auto) {
                     rustshell_common::style::set_side(rustshell_common::style::Side::Top);
                 }
                 rustshell_common::style::reload(); // this window at once; the bar, the desktop and the dock on their watch tick
                 refresh_fonts(); // a terminal look is monospace
+                sync_system(Some(s), None); // Windows wears the same day or night the new look does
                 unsafe { SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED) };            }
         }
         (Op::Align, _) => rustshell_common::style::set_align_left(i == 1),
@@ -745,6 +749,7 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
                 th.apply();
                 rustshell_common::style::reload();
                 refresh_fonts();
+                sync_system(Some(th.style), th.colors.get(4).copied()); // a saved look carries Windows along too
                 unsafe { SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED) };
             }
         }
@@ -966,8 +971,9 @@ fn network_rows() -> Vec<Row> {
 }
 
 fn toggle_row(label: &str, key: &'static str, name: &'static str, on_when: u32, default: u32) -> Row {
-    // off is 0 for every switch built this way, Windows' FontSmoothing (2/0) included
-    Row::Toggle { label: label.into(), key, name, on_when, default, off: 0 }
+    // the two states have to differ: a switch is 0/1 or 2/0, but Windows' dark-theme ones are 1/0 read the other way round --
+    // their "on" is 0 (0 means dark), so their "off" is 1. Anything whose "on" is not 0 keeps 0 for "off"
+    Row::Toggle { label: label.into(), key, name, on_when, default, off: u32::from(on_when == 0) }
 }
 
 fn display_rows() -> Vec<Row> {
@@ -1177,8 +1183,9 @@ fn pages() -> Vec<Page> {
                 head(t!("Фон рабочего стола", "Desktop background", ja: "デスクトップの背景", pt: "Plano de fundo", zh: "桌面背景")),
                 Row::Item(t!("Выбрать картинку…", "Choose a picture…", ja: "画像を選択…", pt: "Escolher imagem…", zh: "选择图片…").into(), sys::wallpaper_name(), Cmd::Wallpaper),
                 head(t!("Оформление", "Appearance", ja: "外観", pt: "Aparência", zh: "外观")),
-                toggle_row(t!("Тёмная тема для приложений", "Dark theme for apps", ja: "アプリのダーク テーマ", pt: "Tema escuro para apps", zh: "应用深色主题"), PERSONALIZE, "AppsUseLightTheme", 0, 1),
-                toggle_row(t!("Тёмная тема для системы", "Dark theme for the system", ja: "システムのダーク テーマ", pt: "Tema escuro para o sistema", zh: "系统深色主题"), PERSONALIZE, "SystemUsesLightTheme", 0, 1),
+                // one switch for the whole machine: Windows' app mode, its system mode and the RustShell skin all take
+                // the same side, so there is no split to explain and no second switch to keep in step by hand
+                toggle_row(t!("Тёмная тема", "Dark theme", ja: "ダーク テーマ", pt: "Tema escuro", zh: "深色主题"), PERSONALIZE, "AppsUseLightTheme", 0, 1),
                 toggle_row(t!("Эффекты прозрачности", "Transparency effects", ja: "透明効果", pt: "Efeitos de transparência", zh: "透明效果"), PERSONALIZE, "EnableTransparency", 1, 1),
                 toggle_row(t!("Акцентный цвет на заголовках окон", "Accent color on title bars", ja: "タイトル バーにアクセント カラーを表示", pt: "Cor de destaque nas barras de título", zh: "标题栏上的强调色"), r"Software\Microsoft\Windows\DWM", "ColorPrevalence", 1, 0),
                 head(t!("Увеличение значков", "Icon magnification", ja: "アイコンの拡大", pt: "Ampliação dos ícones", zh: "图标放大")),
@@ -2363,6 +2370,51 @@ fn save_look() {
     rustshell_common::style::save_themes(&list);
 }
 
+/// Windows' own theme follows the shell, so the two never disagree: a look that is plainly day or night also sets Windows'
+/// apps and system day/night, and an accent goes into Explorer's accent and into DWM. Explorer holds the accent as ABGR in
+/// the low 24 bits of the DWORD -- which is exactly the byte order of a COLORREF, so no swapping is needed. Auto is left
+/// alone: that look asks Windows which way to go, and writing there would be answering its own question.
+fn sync_system(look: Option<rustshell_common::style::Style>, accent: Option<u32>) {
+    use rustshell_common::style::Style;
+    if let Some(s) = look {
+        if s != Style::Auto {
+            let light = u32::from(s.light());
+            sys::set_hkcu_dword(PERSONALIZE, "AppsUseLightTheme", light);
+            sys::set_hkcu_dword(PERSONALIZE, "SystemUsesLightTheme", light);
+        }
+    }
+    if let Some(c) = accent.filter(|&c| c != 0) {
+        let abgr = 0xFF00_0000 | (c & 0x00FF_FFFF);
+        sys::set_hkcu_dword(ACCENT_KEY, "AccentColorMenu", abgr);
+        sys::set_hkcu_dword(ACCENT_KEY, "AccentColor", abgr);
+        sys::set_hkcu_dword(ACCENT_KEY, "StartColorMenu", abgr);
+        sys::set_hkcu_dword(DWM_KEY, "AccentColor", abgr);
+    }
+    sys::announce_theme();
+}
+
+/// The dark-theme switches paint RustShell as well: a dark Windows paints the shell dark, a light one paints it light.
+/// Skins that come as a pair swap to their sibling; "follow Windows" is left to follow on its own, and a skin with no
+/// sibling keeps its look -- there the switch moves Windows only.
+fn sync_shell(dark: bool) {
+    use rustshell_common::style::{set_style, style, Style};
+    let cur = style();
+    if cur == Style::Auto {
+        return;
+    }
+    let want = match (cur, dark) {
+        (Style::Macos | Style::MacosDark, true) => Style::MacosDark,
+        (Style::Macos | Style::MacosDark, false) => Style::Macos,
+        (Style::Kde | Style::KdeLight, true) => Style::Kde,
+        (Style::Kde | Style::KdeLight, false) => Style::KdeLight,
+        (other, _) => other,
+    };
+    if want != cur {
+        set_style(want);
+        rustshell_common::style::reload(); // this window repaints at once; the bar and the desktop on their watch tick
+    }
+}
+
 /// What a click on an `Item` row does.
 unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
     unsafe {
@@ -2489,6 +2541,10 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                     Cmd::Color(i) => {
                         if let Some(c) = pick_color(hwnd, i as usize) {
                             rustshell_common::style::set_custom_color(i as usize, Some(c));
+                            if i == 4 {
+                                // the accent is the one colour Windows also owns: keep both on the same value
+                                sync_system(None, Some(c));
+                            }
                         }
                     }
                     Cmd::ResetColors => rustshell_common::style::reset_custom(),
@@ -3101,6 +3157,15 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     Some(Act::Flip(k, n, v)) => {
                         if sys::set_hkcu_dword(k, n, v) {
                             if k == PERSONALIZE {
+                                // the app switch and the system switch move as one, and RustShell wears the same day or
+                                // night: one switch, the whole machine in step -- the split that leaves an app dark on a
+                                // light shell is exactly what this page exists to prevent
+                                if n == "AppsUseLightTheme" || n == "SystemUsesLightTheme" {
+                                    let sibling = if n == "AppsUseLightTheme" { "SystemUsesLightTheme" } else { "AppsUseLightTheme" };
+                                    sys::set_hkcu_dword(k, sibling, v);
+                                    sync_shell(v == 0);
+                                    refresh_page(hwnd); // the sibling switch has to show its new side
+                                }
                                 sys::announce_theme();
                             } else if k == ext::INET {
                                 ext::proxy_changed();

@@ -4,6 +4,47 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-29 — v0.13.0: two folders side by side, a look that follows Windows, and a viewer you can flick through
+
+**The file manager shows two folders at once.** A new 并排对比 switch in the toolbar (and Ctrl+Shift+D) puts this
+window on the left half of its monitor's work area and opens a second window on the right half. That second window
+is the file area only: no navigation pane, no ribbon, no switch of its own -- the tree and its ~330 ms of shell icons
+stay with the window it was paired from. It keeps its own tabs, address bar and toolbar, so the folder beside the
+first one can be navigated somewhere else. The pairing window never writes `window.txt` while it sits at half
+screen: the place it stood at goes to `pair.txt`, and turning the switch off -- or closing either side -- puts the
+window back there. This is two windows rather than two panes in one, because the window is one `State` behind 98
+`ST.with` call sites: sharing the tree, the tabs and history would have meant duplicating all of it.
+
+**The picture viewer's arrows moved to the picture's own edges.** Previous and next now sit on the left and right
+edges of the picture, vertically centred, 40 u square: round, 40 % opaque when the pointer is elsewhere, 70 % under
+it, and dimmer still when there is no picture that way. The hint follows the arrow instead of the toolbar. Rounding
+them exposed an older bug: the viewer never called `GdiplusStartup`, so `GdipCreateFromHDC` failed every time and
+every "rounded" plate in the window had quietly been a plain rectangle. It is started now, once, and the plates are
+round for real.
+
+**Desktop icons carry the Dock's soft shadow, under one switch, at a density the user picks.** A Settings row
+(桌面图标阴影浓度: 极淡 / 标准 / 明显 / 浓重) writes `icon-shadow-strength.txt`; the mask cache keeps a full-coverage
+alpha and the composite scales it, so the same code paints all four densities. The Dock keeps its own 130 of 255 --
+it draws on a dark bar, where the desktop's 160 would read as a smudge.
+
+**A seventeenth look: 自动 (`auto`).** It follows Windows: `AppsUseLightTheme` for light or dark, and the accent
+colour for the tint. The hard matches against a style name in the bar, the dock and the bar's menu became
+`mac_like()` and `light()`, so a look that behaves like the macOS one (Colourful, Blur, macOS-dark) is recognised
+by behaviour rather than by name. Choosing a look, a template or the accent in Settings now also writes Windows:
+the two dark-mode keys, `AccentColorMenu`, `AccentColor`, `StartColorMenu` and the DWM accent colour, then a
+`WM_SETTINGCHANGE` broadcast -- the shell and the apps that follow Windows agree instead of drifting apart.
+
+**Two dark-theme switches became one row.** The old pair toggled the same look from two sides, and the "off" value
+was hard-coded to 0, which is the *on* value of one of the two keys: the switch could not turn the dark theme off.
+One row, 「深色主题」, writes both keys and switches the skin to `macos` / `macos-dark` in the same click.
+
+**Desktop fences change with the look without a manual refresh.** They paint on their own transparent layer window,
+so the parent window's `InvalidateRect` never reached them, and the style broadcast arrived while `State` was
+borrowed (the guard swallowed it). `desk::fences_restyle()` now repaints them, the broadcast is handled before the
+borrow, and a two-second `WM_TIMER` (7) compares what was painted with the style now in force as a safety net.
+
+**Rename is F2 again.** The `M` shortcut that a test build carried was taken back out: one key for one action.
+
 ## 2026-12-29 — v0.12.13: the update source ships, and the mirror rides along with every publish
 
 The update-source work described in the 2026-12-28 section below reaches a release here; v0.12.12 predates it. Two
