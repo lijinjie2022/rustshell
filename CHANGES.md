@@ -45,6 +45,11 @@ borrow, and a two-second `WM_TIMER` (7) compares what was painted with the style
 
 **Rename is F2 again.** The `M` shortcut that a test build carried was taken back out: one key for one action.
 
+**The mirror's first run on a fresh tag.** `sync-gitcode-release.ps1` read GitCode's 404 -- a release that is not there
+yet answers it as JSON while curl still reports success -- as a broken answer and skipped the mirror. That is exactly
+what happened for this release: the tag had to be pushed to GitCode by hand and the sync rerun. A 404 now means "none
+yet", and the script creates the release and puts the assets on it.
+
 ## 2026-12-29 — v0.12.13: the update source ships, and the mirror rides along with every publish
 
 The update-source work described in the 2026-12-28 section below reaches a release here; v0.12.12 predates it. Two

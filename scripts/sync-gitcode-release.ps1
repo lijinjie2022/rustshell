@@ -40,6 +40,9 @@ if ($get.code -ne 0) {
 }
 $release = $null
 try { $release = $get.text | ConvertFrom-Json } catch { }
+# a release that is not there yet answers 404 as JSON while curl still reports 0 ({"error_code":404,...}): that means
+# "none yet", which is what the create branch below is for, not a broken answer
+if ($release -and $null -ne $release.error_code -and [int]$release.error_code -eq 404) { $release = $null }
 if (-not $release) {
     $payload = [ordered]@{ tag_name = $Version; name = "RustShell $Version"; body = $Notes; prerelease = $false } | ConvertTo-Json -Depth 4
     $made = Api 'POST' $api $payload
