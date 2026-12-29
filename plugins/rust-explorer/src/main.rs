@@ -2,7 +2,7 @@
 // rust-explorer [path]  — file manager window (Explorer replacement).
 // Virtual list (LVS_OWNERDATA, only visible rows are asked for text/icon), system icons, tabs,
 // IFileOperation (recycle bin / undo / elevation prompts), real shell context menu with submenus, OLE drag and drop.
-// Keys: Enter open, Backspace up, F2 rename, Del recycle, Ctrl+C/X/V copy/cut/paste, Ctrl+N new folder,
+// Keys: Enter open, Backspace up, F2 or M rename, Del recycle, Ctrl+C/X/V copy/cut/paste, Ctrl+N new folder,
 // Ctrl+T/W/Tab tabs, Ctrl+M thumbnails, Ctrl+L/F4 address bar, Ctrl+F or "? terms" in the bar = instant search through the rs service, right click / Menu key = shell context menu.
 // Look: topbar's palette, painted tabs / toolbar / address pill and status line (src/ui.rs), dark title bar and list.
 // Clipboard is the system one (Ctrl+C/X/V interoperate with Explorer). Also: Alt+Left/Right back/forward, Alt+Up up,
@@ -6005,7 +6005,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     LVN_KEYDOWN => {
                         let vk = (*(lp as *const NMLVKEYDOWN)).wVKey as u32;
                         let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
-                        if desk() && matches!(vk, 0x08 | 0x46 | 0x4D | 0x54 | 0x57 | 0x09 | 0x4C | 0x73) { return 0; } // browsing keys make no sense on the desktop
+                        // browsing keys make no sense on the desktop; Ctrl+M (the next view) is one of them, plain M is not
+                        if desk() && (matches!(vk, 0x08 | 0x46 | 0x54 | 0x57 | 0x09 | 0x4C | 0x73) || (vk == 0x4D && ctrl)) { return 0; }
                         let (list, dir, paths) = selected();
                         match vk {
                             0x08 => if let Some(p) = up_of(&dir) { load(h, p) },
@@ -6017,6 +6018,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                                 let i = put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
                                 if i >= 0 { edit_label(list, i as usize); }
                                 return 0; // a reload would close the box
+                            }
+                            0x4D if !ctrl && !in_zip() && !is_this_pc(&dir) && !is_net(&dir) && !addr_view(&dir) => { // M: F2 for one hand, no letter is a browsing key here
+                                let i = put(list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED as isize);
+                                if i >= 0 { edit_label(list, i as usize); }
+                                return 0;
                             }
                             0x46 if ctrl => { search_focus(); return 0; } // Ctrl+F: address bar in search mode
                             0x73 | 0x4C if vk == 0x73 || ctrl => { // F4 / Ctrl+L: address bar
