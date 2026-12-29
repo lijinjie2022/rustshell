@@ -114,6 +114,7 @@ enum Op {
     DockMag,  // the hovered Dock icon grows to twice its size
     DockShadow, // a soft shadow under the Dock's icons
     DeskMag,  // the same for the icons of the desktop
+    ShadowStr, // how dense the desktop icons' shadow is
     DeskPlate, // how deep the background of a chosen desktop icon is
     DeskFace,  // the family the desktop's icon names are drawn with
     DeskPt,    // their size, in points
@@ -402,6 +403,22 @@ fn plate_names() -> [&'static str; 4] {
     ]
 }
 
+/// How dense the desktop icons' shadow is: the value the slider-less cycle stands for.
+fn shadow_text() -> String {
+    let v = rustshell_common::style::icon_shadow_strength();
+    let i = rustshell_common::style::SHADOW_STR_STEPS.iter().position(|&s| s == v).unwrap_or(1);
+    shadow_names()[i].to_string()
+}
+
+fn shadow_names() -> [&'static str; 4] {
+    [
+        t!("Едва заметная", "Barely there", ja: "ごく薄い", pt: "Quase invisível", zh: "极淡"),
+        t!("Обычная", "Normal", ja: "標準", pt: "Normal", zh: "标准"),
+        t!("Заметная", "Firm", ja: "やや強い", pt: "Firme", zh: "明显"),
+        t!("Густая", "Deep", ja: "濃い", pt: "Densa", zh: "浓重"),
+    ]
+}
+
 fn plate_text() -> String {
     let v = rustshell_common::style::desk_plate();
     let i = rustshell_common::style::PLATE_STEPS.iter().position(|&s| s == v).unwrap_or(2);
@@ -503,7 +520,7 @@ const SMOOTH_KEY: &str = r"Control Panel\Desktop";
 
 /// Rows whose value is picked from a list (the others act on a click). Screen modes need a second screen.
 fn listed(op: Op) -> bool {
-    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::BarSize | Op::IconSize | Op::BarSide | Op::DeskPlate | Op::DeskFace | Op::DeskPt | Op::MenuPt | Op::SmoothType)
+    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::BarSize | Op::IconSize | Op::BarSide | Op::ShadowStr | Op::DeskPlate | Op::DeskFace | Op::DeskPt | Op::MenuPt | Op::SmoothType)
         || matches!(op, Op::Theme | Op::Align | Op::StartPos | Op::Opacity | Op::Look | Op::Every | Op::Source)
         || (matches!(op, Op::Topology) && display::connected() > 1)
 }
@@ -571,6 +588,11 @@ fn choices(op: Op) -> Option<(Vec<String>, Option<usize>)> {
             let names = SOURCES.iter().map(|id| source_name(id).to_string()).collect();
             let cur = rustshell_common::updatesrc::chosen();
             (names, SOURCES.iter().position(|id| *id == cur).or(Some(0)))
+        }
+        Op::ShadowStr => {
+            use rustshell_common::style::SHADOW_STR_STEPS;
+            let cur = rustshell_common::style::icon_shadow_strength();
+            (shadow_names().iter().map(|s| s.to_string()).collect(), SHADOW_STR_STEPS.iter().position(|&s| s == cur))
         }
         Op::DeskPlate => {
             use rustshell_common::style::PLATE_STEPS;
@@ -737,6 +759,7 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
                 unsafe { open_prompt(hwnd, Prompt::SrcUrl) };
             }
         }
+        (Op::ShadowStr, _) => rustshell_common::style::set_icon_shadow_strength(*rustshell_common::style::SHADOW_STR_STEPS.get(i).unwrap_or(&rustshell_common::style::SHADOW_STR_DEFAULT)),
         (Op::DeskPlate, _) => rustshell_common::style::set_desk_plate(*rustshell_common::style::PLATE_STEPS.get(i).unwrap_or(&rustshell_common::style::PLATE_DEFAULT)),
         (Op::DeskFace, _) => rustshell_common::style::set_desk_face(rustshell_common::style::FACES.get(i).copied().unwrap_or("")),
         (Op::DeskPt, _) => rustshell_common::style::set_desk_pt(*rustshell_common::style::PT_STEPS.get(i).unwrap_or(&rustshell_common::style::PT_DEFAULT)),
@@ -1174,6 +1197,7 @@ fn pages() -> Vec<Page> {
                     || Some(rustshell_common::style::dock_icon_shadow()),
                     Op::DockShadow,
                 ),
+                Row::Cycle(t!("Густота тени значков рабочего стола", "Desktop icon shadow density", ja: "デスクトップ アイコンの影の濃さ", pt: "Densidade da sombra dos ícones", zh: "桌面图标阴影浓度").into(), shadow_text, Op::ShadowStr),
                 Row::Cycle(t!("Подсветка выбранного значка", "Selected icon background", ja: "選択したアイコンの背景", pt: "Fundo do ícone selecionado", zh: "选中图标的底色").into(), plate_text, Op::DeskPlate),
                 head(t!("Шрифт подписей на рабочем столе", "Desktop name font", ja: "デスクトップの名前のフォント", pt: "Fonte dos nomes da área de trabalho", zh: "桌面图标的字体")),
                 Row::Cycle(t!("Гарнитура", "Family", ja: "書体", pt: "Família", zh: "字体").into(), face_text, Op::DeskFace),

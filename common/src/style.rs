@@ -974,6 +974,28 @@ pub fn set_dock_icon_shadow(on: bool) {
     write_file(mag_file("dock-icon-shadow.txt"), if on { "1" } else { "0" });
 }
 
+/// How dense the desktop icons' shadow is, 0..=255 of black at the darkest point (the Dock's own icons keep their fixed
+/// strength: they sit on a dark bar, where another value is not what a desktop asks for). Settings offers the steps.
+pub fn icon_shadow_strength() -> u8 {
+    if now_ms().saturating_sub(SHADOW_STR_AT.load(Relaxed)) > 1000 {
+        let v = mag_file("icon-shadow-strength.txt").and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|s| s.trim().parse::<u8>().ok()).unwrap_or(SHADOW_STR_DEFAULT);
+        SHADOW_STR.store(v, Relaxed);
+        SHADOW_STR_AT.store(now_ms(), Relaxed);
+    }
+    SHADOW_STR.load(Relaxed)
+}
+
+pub fn set_icon_shadow_strength(v: u8) {
+    SHADOW_STR.store(v, Relaxed);
+    SHADOW_STR_AT.store(now_ms(), Relaxed);
+    write_file(mag_file("icon-shadow-strength.txt"), &v.to_string());
+}
+
+pub const SHADOW_STR_DEFAULT: u8 = 160;
+/// The strengths Settings offers: faint, the default (a lift off the wallpaper), firm, deep.
+pub const SHADOW_STR_STEPS: [u8; 4] = [90, SHADOW_STR_DEFAULT, 200, 255];
+
 fn mag_file(name: &str) -> Option<PathBuf> {
     std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("RustShell").join(name))
 }
@@ -1085,6 +1107,8 @@ static DESK_MAG: AtomicU8 = AtomicU8::new(0);
 static DESK_MAG_AT: AtomicU64 = AtomicU64::new(0);
 static DOCK_SHADOW: AtomicU8 = AtomicU8::new(1);
 static DOCK_SHADOW_AT: AtomicU64 = AtomicU64::new(0);
+static SHADOW_STR: AtomicU8 = AtomicU8::new(SHADOW_STR_DEFAULT);
+static SHADOW_STR_AT: AtomicU64 = AtomicU64::new(0);
 
 static STICK: AtomicU8 = AtomicU8::new(1);
 static STICK_AT: AtomicU64 = AtomicU64::new(0);

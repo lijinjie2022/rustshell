@@ -1298,9 +1298,20 @@ pub(crate) unsafe fn icon_shadow(dc: HDC, himl: isize, art: i32, iw: i32, ih: i3
     let mdc = CreateCompatibleDC(dc);
     let old = SelectObject(mdc, bmp);
     let px = std::slice::from_raw_parts_mut(bits as *mut u32, (bw * bh) as usize);
+    // Settings › Personalization › the shadow's density. The mask is kept without it, so turning the dial repaints at
+    // once instead of blurring every icon again
+    let strength = rustshell_common::style::icon_shadow_strength() as u32;
+    if strength == 0 {
+        SelectObject(mdc, old);
+        DeleteDC(mdc);
+        DeleteObject(bmp);
+        return false;
+    }
     let cached = MASKS.with_borrow(|m| m.get(&key).cloned());
     if let Some(c) = cached {
-        px.copy_from_slice(&c); // made before, same icon and size: straight to the blend
+        for (d, s) in px.iter_mut().zip(c.iter()) {
+            *d = (((*s >> 24) & 0xFF) * strength / 255) << 24; // made before, same icon and size: straight to the blend
+        }
     } else {
         px.fill(0);
         let ic = ImageList_GetIcon(himl as _, art, ILD_TRANSPARENT as u32);
@@ -1318,18 +1329,21 @@ pub(crate) unsafe fn icon_shadow(dc: HDC, himl: isize, art: i32, iw: i32, ih: i3
             *p = if a != 0 { a } else { (*p & 0xFF).max((*p >> 8) & 0xFF).max((*p >> 16) & 0xFF) } << 24;
         }
         blur_alpha(px, bw as usize, bh as usize, r);
-        // the Dock's shape, only a little denser: a Dock icon sits on a dark bar and a desktop icon on a wallpaper, but
-        // past about two thirds the shadow stops reading as a lift and starts looking like a dark rim
+        // the mask is kept at full coverage (the blur takes the peak back up to 255, as the Dock's does), and the density
+        // Settings picks is laid on when it is blended — so turning the dial needs no new blur
         let peak = px.iter().map(|p| (*p >> 24) & 0xFF).max().unwrap_or(0).max(1);
         for p in px.iter_mut() {
-            let a = (((*p >> 24) & 0xFF) * 160 / peak).min(255);
-            *p = a << 24;
+            *p = (((*p >> 24) & 0xFF) * 255 / peak).min(255) << 24;
+        }
+        let mask = px.to_vec(); // at full coverage, whatever the dial says right now
+        for p in px.iter_mut() {
+            *p = (((*p >> 24) & 0xFF) * strength / 255) << 24;
         }
         MASKS.with_borrow_mut(|m| {
             if m.len() > 256 {
                 m.clear(); // another icon size or DPI: the old masks are not worth keeping
             }
-            m.insert(key, px.to_vec());
+            m.insert(key, mask);
         });
     }
     let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
