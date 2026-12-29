@@ -1279,7 +1279,7 @@ pub(crate) unsafe fn icon_shadow(dc: HDC, himl: isize, art: i32, iw: i32, ih: i3
         static MASKS: std::cell::RefCell<HashMap<(isize, i32, i32, i32), Vec<u32>>> = std::cell::RefCell::new(HashMap::new());
     }
     let r = sc(3).max(1); // the Dock's spread: three scaled pixels
-    let dy = r + sc(2).max(1); // far enough below that the halo reads as a lift, not a ring around the picture
+    let dy = r + sc(1).max(1); // far enough below that the halo reads as a lift, not a ring around the picture
     let pad = r * 2; // room for the blur to spread into, or the halo is cut off at the edge of the icon
     let (bw, bh) = (iw + pad * 2, ih + pad * 2);
     let key = (himl, art, iw, ih);
@@ -1318,11 +1318,11 @@ pub(crate) unsafe fn icon_shadow(dc: HDC, himl: isize, art: i32, iw: i32, ih: i3
             *p = if a != 0 { a } else { (*p & 0xFF).max((*p >> 8) & 0xFF).max((*p >> 16) & 0xFF) } << 24;
         }
         blur_alpha(px, bw as usize, bh as usize, r);
-        // the Dock's shape, a little denser: a Dock icon sits on a dark bar, a desktop icon on a wallpaper, and the same
-        // strength that reads as a lift in the Dock reads as nothing here
+        // the Dock's shape, only a little denser: a Dock icon sits on a dark bar and a desktop icon on a wallpaper, but
+        // past about two thirds the shadow stops reading as a lift and starts looking like a dark rim
         let peak = px.iter().map(|p| (*p >> 24) & 0xFF).max().unwrap_or(0).max(1);
         for p in px.iter_mut() {
-            let a = (((*p >> 24) & 0xFF) * 235 / peak).min(255);
+            let a = (((*p >> 24) & 0xFF) * 160 / peak).min(255);
             *p = a << 24;
         }
         MASKS.with_borrow_mut(|m| {
