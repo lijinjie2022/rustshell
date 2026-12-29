@@ -957,8 +957,9 @@ pub fn set_desk_magnify(on: bool) {
     write_file(mag_file("desk-magnify.txt"), if on { "1" } else { "0" });
 }
 
-/// The soft shadow under the Dock's icons (#dock). On unless %ProgramData%\RustShell\dock-icon-shadow.txt says 0: the
-/// icons were drawn flat before the switch, and a shadow that a user never asked to lose is the safer default.
+/// The soft shadow under icon pictures: the Dock's icons (#dock) and, through the same switch, the desktop's. On unless
+/// %ProgramData%\RustShell\dock-icon-shadow.txt says 0: the icons were drawn flat before the switch, and a shadow that a
+/// user never asked to lose is the safer default.
 pub fn dock_icon_shadow() -> bool {
     if now_ms().saturating_sub(DOCK_SHADOW_AT.load(Relaxed)) > 1000 {
         DOCK_SHADOW.store(on_unless_zero(mag_file("dock-icon-shadow.txt")) as u8, Relaxed);

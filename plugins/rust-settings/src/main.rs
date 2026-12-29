@@ -1170,7 +1170,7 @@ fn pages() -> Vec<Page> {
                     Op::DeskMag,
                 ),
                 Row::Switch(
-                    t!("Тень под значками Dock", "Shadow under the Dock icons", ja: "Dock アイコンの影", pt: "Sombra sob os ícones do Dock", zh: "Dock 图标阴影").into(),
+                    t!("Тень под значками Dock и рабочего стола", "Shadow under the Dock and desktop icons", ja: "Dock とデスクトップのアイコンの影", pt: "Sombra sob os ícones do Dock e da área de trabalho", zh: "Dock 与桌面图标阴影").into(),
                     || Some(rustshell_common::style::dock_icon_shadow()),
                     Op::DockShadow,
                 ),

@@ -5450,6 +5450,8 @@ unsafe fn desk_item(cd: &NMLVCUSTOMDRAW) -> LRESULT {
         let (mut iw, mut ih) = (0, 0);
         ImageList_GetIconSize(himl, &mut iw, &mut ih);
         let (x, y) = (ir.left + ((ir.right - ir.left) - iw) / 2, ir.top + ((ir.bottom - ir.top) - ih) / 2);
+        // the soft shadow the Dock's icons carry, under this one too: Settings › Personalization › icon shadow
+        if rustshell_common::style::dock_icon_shadow() { ui::icon_shadow(dc, himl, art, iw, ih, x, y); }
         ImageList_Draw(himl, art, dc, x, y, ILD_TRANSPARENT);
     }
     if !old.is_null() { SelectObject(dc, old); }

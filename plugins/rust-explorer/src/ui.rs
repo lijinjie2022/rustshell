@@ -1267,6 +1267,79 @@ pub(crate) unsafe fn name_text(dc: HDC, s: &str, r: RECT, c: u32) {
     DrawTextW(dc, w(s).as_ptr(), -1, &mut tr, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
 }
 
+/// The soft shadow under a desktop icon — the same one the Dock puts under its icons (#dock): the icon's own alpha is
+/// drawn into a 32 bpp mask, blurred, forced to black and alpha blended a couple of pixels below the icon, so it reads as
+/// a lift off the wallpaper rather than a border around the picture. The mask of one icon is kept: a desktop repaint
+/// draws every icon again, and blurring each one again would cost more than drawing the icon.
+pub(crate) unsafe fn icon_shadow(dc: HDC, himl: isize, art: i32, iw: i32, ih: i32, x: i32, y: i32) -> bool {
+    if himl == 0 || art < 0 || iw <= 0 || ih <= 0 {
+        return false;
+    }
+    thread_local! {
+        static MASKS: std::cell::RefCell<HashMap<(isize, i32, i32, i32), Vec<u32>>> = std::cell::RefCell::new(HashMap::new());
+    }
+    let r = sc(3).max(1); // the Dock's spread: three scaled pixels
+    let dy = r + sc(2).max(1); // far enough below that the halo reads as a lift, not a ring around the picture
+    let pad = r * 2; // room for the blur to spread into, or the halo is cut off at the edge of the icon
+    let (bw, bh) = (iw + pad * 2, ih + pad * 2);
+    let key = (himl, art, iw, ih);
+    let mut bi: BITMAPINFO = std::mem::zeroed();
+    bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+    bi.bmiHeader.biWidth = bw;
+    bi.bmiHeader.biHeight = -bh; // top down, so row 0 is the top the icon's rect counts from
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    let mut bits: *mut core::ffi::c_void = ptr::null_mut();
+    let bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
+    if bmp.is_null() || bits.is_null() {
+        return false;
+    }
+    let mdc = CreateCompatibleDC(dc);
+    let old = SelectObject(mdc, bmp);
+    let px = std::slice::from_raw_parts_mut(bits as *mut u32, (bw * bh) as usize);
+    let cached = MASKS.with_borrow(|m| m.get(&key).cloned());
+    if let Some(c) = cached {
+        px.copy_from_slice(&c); // made before, same icon and size: straight to the blend
+    } else {
+        px.fill(0);
+        let ic = ImageList_GetIcon(himl as _, art, ILD_TRANSPARENT as u32);
+        if ic.is_null() {
+            SelectObject(mdc, old);
+            DeleteDC(mdc);
+            DeleteObject(bmp);
+            return false;
+        }
+        DrawIconEx(mdc, pad, pad, ic as HICON, iw, ih, 0, ptr::null_mut(), DI_NORMAL);
+        DestroyIcon(ic);
+        // the alpha a modern icon carries; a masked one leaves none, so its own brightness stands in for coverage
+        for p in px.iter_mut() {
+            let a = (*p >> 24) & 0xFF;
+            *p = if a != 0 { a } else { (*p & 0xFF).max((*p >> 8) & 0xFF).max((*p >> 16) & 0xFF) } << 24;
+        }
+        blur_alpha(px, bw as usize, bh as usize, r);
+        // the Dock's shape, a little denser: a Dock icon sits on a dark bar, a desktop icon on a wallpaper, and the same
+        // strength that reads as a lift in the Dock reads as nothing here
+        let peak = px.iter().map(|p| (*p >> 24) & 0xFF).max().unwrap_or(0).max(1);
+        for p in px.iter_mut() {
+            let a = (((*p >> 24) & 0xFF) * 235 / peak).min(255);
+            *p = a << 24;
+        }
+        MASKS.with_borrow_mut(|m| {
+            if m.len() > 256 {
+                m.clear(); // another icon size or DPI: the old masks are not worth keeping
+            }
+            m.insert(key, px.to_vec());
+        });
+    }
+    let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+    AlphaBlend(dc, x - pad, y - pad + dy, bw, bh, mdc, 0, 0, bw, bh, bf);
+    SelectObject(mdc, old);
+    DeleteDC(mdc);
+    DeleteObject(bmp);
+    true
+}
+
 /// The blur under one name, laid down before the name is drawn. False when Windows will not give a DIB section for the
 /// mask, which leaves the caller its hard copy.
 ///
