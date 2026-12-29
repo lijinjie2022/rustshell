@@ -450,31 +450,47 @@ unsafe fn grid_draw(cd: &NMLVCUSTOMDRAW) -> LRESULT {
             }
             let sel = SendMessageW(list, LVM_GETITEMSTATE, i, (LVIS_SELECTED | LVIS_DROPHILITED) as isize) as u32 & (LVIS_SELECTED | LVIS_DROPHILITED) as u32 != 0;
             let hot = ROWHOT.get() == i as isize;
+            // The name is measured before the plate is laid down: the plate wraps the icon *and* the name under it, as
+            // Explorer's icon views do. The control sizes its item rectangle for the picture and one line of label, and it
+            // clips the item paint to that rectangle, so the plate used to be cut across the name. The clip is widened to
+            // the name's last line here, and the band that opens up is painted with the list's own background first.
+            let f = font(12, 400, ui_face());
+            let of = SelectObject(dc, f as HFONT);
+            SetBkMode(dc, TRANSPARENT as i32);
+            let lh = line_h();
+            let lines = two_lines(dc, &name, r.right - r.left - sc(10));
+            let top = r.top + sc(3);
+            // the name sits right under the icon box, and the air of the cell stays below it: the slot the control reserves for
+            // the image is taller than the picture (it keeps room for the largest icon), and measuring the name from that slot
+            // left two lines of nothing between icon and name
+            let slot = sc(48);
+            let name_top = top + slot - sc(2);
+            let bottom = (name_top + lines.len() as i32 * lh + sc(6)).max(r.bottom);
+            let mut save = CreateRectRgn(0, 0, 0, 0);
+            let had = GetClipRgn(dc, save);
+            SelectClipRgn(dc, std::ptr::null_mut());
+            IntersectClipRect(dc, r.left, r.top, r.right, bottom);
+            let bg = CreateSolidBrush(listbg());
+            FillRect(dc, &rc(r.left, r.top, r.right, bottom), bg);
+            DeleteObject(bg);
             if sel || hot {
                 let c = match (sel, GetFocus() == list) {
                     (true, true) => mix(listbg(), pal().accent, 0.20),
                     (true, false) => mix(listbg(), pal().text, 0.10),
                     _ => mix(listbg(), pal().text, 0.05),
                 };
-                fill(dc, rc(r.left + sc(2), r.top + sc(2), r.right - sc(2), r.bottom - sc(2)), c, sc(10));
+                fill(dc, rc(r.left + sc(2), r.top + sc(2), r.right - sc(2), bottom - sc(3)), c, sc(10));
             }
             let himl = SendMessageW(list, LVM_GETIMAGELIST, LVSIL_NORMAL as usize, 0);
             let (mut iw, mut ih) = (0, 0);
             if himl != 0 { ImageList_GetIconSize(himl as _, &mut iw, &mut ih); }
-            let top = r.top + sc(3);
-            // the name sits right under the icon box, and the air of the cell stays below it: the slot the control reserves for
-            // the image is taller than the picture (it keeps room for the largest icon), and measuring the name from that slot
-            // left two lines of nothing between icon and name
-            let slot = sc(48);
             if himl != 0 && icon >= 0 { ImageList_Draw(himl as _, icon, dc, (r.left + r.right - iw) / 2, top + (slot - ih).max(0) / 2, ILD_TRANSPARENT); }
-            let f = font(12, 400, ui_face());
-            let of = SelectObject(dc, f as HFONT);
-            SetBkMode(dc, TRANSPARENT as i32);
-            let lh = line_h();
-            for (k, line) in two_lines(dc, &name, r.right - r.left - sc(10)).iter().enumerate() {
-                let ty = top + slot - sc(2) + k as i32 * lh;
+            for (k, line) in lines.iter().enumerate() {
+                let ty = name_top + k as i32 * lh;
                 text(dc, line, rc(r.left + sc(4), ty, r.right - sc(4), ty + lh), pal().text, DT_CENTER);
             }
+            if had == 1 { SelectClipRgn(dc, save); } else { SelectClipRgn(dc, std::ptr::null_mut()); }
+            DeleteObject(save);
             SelectObject(dc, of);
             DeleteObject(f as HGDIOBJ);
             CDRF_SKIPDEFAULT as isize
@@ -727,7 +743,10 @@ unsafe fn redraw_row(list: HWND, i: isize) {
     if SendMessageW(list, LVM_GETITEMRECT, i as usize, &mut r as *mut _ as isize) != 0 {
         let mut cr: RECT = std::mem::zeroed();
         GetClientRect(list, &mut cr);
-        InvalidateRect(list, &rc(0, r.top, cr.right, r.bottom), 0);
+        // the medium icons draw the plate and the name below the control's item rectangle (see grid_draw): the band of a
+        // row reaches past it, or a plate left there would stay behind after the item is no longer under the pointer
+        let extra = if super::view() == super::V_MEDIUM { line_h() * 2 + sc(8) } else { 0 };
+        InvalidateRect(list, &rc(0, r.top, cr.right, (r.bottom + extra).min(cr.bottom)), 0);
     }
 }
 
@@ -1091,6 +1110,22 @@ impl Layer {
         let path = self.path(r, radius);
         if path.is_null() { return; }
         self.fill_path(path, c);
+    }
+
+    /// The same shape at `alpha` (0..255): the pixels it covers come out partly transparent, and `commit` mixes them with
+    /// what is under, so a plate can wear the bar's own strength over the wallpaper instead of a flat colour.
+    pub(crate) unsafe fn fill_round_a(&self, r: RECT, c: u32, alpha: u8, radius: i32) {
+        let path = self.path(r, radius);
+        if path.is_null() { return; }
+        use windows_sys::Win32::Graphics::GdiPlus::*;
+        let mut b: *mut GpSolidFill = ptr::null_mut();
+        if GdipCreateSolidFill(argb(alpha, c), &mut b) != 0 || b.is_null() {
+            GdipDeletePath(path);
+            return;
+        }
+        GdipFillPath(self.g, b as *mut GpBrush, path);
+        GdipDeleteBrush(b as *mut GpBrush);
+        GdipDeletePath(path);
     }
 
     /// A rounded rectangle outline `width` px wide, drawn inside `r`.

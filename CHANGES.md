@@ -4,6 +4,30 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-29 — v0.13.1: the plate wraps the name, and the fences wear the bar's own glass
+
+**In the medium-icon view the selection plate covers the file name.** The control hands each item a rectangle measured
+for the picture and *one* line of label (96 x 70 here), and the drawing of an item is clipped to that rectangle -- so
+the plate could never be taller than the icon plus one line, and a two-line name (nearly every name) stuck out
+underneath it. The plate is now measured from the name itself: `grid_draw` counts the lines with the list's own font,
+widens the clip region to the last line for the length of the paint (`GetClipRgn`, clear, `IntersectClipRect`, restore),
+washes that strip with the list's background and draws the plate round it. `redraw_row` invalidates the taller band on
+hover, and a selection change repaints the whole list, since the plate now reaches past the rectangle the control thinks
+the item owns.
+
+**A fence's title bar is the same surface as the bar.** It was a flat `mix(bg, accent, 0.10)` -- opaque, with a tenth of
+the accent colour in it -- so in a light look it read as a pale blue plate next to the bar's neutral, wallpaper-tinted
+one. The title bar now wears the very thing the bar wears: the palette's background at the strength Settings gives the
+bar (`bar_opacity()`, 70 % by default), mixed with the wallpaper behind it. A selected box keeps its accent tint on top
+of that. Without a picture to mix against (a live wallpaper, or no layer to draw into) the bar falls back to the flat
+palette colour, never to a half-transparent fill, which would mix with the colour key and turn dark.
+
+**The desktop's wallpaper bitmap became a DIB section.** A see-through title bar asks `Layer::commit` to mix every one of
+its pixels with what is under it, and reading thousands of pixels through `GetPixel` made dragging crawl. The picture is
+now a top-down 32 bpp DIB section whose pixels are kept, so the sampler is an array read -- which also speeds up the
+anti-aliased edges the boxes always had. The two-second safety timer compares the bar's opacity as well as the style, so
+a change that misses the broadcast still reaches the boxes.
+
 ## 2026-12-29 — v0.13.0: two folders side by side, a look that follows Windows, and a viewer you can flick through
 
 **The file manager shows two folders at once.** A new 并排对比 switch in the toolbar (and Ctrl+Shift+D) puts this

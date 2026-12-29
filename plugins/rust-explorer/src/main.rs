@@ -39,7 +39,7 @@ static DESKTOP: AtomicBool = AtomicBool::new(false);
 fn desk() -> bool { DESKTOP.load(Relaxed) }
 /// The style the desktop was last painted in. The "style changed" broadcast can be dropped while a nested dispatch
 /// holds the state, so the two-second tick compares against this and repaints what it missed. u8::MAX: never painted.
-thread_local! { static PAINTED_STYLE: std::cell::Cell<u8> = const { std::cell::Cell::new(u8::MAX) }; }
+thread_local! { static PAINTED_STYLE: std::cell::Cell<u16> = const { std::cell::Cell::new(u16::MAX) }; } // style and bar opacity the boxes were last painted with
 /// `--pane`: the second window of the side-by-side view. It is the file area only -- the navigation pane, its ~330 ms of
 /// shell icons and the ribbon belong to the window it was paired from -- and it takes its place from that window
 /// (RX_PAIR_RECT) instead of from window.txt, so pairing never rewrites where the user keeps this window.
@@ -51,6 +51,9 @@ static PAIR_H: AtomicIsize = AtomicIsize::new(0); // the second window's handle,
 pub fn pair_on() -> bool { PAIR.load(Relaxed) }
 const CLR_NONE: isize = 0xFFFF_FFFF; // list background / text background: let the parent's wallpaper show through
 thread_local! { static WALL: std::cell::Cell<(isize, i32, i32)> = const { std::cell::Cell::new((0, 0, 0)) }; } // (HBITMAP, w, h)
+// The same picture's pixels: a top-down 32 bpp DIB section, B, G, R, X per pixel. The box bar is as see-through as the
+// topbar, and mixing it with the wallpaper that way needs the pixel under each of its own, not a GetPixel call per pixel.
+thread_local! { static WALLB: std::cell::Cell<(isize, i32, i32)> = const { std::cell::Cell::new((0, 0, 0)) }; } // (pixels, w, h)
 /// The virtual screen (every monitor): x, y, width, height. The desktop window covers it so each monitor gets its wallpaper.
 fn virt() -> (i32, i32, i32, i32) {
     unsafe { (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)) }
@@ -64,7 +67,9 @@ fn place_desk_list(list: HWND) {
 /// Renders the wallpaper for the current monitor layout (at start and when monitors change), freeing the old one.
 fn reload_wall() {
     let (vx, vy, cw, ch) = virt();
-    let old = WALL.replace((wall::load(vx, vy, cw, ch), cw, ch)).0;
+    let (bmp, bits) = wall::load(vx, vy, cw, ch);
+    let old = WALL.replace((bmp, cw, ch)).0;
+    WALLB.set((bits, cw, ch));
     if old != 0 { unsafe { windows_sys::Win32::Graphics::Gdi::DeleteObject(old as _) }; }
 }
 thread_local! {
@@ -2449,17 +2454,28 @@ mod wall {
     }
 
     /// The BMP for the whole virtual screen (vx, vy, cw x ch): scaled with "fill" onto each monitor on its own, so a second
-    /// monitor of another size or aspect gets a whole picture too. 0 = no wallpaper file.
-    pub fn load(vx: i32, vy: i32, cw: i32, ch: i32) -> isize {
-        let Ok(base) = std::env::var("LOCALAPPDATA") else { return 0 };
+    /// monitor of another size or aspect gets a whole picture too. 0 = no wallpaper file. The bitmap is a DIB section, so the
+    /// second value is its pixels (top-down 32 bpp, row `y * cw`), which is what the box bar reads to look as see-through as
+    /// the topbar; 0 when there are no pixels to read.
+    pub fn load(vx: i32, vy: i32, cw: i32, ch: i32) -> (isize, isize) {
+        let Ok(base) = std::env::var("LOCALAPPDATA") else { return (0, 0) };
         let path: Vec<u16> = format!(r"{base}\rs-shell\wallpaper.bmp").encode_utf16().chain([0]).collect();
         unsafe {
             let src = LoadImageW(std::ptr::null_mut(), path.as_ptr(), IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE);
-            if src.is_null() { return 0; }
+            if src.is_null() { return (0, 0); }
             let mut bm: BITMAP = std::mem::zeroed();
             GetObjectW(src, size_of::<BITMAP>() as i32, &mut bm as *mut _ as _);
             let screen = GetDC(std::ptr::null_mut());
-            let dst = CreateCompatibleBitmap(screen, cw, ch);
+            let mut bi: BITMAPINFO = std::mem::zeroed();
+            bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+            bi.bmiHeader.biWidth = cw;
+            bi.bmiHeader.biHeight = -ch; // top-down: a row in memory is a row on screen
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            bi.bmiHeader.biCompression = BI_RGB as u32;
+            let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+            let dst = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+            if dst.is_null() { DeleteObject(src); ReleaseDC(std::ptr::null_mut(), screen); return (0, 0); }
             let (sdc, ddc) = (CreateCompatibleDC(screen), CreateCompatibleDC(screen));
             let (o1, o2) = (SelectObject(sdc, src), SelectObject(ddc, dst));
             PatBlt(ddc, 0, 0, cw, ch, BLACKNESS); // the gaps between monitors of different heights
@@ -2473,7 +2489,7 @@ mod wall {
             }
             SelectObject(sdc, o1); SelectObject(ddc, o2);
             DeleteDC(sdc); DeleteDC(ddc); ReleaseDC(std::ptr::null_mut(), screen); DeleteObject(src);
-            dst as isize
+            (dst as isize, bits as isize)
         }
     }
 
@@ -4489,13 +4505,23 @@ mod desk {
         let line = mixc(pal.bg, pal.line, 0.55);
         let rad = ui::sc(12);
         let gs = ui::sc(13);
+        // the picture the boxes are laid on, read once: the edge pixels are mixed with it, and so is the bar of every box
+        let (vx, vy, _, _) = virt();
+        let (wbm, ww, wh) = WALL.get();
+        let (wbits, bw, _) = WALLB.get();
+        let live = wbm == 0 || LIVE.get(); // a live wallpaper is a window behind the desk: nothing of it here to read
+        let bits = if live { 0 } else { wbits };
+        // the bar of a box wears the very surface the topbar wears: the palette's colour at the strength Settings gives the
+        // bar, mixed with what is behind it. The two plates then read as one material instead of two light greys. Without
+        // the picture to mix against, the bar keeps that colour flat, as it always was.
+        let glass: u8 = if bits != 0 { ((rustshell_common::style::bar_opacity() as u32 * 255) / 100).clamp(1, 255) as u8 } else { 255 };
         for b in boxes {
             if b.r.right <= cb.left || b.r.bottom <= cb.top || b.r.left >= cb.right || b.r.top >= cb.bottom { continue; }
             let (on, rr, rb) = (b.on, b.r.right, b.r.bottom);
             let head = RECT { left: b.r.left, top: b.r.top, right: rr, bottom: b.r.top + b.band };
             // the title bar first, then the frame on top of its edges; a selected box takes the theme accent, so it is
             // obvious which one a menu or a drag is about
-            l.fill_round(head, if on { mixc(pal.bg, pal.accent, 0.42) } else { mixc(pal.bg, pal.accent, 0.10) }, rad);
+            l.fill_round_a(head, if on { mixc(pal.bg, pal.accent, 0.42) } else { pal.bg }, glass, rad);
             l.stroke_round(b.r, if on { pal.accent } else { line }, rad, if on { 2 } else { 1 });
             // more icons than fit: a thin bar down the right side (the gap at the right is kept for exactly this)
             if b.rows > b.view {
@@ -4529,17 +4555,21 @@ mod desk {
         }
         // what the edge pixels are mixed with: the very picture the boxes are laid on. A live wallpaper is a window
         // behind the desk rather than this bitmap, so there the edge keeps the plain key blend it had before.
-        let (vx, vy, _, _) = virt();
-        let (wbm, ww, wh) = WALL.get();
         let mut o = POINT { x: 0, y: 0 };
         ClientToScreen(fw, &mut o);
         let (dx, dy) = (o.x - vx, o.y - vy);
-        let wdc = if wbm == 0 || LIVE.get() { std::ptr::null_mut() } else { CreateCompatibleDC(dc) };
+        // the pixels are read straight out of the DIB; the compatible DC is only for a build that has none to hand
+        let wdc = if bits == 0 && !live { CreateCompatibleDC(dc) } else { std::ptr::null_mut() };
         let wold = if wdc.is_null() { std::ptr::null_mut() } else { SelectObject(wdc, wbm as _) };
         l.commit(dc, KEY, |x: i32, y: i32| {
-            if wdc.is_null() { return None; }
             let (wx, wy) = (x + dx, y + dy);
             if wx < 0 || wy < 0 || wx >= ww || wy >= wh { return None; }
+            if bits != 0 {
+                // B, G, R, X per pixel, top row first: the COLORREF GetPixel would have returned, without the call
+                let d = *(bits as *const u32).add((wy * bw + wx) as usize);
+                return Some((d & 0xFF) << 16 | (d & 0xFF00) | ((d >> 16) & 0xFF));
+            }
+            if wdc.is_null() { return None; }
             let c = GetPixel(wdc, wx, wy);
             if c == CLR_NONE as u32 { None } else { Some(c) }
         });
@@ -4561,7 +4591,7 @@ mod desk {
             let (on, rr, rb) = (b.on, b.r.right, b.r.bottom);
             let head = RECT { left: b.r.left, top: b.r.top, right: rr, bottom: b.r.top + b.band };
             let hr = CreateRoundRectRgn(head.left, head.top, head.right + 1, head.bottom + 1, rad * 2, rad * 2);
-            let hb = CreateSolidBrush(if on { mixc(pal.bg, pal.accent, 0.42) } else { mixc(pal.bg, pal.accent, 0.10) });
+            let hb = CreateSolidBrush(if on { mixc(pal.bg, pal.accent, 0.42) } else { pal.bg });
             FillRgn(dc, hr, hb);
             DeleteObject(hb as _);
             DeleteObject(hr as _);
@@ -5984,7 +6014,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 match nm.code {
                     NM_CUSTOMDRAW if nm.hwndFrom == list && desk() => return desk_draw(lp), // the desktop's items are painted by hand
                     NM_CUSTOMDRAW if nm.hwndFrom == list && !desk() && matches!(view(), V_DETAILS | V_MEDIUM | V_SMALL) => return ui::list_draw(lp), // the rows are painted by hand
-                    LVN_ITEMCHANGED | LVN_ODSTATECHANGED => { ui::status_dirty(h); if is_net(&cur_dir()) { ui::ribbon_dirty(); } size_pick(lp); } // selection count in the status line; a picked folder asks for its size
+                    LVN_ITEMCHANGED | LVN_ODSTATECHANGED => { ui::status_dirty(h); if is_net(&cur_dir()) { ui::ribbon_dirty(); } size_pick(lp);
+                        // medium icons: the plate wraps the name below the control's item rectangle, so the control's own
+                        // repaint of the item leaves the part of a plate that it does not cover behind — the list repaints
+                        if view() == V_MEDIUM && !list.is_null() { InvalidateRect(list, ptr::null(), 0); } }
                     // typing a letter jumps to the next row that starts with it (#81): a virtual list asks us to search
                     LVN_ODFINDITEMW if nm.hwndFrom == list => {
                         let f = &*(lp as *const NMLVFINDITEMW);
@@ -6327,8 +6360,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             WM_TIMER if desk() && wp == 7 => {
                 follow_wallpaper(h);
                 // the style may have moved on without the broadcast reaching this window: the boxes and the icons
-                // wear the new colours from here, two seconds at most after the switch
-                let st = rustshell_common::style::style() as u8;
+                // wear the new colours from here, two seconds at most after the switch. The bar's opacity is part of what
+                // the boxes are painted with, since their bar is as see-through as the topbar's.
+                let st = (rustshell_common::style::style() as u16) | ((rustshell_common::style::bar_opacity() as u16) << 8);
                 if PAINTED_STYLE.with(|c| c.replace(st)) != st {
                     desk::fences_restyle();
                     InvalidateRect(h, ptr::null(), 1);
