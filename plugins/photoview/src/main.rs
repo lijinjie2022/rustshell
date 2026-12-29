@@ -8,6 +8,8 @@
 // toolbar: the same actions as buttons; a plate under the button the pointer rests on says what it does and its key, and the
 // status line under the picture says what the last action did, and otherwise the format, size, resolution and place in the
 // folder of the picture shown
+// the two arrows that walk the folder sit at the left and right edges of the picture, half way down, where the hand already is:
+// a plate deep enough to read on a photograph of any colour, and a plate beside it saying what it does
 // shortcuts: files sorted by plain case-insensitive name (no "2 before 10" ordering), only the shown picture is decoded
 // (no preloading of neighbours), downscaling is GDI halftone; upgrade if browsing 40 MP photos feels slow.
 mod decode;
@@ -58,13 +60,11 @@ const CMD_ZOOM_IN: usize = 13;
 const CMD_FIT: usize = 14;
 const CMD_ONE: usize = 15;
 
-/// The toolbar, left to right; `None` is a separator between groups. The pictures are Segoe Fluent Icons (the same code
-/// points in Segoe MDL2 Assets on Windows 10), except the two flip arrows, which come from Segoe UI Symbol: the icon font has
-/// no vertical one, and a pair has to match.
-const TOOLBAR: [Option<(usize, &str)>; 18] = [
-    Some((CMD_PREV, "\u{E76B}")),
-    Some((CMD_NEXT, "\u{E76C}")),
-    None,
+/// The toolbar, left to right; `None` is a separator between groups. Walking the folder is not here: those two arrows sit at the
+/// edges of the picture itself (see `sides`). The pictures are Segoe Fluent Icons (the same code points in Segoe MDL2 Assets on
+/// Windows 10), except the two flip arrows, which come from Segoe UI Symbol: the icon font has no vertical one, and a pair has to
+/// match.
+const TOOLBAR: [Option<(usize, &str)>; 15] = [
     Some((CMD_ZOOM_OUT, "\u{E71F}")),
     Some((CMD_ZOOM_IN, "\u{E8A3}")),
     Some((CMD_FIT, "\u{E92C}")),
@@ -101,6 +101,7 @@ struct App {
     small: isize,     // the status line
     label: isize,     // the "1:1" button, which is a word rather than a glyph
     icon: isize,      // Segoe Fluent Icons / MDL2, for the toolbar
+    chev: isize,      // the same font a size up, for the two arrows at the edges of the picture
     sym: isize,       // Segoe UI Symbol, for the two flip arrows
     dpi: i32,
     hover: Option<usize>, // the toolbar button under the pointer
@@ -227,6 +228,30 @@ fn hit(a: &App, cw: i32, x: i32, y: i32) -> Option<usize> {
     layout(a, cw).0.into_iter().find(|(_, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|(id, _)| id)
 }
 
+/// The two arrows that walk the folder, at the left and right edges of the picture and half way down it: a click there is where
+/// the eye and the hand already are, and the toolbar is a trip to the top of the window. Sized so a 40 px button still holds the
+/// 32 px toolbar's glyph with room around it.
+fn sides(a: &App, cw: i32, ch: i32) -> [(usize, RECT); 2] {
+    let u = (a.dpi / 96).max(1);
+    let area = picture(a, cw, ch);
+    let (d, m) = (40 * u, 12 * u);
+    let y = area.top + ((area.bottom - area.top - d) / 2).max(0);
+    [
+        (CMD_PREV, RECT { left: m, top: y, right: m + d, bottom: y + d }),
+        (CMD_NEXT, RECT { left: (cw - m - d).max(m), top: y, right: (cw - m).max(m + d), bottom: y + d }),
+    ]
+}
+
+/// The arrow under the pointer, if the pointer is on the picture at all: over the picture a click pans, so the arrows have to be
+/// found before the drag starts.
+fn side_hit(a: &App, cw: i32, ch: i32, x: i32, y: i32) -> Option<usize> {
+    let area = picture(a, cw, ch);
+    if y < area.top || y >= area.bottom {
+        return None;
+    }
+    sides(a, cw, ch).into_iter().find(|(_, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|(id, _)| id)
+}
+
 /// Whether a button does anything now: there is nothing to flip, copy or zoom without a picture, and nothing before the first
 /// picture or after the last one.
 fn enabled(a: &App, id: usize) -> bool {
@@ -321,6 +346,12 @@ fn fill_rect(dc: HDC, r: RECT, c: u32) {
 /// Fills `r` in `c` with its corners rounded by `rad` (a corner diameter), anti-aliased through GDI+ — the same plate the rest of
 /// the shell draws under a button. A square style gets square corners, and a GDI+ that will not start gets a plain one.
 fn fill_round(dc: HDC, r: RECT, c: u32, rad: i32) {
+    fill_round_a(dc, r, c, rad, 255)
+}
+
+/// The same plate at `alpha` of 255: solid where the picture behind it must not show, part see-through where a plate lies over a
+/// photograph and has to read on whatever colour happens to be under it.
+fn fill_round_a(dc: HDC, r: RECT, c: u32, rad: i32, alpha: u8) {
     use windows_sys::Win32::Graphics::GdiPlus::*;
     let rad = if rustshell_common::style::style().square() { 0 } else { rad };
     let (wd, ht) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
@@ -344,7 +375,7 @@ fn fill_round(dc: HDC, r: RECT, c: u32, rad: i32) {
         GdipAddPathArc(path, x, y + ht - d, d, d, 90.0, 90.0);
         GdipClosePathFigure(path);
         let mut br: *mut GpSolidFill = null_mut();
-        GdipCreateSolidFill(0xFF00_0000 | (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255), &mut br); // COLORREF -> ARGB
+        GdipCreateSolidFill((alpha as u32) << 24 | (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255), &mut br); // COLORREF -> ARGB
         GdipFillPath(g, br as *mut GpBrush, path);
         GdipDeleteBrush(br as *mut GpBrush);
         GdipDeletePath(path);
@@ -398,6 +429,30 @@ unsafe fn paint(hwnd: HWND) {
             fill_rect(mem, RECT { left: x, top: tb / 2 - 9 * u, right: x + 1, bottom: tb / 2 + 9 * u }, p.line);
         }
         let hover = APP.with_borrow(|a| a.hover);
+
+        // the two arrows that walk the folder, at the edges of the picture: a plate a step deeper than the picture, part see-through
+        // so a photograph of any colour still lets them read, a hairline around it, and the glyph a shade brighter with the pointer on
+        // it. Nothing to walk to means the plate stays but fades back
+        for (id, r) in APP.with_borrow(|a| sides(a, cw, ch)) {
+            let on = APP.with_borrow(|a| enabled(a, id));
+            let hot = on && hover == Some(id);
+            let ring = RECT { left: r.left - 1, top: r.top - 1, right: r.right + 1, bottom: r.bottom + 1 };
+            let (plate, fill, edge) = if !on { (p.active, 70, 70) } else if hot { (p.active, 215, 190) } else { (p.active, 150, 130) };
+            fill_round_a(mem, ring, p.line, 11 * u, edge);
+            fill_round_a(mem, r, plate, 10 * u, fill);
+            let Some(s) = TOOLBAR.iter().flatten().find(|(i, _)| *i == id).map(|(_, s)| *s)
+                .or_else(|| match id { CMD_PREV => Some("\u{E76B}"), CMD_NEXT => Some("\u{E76C}"), _ => None })
+            else {
+                continue;
+            };
+            SelectObject(mem, APP.with_borrow(|a| a.chev) as _);
+            SetBkMode(mem, TRANSPARENT as _);
+            SetTextColor(mem, if on { p.text } else { p.dim });
+            let mut t = r;
+            let w = wide(s);
+            DrawTextW(mem, w.as_ptr(), -1, &mut t, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
+
         SetBkMode(mem, TRANSPARENT as _);
         for &(id, r) in &buttons {
             let on = APP.with_borrow(|a| enabled(a, id));
@@ -438,9 +493,17 @@ unsafe fn paint(hwnd: HWND) {
         let w = wide(&text);
         DrawTextW(mem, w.as_ptr(), -1, &mut lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-        // the hint: a plate under the button the pointer is on, saying what it does and the key that does the same. The toolbar
-        // is icons only, so a control that cannot speak for itself is a control nobody uses
-        if let Some(id) = hover.filter(|id| buttons.iter().any(|(i, _)| i == id)) {
+        // the hint: a plate beside the button the pointer is on, saying what it does and the key that does the same. The toolbar
+        // is icons only, so a control that cannot speak for itself is a control nobody uses. A toolbar button's plate hangs under
+        // the toolbar; one of the two arrows has its plate just inside itself, at the height it sits at
+        let anchors = APP.with_borrow(|a| sides(a, cw, ch));
+        let anchor = hover.and_then(|id| {
+            if let Some(r) = buttons.iter().find(|(i, _)| *i == id).map(|(_, r)| *r) {
+                return Some((id, r, true));
+            }
+            anchors.into_iter().find(|(i, _)| *i == id).map(|(_, r)| (id, r, false))
+        });
+        if let Some((id, b, above)) = anchor {
             let h = hint(id);
             if !h.is_empty() {
                 let w = wide(&h);
@@ -449,9 +512,15 @@ unsafe fn paint(hwnd: HWND) {
                 GetTextExtentPoint32W(mem, w.as_ptr(), w.len() as i32 - 1, &mut sz);
                 let (ph, ip) = (24 * u, 11 * u); // the plate, and the room its text keeps at either end
                 let pw = sz.cx + ip * 2;
-                let b = buttons.iter().find(|(i, _)| *i == id).map(|(_, r)| *r).unwrap_or_default();
-                let x = (b.left + (b.right - b.left - pw) / 2).clamp(8 * u, (cw - pw - 8 * u).max(8 * u));
-                let tip = RECT { left: x, top: tb + 6 * u, right: x + pw, bottom: tb + 6 * u + ph };
+                let (x, y) = if above {
+                    ((b.left + (b.right - b.left - pw) / 2).clamp(8 * u, (cw - pw - 8 * u).max(8 * u)), tb + 6 * u)
+                } else if b.left < cw / 2 {
+                    // the left arrow: its plate to the right of it, so it never covers the arrow itself
+                    (b.right + 8 * u, b.top + (b.bottom - b.top - ph) / 2)
+                } else {
+                    (b.left - 8 * u - pw, b.top + (b.bottom - b.top - ph) / 2)
+                };
+                let tip = RECT { left: x, top: y, right: x + pw, bottom: y + ph };
                 let frame = RECT { left: tip.left - 1, top: tip.top - 1, right: tip.right + 1, bottom: tip.bottom + 1 };
                 fill_round(mem, frame, p.line, 7 * u); // a line around it, so it reads against a picture of any colour
                 fill_round(mem, tip, p.active, 6 * u); // a step deeper than the hover plate, which is under it at the same time
@@ -857,7 +926,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 let (f, small) = (mk(rustshell_common::style::sans_face(), 18, 400), mk(rustshell_common::style::sans_face(), 12, 400));
                 let label = mk(rustshell_common::style::sans_face(), 13, 400);
                 let (icon, sym) = (mk(rustshell_common::style::icon_face(), 18, 400), mk("Segoe UI Symbol", 21, 400)); // a symbol glyph sits smaller in its em box than an icon one
-                APP.with_borrow_mut(|a| (a.dpi, a.font, a.small, a.label, a.icon, a.sym) = (dpi, f, small, label, icon, sym));
+                let chev = mk(rustshell_common::style::icon_face(), 22, 400); // the arrows at the edges of the picture sit in a 40 px plate
+                APP.with_borrow_mut(|a| (a.dpi, a.font, a.small, a.label, a.icon, a.sym, a.chev) = (dpi, f, small, label, icon, sym, chev));
                 DragAcceptFiles(hwnd, 1);
                 0
             }
@@ -916,11 +986,19 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             WM_LBUTTONDOWN => {
                 let (x, y) = ((lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32);
                 let (cw, ch) = client();
-                let in_bar = APP.with_borrow(|a| y < bars(a).0 || y >= ch as i32 - bars(a).1);
+                let (cw, ch) = (cw as i32, ch as i32);
+                let in_bar = APP.with_borrow(|a| y < bars(a).0 || y >= ch - bars(a).1);
                 if in_bar {
                     // a click on the toolbar is an action, not the start of a drag
-                    let id = APP.with_borrow(|a| hit(a, cw as i32, x, y));
+                    let id = APP.with_borrow(|a| hit(a, cw, x, y));
                     if let Some(id) = id.filter(|id| APP.with_borrow(|a| enabled(a, *id))) {
+                        action(hwnd, id);
+                    }
+                    return 0;
+                }
+                // the two arrows lie over the picture, and a click on one of them is an action there too
+                if let Some(id) = APP.with_borrow(|a| side_hit(a, cw, ch, x, y)) {
+                    if APP.with_borrow(|a| enabled(a, id)) {
                         action(hwnd, id);
                     }
                     return 0;
@@ -931,9 +1009,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             WM_MOUSEMOVE => {
                 let (x, y) = ((lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32);
-                let cw = client().0;
-                // the button under the pointer lights up, and a plate under it says what it does: the toolbar carries no labels
-                let (hot, track) = APP.with_borrow(|a| (if y < bars(a).0 { hit(a, cw as i32, x, y) } else { None }, !a.tracking));
+                let (cw, ch) = client();
+                let (cw, ch) = (cw as i32, ch as i32);
+                // the button under the pointer lights up, and a plate beside it says what it does: the toolbar carries no labels
+                let (hot, track) = APP.with_borrow(|a| {
+                    let id = if y < bars(a).0 { hit(a, cw, x, y) } else { side_hit(a, cw, ch, x, y) };
+                    (id.filter(|id| enabled(a, *id)), !a.tracking)
+                });
                 let changed = APP.with_borrow_mut(|a| (hot != a.hover).then(|| a.hover = hot).is_some());
                 if track {
                     let mut tm = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
@@ -966,9 +1048,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 0
             }
             WM_LBUTTONDBLCLK => {
-                // on the picture only: a double click on the toolbar is two clicks, and those are actions
-                let y = (lp >> 16) as i16 as i32;
-                if APP.with_borrow(|a| y >= bars(a).0) {
+                // on the picture only: a double click on the toolbar is two clicks, and those are actions, and the arrows that walk
+                // the folder lie over the picture too, so a click on one of them is two of them as well
+                let (x, y) = ((lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32);
+                let (cw, ch) = client();
+                let (cw, ch) = (cw as i32, ch as i32);
+                let on_arrow = APP.with_borrow(|a| side_hit(a, cw, ch, x, y).is_some());
+                if APP.with_borrow(|a| y >= bars(a).0) && !on_arrow {
                     APP.with_borrow_mut(|a| (a.zoom, a.off) = (a.zoom.is_none().then_some(1.0), (0.0, 0.0)));
                     InvalidateRect(hwnd, null(), 0);
                 }
