@@ -4,6 +4,19 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-31 — v0.13.6: a folder that keeps up with programs writing into it, and names that clear the icon
+
+**A file another program puts in the open folder now shows up without F5.** The window only listed a folder again when
+something of its own had finished — a copy, a zip, an extract — and RustShell's own "compress to ZIP" does refresh. It is
+the outside tools that did not: WinRAR's "add to <name>.zip", 360's compressor and the like write the archive behind the
+window's back, so the new file stayed invisible until a manual refresh. A real folder window now remembers the folder's
+own last-write time and a 700 ms timer re-lists it when that changes; writes elsewhere in the folder, renames and deletes
+move the same stamp. Nothing is watched on virtual pages ("This PC", "Network", "Control panel", inside a zip), and the
+timer stays quiet while one of RustShell's own jobs is running, because that job's own refresh already covers it.
+
+**Names in the medium icon view sit clearer of the icon.** The name started 2 px above the icon's slot and pressed against
+the picture; it now starts 2 px below the slot, 4 px lower than before.
+
 ## 2026-12-30 — v0.13.5: a dot for apps that only live in the tray, a button group that centers beside the tray area, and a second bar that follows its switch
 
 **WeChat never resets its tray icon and opens no window while it is hidden, so the old signal could not light the dot.**

@@ -464,7 +464,7 @@ unsafe fn grid_draw(cd: &NMLVCUSTOMDRAW) -> LRESULT {
             // the image is taller than the picture (it keeps room for the largest icon), and measuring the name from that slot
             // left two lines of nothing between icon and name
             let slot = sc(48);
-            let name_top = top + slot - sc(2);
+            let name_top = top + slot + sc(2);
             let bottom = (name_top + lines.len() as i32 * lh + sc(6)).max(r.bottom);
             let mut save = CreateRectRgn(0, 0, 0, 0);
             let had = GetClipRgn(dc, save);

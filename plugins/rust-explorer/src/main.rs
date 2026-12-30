@@ -439,6 +439,9 @@ unsafe fn apply_view(h: HWND, again: bool) {
     thispc::sync(); // This PC hands the list back in the details view, and its page takes over in the tile views
 }
 const WM_THUMB: u32 = WM_APP + 2; // worker -> UI: wp = Box<(era, row, HBITMAP)>
+/// The folder as the list was last given it: its name and its own last-write stamp. A file made there by something other
+/// than this window (a compressor, a download, the shell) moves that stamp, and timer 15 asks for the listing again.
+thread_local! { static DIR_SEEN: RefCell<Option<(String, Option<std::time::SystemTime>)>> = const { RefCell::new(None) }; }
 static GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); // bumped on every new listing; stale thumbnails are dropped
 static TX: std::sync::OnceLock<std::sync::mpsc::Sender<(u32, usize, PathBuf)>> = std::sync::OnceLock::new();
 const WM_GO: u32 = WM_APP + 1; // address bar: Enter (wp 13) / Esc (wp 27)
@@ -2133,6 +2136,17 @@ fn load(h: HWND, dir: PathBuf) {
     if !is_this_pc(&dir) && !is_net(&dir) && !addr_view(&dir) { size_visible(h); }
     if !desk() { unsafe { ui::status_dirty(h) }; } // the strip counts this folder's rows, not a search's hits
     if !desk() { unsafe { thispc::sync() }; } // This PC: its own page instead of the list, in the tile views
+    // a real folder is watched while it is open: its stamp is taken here, right after the listing was read, and timer 15
+    // compares it again (an archive made by WinRAR, a download finished in the background, a file the shell copied in)
+    let real = !is_this_pc(&dir) && !is_net(&dir) && !addr_view(&dir) && zipx::split_zip(&dir).is_none();
+    if real && !desk() {
+        let seen = fs::metadata(&dir).and_then(|m| m.modified()).ok();
+        DIR_SEEN.with(|d| *d.borrow_mut() = Some((dir.to_string_lossy().into_owned(), seen)));
+        unsafe { SetTimer(h, 15, 700, None) };
+    } else if !desk() {
+        DIR_SEEN.with(|d| *d.borrow_mut() = None);
+        unsafe { KillTimer(h, 15) };
+    }
     mark("load done");
 }
 
@@ -6710,6 +6724,21 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     let p = PAIR_H.load(Relaxed);
                     if p != 0 && IsWindow(p as HWND) == 0 { pair_close(h); }
                 }
+                0
+            }
+            // the open folder is watched: a file that lands there from outside the window (a compressor, a download, a
+            // copy made by another program) changes the folder's own stamp, and the list follows it without an F5. Our own
+            // jobs touch it too, so this stands still while one runs: WM_JOB lists the folder when it ends
+            WM_TIMER if !desk() && wp == 15 => {
+                let moved = DIR_SEEN.with(|d| {
+                    let mut d = d.borrow_mut();
+                    let Some((p, seen)) = d.as_mut() else { return false };
+                    let now = fs::metadata(p.as_str()).and_then(|m| m.modified()).ok();
+                    if now == *seen { return false; }
+                    *seen = now;
+                    true
+                });
+                if moved && !jobs::busy() { reload(h); }
                 0
             }
             // the safety net for a window laid out before the shell settled the monitor's scaling: one more layout
