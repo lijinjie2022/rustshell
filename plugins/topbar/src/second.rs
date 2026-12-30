@@ -8,12 +8,22 @@ use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, HMONITOR};
 thread_local! {
     static BARS: RefCell<Vec<(HWND, [i32; 4])>> = const { RefCell::new(Vec::new()) }; // window and its monitor (l, t, r, b)
     static HOT: Cell<(HWND, i32)> = const { Cell::new((null_mut(), NONE)) };
+    static LAST_ON: Cell<Option<bool>> = const { Cell::new(None) }; // the switch as the bars were last built for
 }
 
 /// A bar on every monitor. The switch lives in the shared style store (the same %APPDATA%\topbar-primary-only.txt), so
 /// Settings can flip it while the bar runs: `sync` then drops these bars on its next tick.
 pub(crate) fn enabled() -> bool {
     rustshell_common::style::bar_per_monitor()
+}
+
+/// Rebuilds the bars when Settings flips the switch: they were otherwise only built when the display changed, so turning
+/// "a bar on every monitor" off left the other screens' bars standing until RustShell restarted.
+pub(crate) unsafe fn sync_if_switched() {
+    let on = enabled();
+    if LAST_ON.get() != Some(on) {
+        sync(); // writes LAST_ON
+    }
 }
 
 fn bars() -> Vec<(HWND, [i32; 4])> {
@@ -78,6 +88,7 @@ pub(crate) unsafe fn sync() {
         InvalidateRect(w, null(), 0);
     }
     update(BAR.load(Relaxed) as HWND);
+    LAST_ON.set(Some(enabled())); // what these bars were built for: sync_if_switched looks for a change from here
 }
 
 /// Hidden under a fullscreen window of its monitor, and with auto-hide while the pointer is away.

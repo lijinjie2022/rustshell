@@ -321,6 +321,7 @@ thread_local! {
     static SH_MSG: Cell<u32> = const { Cell::new(0) }; // "SHELLHOOK": window events for the shell (we are the shell hook window without explorer)
     static EXP_TRAY: Cell<HWND> = const { Cell::new(null_mut()) }; // explorer's taskbar we registered with
     static FLASH: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) }; // windows asking for attention (FlashWindowEx) until activated (#129)
+    static TRAY: RefCell<HashMap<String, TrayWatch>> = RefCell::new(HashMap::new()); // what each app's tray icon is doing
     static TAP: Cell<(u32, i32, i32)> = const { Cell::new((0, 0, 0)) }; // last left press on an empty spot of the bar: ms, x, y
     static APP_FG: Cell<HWND> = const { Cell::new(null_mut()) }; // last foreground window that is not ours: the language button acts on it
     static LANG_TRY: Cell<(u32, usize, usize)> = const { Cell::new((0, 0, 0)) }; // (thread, layout before, layout asked for) of the last switch, checked by timer 7
@@ -1369,6 +1370,12 @@ unsafe fn item_bitmap(path: &str, px: i32, grow: bool) -> HBITMAP {
 /// dock icon stand above the pill without a square of background around it. False if anything failed, and the window is then
 /// left as it was.
 pub(crate) unsafe fn layered_icon(hwnd: HWND, ic: HICON, px: i32, x: i32, y: i32) -> bool {
+    layered_icon_marked(hwnd, ic, px, x, y, false)
+}
+
+/// The same, with the dock's attention badge drawn into the picture: the magnified copy of an icon carries what the row
+/// draws, so hovering a cell does not take the badge away. See `dockbar::disc` for why the pixels are written by hand.
+pub(crate) unsafe fn layered_icon_marked(hwnd: HWND, ic: HICON, px: i32, x: i32, y: i32, badge: bool) -> bool {
     if ic.is_null() || px < 1 {
         return false;
     }
@@ -1393,6 +1400,10 @@ pub(crate) unsafe fn layered_icon(hwnd: HWND, ic: HICON, px: i32, x: i32, y: i32
     SetStretchBltMode(mem, HALFTONE); // the frame the app ships is not always this size: smooth the step to it
     SetBrushOrgEx(mem, 0, 0, null_mut());
     let drawn = DrawIconEx(mem, 0, 0, ic, px, px, 0, null_mut(), DI_NORMAL) != 0;
+    if drawn && badge {
+        let (cx, cy, r) = dockbar::badge_at(px);
+        dockbar::disc(bits as *mut u32, px, px, cx, cy, r, dockbar::ATTENTION);
+    }
     let mut ok = false;
     if drawn {
         let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
@@ -1403,6 +1414,307 @@ pub(crate) unsafe fn layered_icon(hwnd: HWND, ic: HICON, px: i32, x: i32, y: i32
     ReleaseDC(null_mut(), screen);
     DeleteObject(hbm as HGDIOBJ);
     ok
+}
+
+/// The exe a button stands for: the pinned shortcut's target, or the running window's own process. Lower case, as
+/// `exe_of` gives it, so the two compare equal.
+unsafe fn btn_exe(b: &Btn) -> String {
+    b.pin.map_or_else(|| b.wins.first().map_or(String::new(), |&w| exe_of(w)), |p| PINS.with_borrow(|pins| pins.get(p).map_or(String::new(), |p| p.target.clone())))
+}
+
+/// Whether an app's button is lit right now: its window is asking for attention (the very thing Windows shows as a
+/// blinking taskbar button), or — for an app closed to the tray, where no taskbar button exists to blink — its tray icon
+/// wears a badge. The app being in front answers nothing.
+pub(crate) unsafe fn attention_of(b: &Btn, fg: HWND) -> bool {
+    if b.wins.contains(&fg) {
+        return false;
+    }
+    FLASH.with_borrow(|f| b.wins.iter().any(|w| f.contains(w))) || tray_attention(b)
+}
+
+/// Whether the app's tray icon says something is waiting. Works with no window of the app open at all, which is the case
+/// `HSHELL_FLASH` cannot speak for.
+pub(crate) unsafe fn tray_attention(b: &Btn) -> bool {
+    let exe = btn_exe(b);
+    if exe.is_empty() {
+        return false;
+    }
+    TRAY.with_borrow(|m| m.get(&exe).is_some_and(|w| w.unread)) || (is_wechat(&exe) && WECHAT_DB.load(Relaxed))
+}
+
+/// An app's tray icon, watched: the picture it shows now, the one it showed when the app was last brought to the front,
+/// and whether the difference is a message waiting.
+struct TrayWatch {
+    now: u64,
+    read: u64,
+    unread: bool,
+}
+
+/// Tells the bar that an app's tray icon has been registered again. `badge`: its picture carries a red dot; `hash`: the
+/// picture itself. A dot alone says nothing — apps whose artwork is red wear one all day (Doubao, DingTalk) — so it only
+/// counts as a message when the picture is also one the app did not show the last time it was opened.
+///
+/// This is the only sign an app closed to the tray can give: it has no taskbar button to flash, and WeChat 4 is a Qt app
+/// whose accessibility tree is empty.
+unsafe fn tray_icon(exe: String, hash: u64, badge: bool) {
+    if exe.is_empty() {
+        return;
+    }
+    let (was, now, fresh) = TRAY.with_borrow_mut(|m| {
+        let w = m.entry(exe.clone()).or_insert(TrayWatch { now: hash, read: hash, unread: false });
+        let (was, fresh) = (w.unread, w.now != hash);
+        w.now = hash;
+        w.unread = badge && hash != w.read;
+        (was, w.unread, fresh)
+    });
+    if was != now {
+        tray_changed(&exe, now);
+    } else if fresh && BTNS.with_borrow(|bs| bs.iter().any(|b| btn_exe(b) == *exe)) {
+        // a picture the dock draws changed without meaning "unread": worth a line, so a dot that never comes up can be
+        // told apart from an icon that never changes at all
+        dockbar::note(&format!("tray {exe}: icon changed, badge={badge}, unread={now}"));
+    }
+}
+
+/// The app's window came to the front (or went away): whatever its tray icon shows from here on is the read state.
+unsafe fn tray_read(exe: String) {
+    if exe.is_empty() {
+        return;
+    }
+    let was = TRAY.with_borrow_mut(|m| {
+        m.get_mut(&exe).map_or(false, |w| {
+            let was = w.unread;
+            w.read = w.now;
+            w.unread = false;
+            was
+        })
+    });
+    if was {
+        tray_changed(&exe, false);
+    }
+}
+
+static WECHAT_DB: AtomicBool = AtomicBool::new(false); // WeChat wrote a message into its database: something waits
+static WECHAT_FG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); // tick WeChat last stood in front
+
+/// WeChat 4 closed to the tray is invisible to the shell: no taskbar button to flash, a tray icon it never repaints, no
+/// notification window of its own, and a Qt accessibility tree with nothing in it. What it does do on every message it
+/// receives is write its database — that write is the only sign left outside the app itself.
+fn is_wechat(exe: &str) -> bool {
+    exe.rsplit('\\').next().is_some_and(|n| matches!(n, "weixin.exe" | "wechat.exe"))
+}
+
+/// When a file was last written, in nanoseconds since the epoch (0 when it is not there).
+fn touched(p: &std::path::Path) -> u128 {
+    std::fs::metadata(p)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos())
+}
+
+/// Where WeChat keeps its databases: `<somewhere>\xwechat_files\<wxid>\db_storage`. WeChat 4 puts that folder wherever
+/// the user pointed it (this machine: G:), so it is looked for under Documents and on every drive root. Several accounts
+/// can exist side by side; the one written to last is the live one.
+fn wechat_db_storage() -> Option<std::path::PathBuf> {
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(home) = std::env::var("USERPROFILE") {
+        roots.push(std::path::PathBuf::from(home).join("Documents").join("xwechat_files"));
+    }
+    for d in b'C'..=b'Z' {
+        roots.push(std::path::PathBuf::from(format!("{}:\\xwechat_files", d as char)));
+    }
+    let mut best: Option<(u128, std::path::PathBuf)> = None;
+    for root in roots {
+        let Ok(rd) = std::fs::read_dir(&root) else { continue };
+        for e in rd.flatten() {
+            let st = e.path().join("db_storage");
+            if !st.is_dir() {
+                continue;
+            }
+            let stamp = touched(&st.join("session").join("session.db"));
+            if best.as_ref().is_none_or(|(t, _)| stamp > *t) {
+                best = Some((stamp, st));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// The newest write among WeChat's message databases. The index (`fts`), media and recall databases are left out: they
+/// move when pictures and links get loaded, which says nothing about a message waiting.
+fn wechat_msg_stamp(storage: &std::path::Path) -> u128 {
+    let mut newest = 0u128;
+    let Ok(rd) = std::fs::read_dir(storage.join("message")) else { return 0 };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+        if !name.starts_with("message_") || name.contains("fts") || name.contains("resource") || name.contains("revoke") {
+            continue;
+        }
+        if name.ends_with(".db") || name.ends_with(".db-wal") {
+            newest = newest.max(touched(&e.path()));
+        }
+    }
+    newest
+}
+
+/// WeChat has something waiting, or it has just been read: one place, so the log says why the dot is on.
+fn wechat_unread(on: bool) {
+    if WECHAT_DB.swap(on, Relaxed) == on {
+        return;
+    }
+    dockbar::note(&format!("wechat db: unread={on}"));
+    unsafe {
+        let bar = BAR.load(Relaxed) as HWND;
+        if !bar.is_null() {
+            InvalidateRect(bar, null(), 0);
+        }
+        second::invalidate();
+    }
+}
+
+/// Whether WeChat's own window is on screen right now. Opening it, hiding it back to the tray and minimising it all make
+/// WeChat write the same database a message does, so the watcher needs to know which of the two just happened.
+unsafe fn wechat_visible() -> bool {
+    struct Probe {
+        visible: bool,
+    }
+    unsafe extern "system" fn probe(h: HWND, lp: LPARAM) -> i32 {
+        let st = &mut *(lp as *mut Probe);
+        let mut buf = [0u16; 64];
+        let n = GetWindowTextW(h, buf.as_mut_ptr(), 64);
+        // the Qt main window carries exactly the product name; anything else of WeChat's is a helper window
+        if n > 1 && String::from_utf16_lossy(&buf[..n as usize]) == "微信" && is_wechat(&exe_of(h)) && IsWindowVisible(h) != 0 {
+            st.visible = true;
+        }
+        1
+    }
+    let mut st = Probe { visible: false };
+    EnumWindows(Some(probe), &mut st as *mut _ as LPARAM);
+    st.visible
+}
+
+/// Follows WeChat's message database on its own thread: a few directory reads a second, nothing that wakes the bar. A
+/// write means a message came in — unless WeChat is in front (you are reading or typing there), was in front a moment ago
+/// (opening the app writes the same files), or its window just changed state (hiding it to the tray and minimising it write
+/// them as well). Those are the writes that must not raise the dot; what is left is a message arriving.
+fn wechat_watch() {
+    let mut storage = wechat_db_storage();
+    let mut last = storage.as_ref().map_or(0, |s| wechat_msg_stamp(s));
+    let mut was_visible = unsafe { wechat_visible() };
+    let mut quiet = 0u64; // no dot until this tick: WeChat is writing because its window moved, not because of a message
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        if storage.is_none() {
+            storage = wechat_db_storage(); // WeChat may start, or move its data, long after the bar did
+            if storage.is_some() {
+                last = 0;
+            }
+        }
+        let visible = unsafe { wechat_visible() };
+        if visible != was_visible {
+            was_visible = visible;
+            quiet = unsafe { GetTickCount64() } + 8000;
+        }
+        let Some(st) = storage.as_ref() else { continue };
+        let now = wechat_msg_stamp(st);
+        if now <= last {
+            continue;
+        }
+        last = now;
+        unsafe {
+            if GetTickCount64() < quiet
+                || is_wechat(&exe_of(GetForegroundWindow()))
+                || GetTickCount64().saturating_sub(WECHAT_FG.load(Relaxed)) < 10_000
+            {
+                continue;
+            }
+        }
+        wechat_unread(true);
+    }
+}
+
+/// One change of what a dock button should show: written down (the log is small and answers "why is the dot there"), and
+/// the bar repainted.
+fn tray_changed(exe: &str, unread: bool) {
+    dockbar::note(&format!("tray {exe}: unread={unread}"));
+    unsafe {
+        let bar = BAR.load(Relaxed) as HWND;
+        if !bar.is_null() {
+            InvalidateRect(bar, null(), 0);
+        }
+        second::invalidate();
+    }
+}
+
+/// A cheap identity for a tray icon's picture, so "the same icon" can be told from "a new one".
+fn icon_hash(px: &[u32]) -> u64 {
+    px.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &p| (h ^ u64::from(p)).wrapping_mul(0x100_0000_01b3))
+}
+
+/// The pixels of a tray icon at the size it carries, top-down BGRA. A monochrome icon has no colour bitmap to read and
+/// gets `None`.
+unsafe fn icon_pixels(ic: HICON) -> Option<(Vec<u32>, i32, i32)> {
+    let mut ii: ICONINFO = zeroed();
+    if ic.is_null() || GetIconInfo(ic, &mut ii) == 0 {
+        return None;
+    }
+    let mut bm: BITMAP = zeroed();
+    let got = !ii.hbmColor.is_null() && GetObjectW(ii.hbmColor, size_of::<BITMAP>() as i32, &mut bm as *mut _ as *mut _) != 0;
+    if !ii.hbmColor.is_null() {
+        DeleteObject(ii.hbmColor as HGDIOBJ);
+    }
+    if !ii.hbmMask.is_null() {
+        DeleteObject(ii.hbmMask as HGDIOBJ);
+    }
+    let (w, h) = if got { (bm.bmWidth, bm.bmHeight.abs()) } else { (0, 0) };
+    if w < 1 || h < 1 || w > 256 || h > 256 {
+        return None;
+    }
+    let mut bi: BITMAPINFO = zeroed();
+    bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h; // top-down, as every other DIB here
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    let mut bits: *mut std::ffi::c_void = null_mut();
+    let hbm = CreateDIBSection(null_mut(), &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+    if hbm.is_null() || bits.is_null() {
+        return None;
+    }
+    let screen = GetDC(null_mut());
+    let mem = CreateCompatibleDC(screen);
+    let old = SelectObject(mem, hbm as HGDIOBJ);
+    let drawn = DrawIconEx(mem, 0, 0, ic, w, h, 0, null_mut(), DI_NORMAL) != 0;
+    let px = if drawn { std::slice::from_raw_parts(bits as *const u32, (w * h) as usize).to_vec() } else { Vec::new() };
+    SelectObject(mem, old);
+    DeleteDC(mem);
+    ReleaseDC(null_mut(), screen);
+    DeleteObject(hbm as HGDIOBJ);
+    (!px.is_empty()).then_some((px, w, h))
+}
+
+/// Whether a tray icon picture wears a red badge: enough strongly red pixels, and every one of them inside a small part
+/// of the picture — a dot on a corner, not an icon whose whole design is red.
+fn red_badge(px: &[u32], w: i32, h: i32) -> bool {
+    let (mut n, mut on) = (0i32, 0i32);
+    let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, -1i32, -1i32);
+    for y in 0..h {
+        for x in 0..w {
+            let p = px[(y * w + x) as usize];
+            if p >> 24 < 96 {
+                continue; // GDI hands the icon over premultiplied; nothing is drawn out here
+            }
+            on += 1;
+            let (r, g, b) = (((p >> 16) & 0xff) as i32, ((p >> 8) & 0xff) as i32, (p & 0xff) as i32);
+            if r >= 150 && r - g >= 60 && r - b >= 60 {
+                n += 1;
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+            }
+        }
+    }
+    n >= 4 && on > 0 && n * 100 <= on * 70 && (x1 - x0) * (y1 - y0) * 100 <= w * h * 45
 }
 
 thread_local! {
@@ -2349,11 +2661,14 @@ fn layout(w: i32) -> Layout {
     let total_n = btns_len + LEAD; // + the search and Task View slots
     let bw = (((w - 2 * margin + gap) / total_n.max(1)) - gap).clamp(sc(16), sc(44 + BAR_D[bar_class()]));
     let group_n = total_n - i32::from(sl);
-    // centered on search + (Start if not pinned left) + pins only: opening an unpinned window adds a button on the right instead of shifting left
-    let fixed = (PINS.with_borrow(|p| p.len()) as i32 + LEAD + if sl { 0 } else { 1 }).min(group_n);
-    // ...but never so far right that the windows' buttons run into the tray: then the whole row shifts left
-    let right_limit = w - margin - (group_n * (bw + gap) - gap);
-    let centered = (w - (fixed * (bw + gap) - gap)) / 2;
+    // centred in what the bar actually has to offer: everything left of the tray icons. Centring on the full width put the
+    // group a tray-width too far right, with a wide gap on the left and none before the clock; and the row is measured with
+    // every button it holds (open windows included), or the extra ones hang out to the right and it still looks off-centre.
+    let free_l = if sl { sc(EDGE) + bw + gap } else { 0 };
+    let free_w = (apps.0 - free_l).max(0);
+    let gw = group_n * (bw + gap) - gap;
+    let right_limit = w - margin - gw; // never so far right that the windows' buttons run into the tray
+    let centered = free_l + (free_w - gw).max(0) / 2;
     let (start_left_x, left_min) = if sl {
         let sx = sc(EDGE);
         (sx, sx + bw + gap)
@@ -2671,6 +2986,7 @@ unsafe fn desktop_now() -> bool {
 }
 
 unsafe fn fs_update(hwnd: HWND) {
+    second::sync_if_switched(); // Settings can flip "a bar on every monitor" while the bar runs
     second::update(hwnd);
     let fs = fs_settled(fullscreen_now(hwnd));
     // a fullscreen game keeps the screen: the pointer at the bottom edge does not bring the bar (games park it at the
@@ -3047,7 +3363,7 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             let r = cell(y, l.bw);
             let mid = y + l.bw / 2;
             let act = b.wins.contains(&fg);
-            let att = !act && FLASH.with_borrow(|f| b.wins.iter().any(|w| f.contains(w))); // flashing: lit until it is activated
+            let att = attention_of(b, fg); // its window is flashing, or its tray icon wears a badge
             let (th, ta, tp) = (hv(i as i32, hot == i as i32), hv(2000 + i as i32, act), press_t(i as i32));
             if th > 0.01 || ta > 0.01 || tp > 0.0 {
                 fill(dc, r, mix(mix(mix(pal().bg, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), sc(8));
@@ -3311,7 +3627,7 @@ unsafe fn paint(hwnd: HWND) {
             let x = l.btn_pos(i as i32);
             let r = RECT { left: x, top, right: x + l.bw, bottom: bot };
             let act = b.wins.contains(&fg);
-            let att = !act && FLASH.with_borrow(|f| b.wins.iter().any(|w| f.contains(w))); // flashing: lit until it is activated
+            let att = attention_of(b, fg); // its window is flashing, or its tray icon wears a badge
             let (th, ta, tp) = (hv(i as i32, hot == i as i32), hv(2000 + i as i32, act), press_t(i as i32));
             if th > 0.01 || ta > 0.01 || tp > 0.0 {
                 fill(dc, r, mix(mix(mix(pal().bg, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), sc(8));
@@ -4330,7 +4646,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         let w = lp as HWND;
         match wp {
             0x8006 => FLASH.with_borrow_mut(|f| if !f.contains(&w) { f.push(w) }), // HSHELL_FLASH
-            4 | 0x8004 | 2 => FLASH.with_borrow_mut(|f| f.retain(|&x| x != w)), // activated (HSHELL_WINDOWACTIVATED / RUDEAPPACTIVATED), destroyed
+            4 | 0x8004 => {
+                // the app is in front now: whatever its tray icon shows from here on is what "read" looks like
+                FLASH.with_borrow_mut(|f| f.retain(|&x| x != w));
+                let exe = exe_of(w);
+                if is_wechat(&exe) {
+                    WECHAT_FG.store(GetTickCount64(), Relaxed); // reading writes the database too: not a new message
+                    wechat_unread(false);
+                }
+                tray_read(exe);
+            }
+            2 => FLASH.with_borrow_mut(|f| f.retain(|&x| x != w)), // destroyed: its tray icon is another matter, kept
             _ => return 0,
         }
         InvalidateRect(hwnd, null(), 0);
@@ -4805,6 +5131,7 @@ fn main() {
         load_pins();
         fly::init(GetModuleHandleW(null()));
         thread::spawn(fly::load_apps);
+        thread::spawn(wechat_watch); // WeChat in the tray: its database write is the only sign a message arrived
         thread::spawn(rustshell_common::eco::auto_loop); // efficiency mode for background CPU hogs while the Game profile is on
         thread::spawn(rustshell_common::mem::auto_loop); // standby purge when memory runs short, switched on from the task manager's Speed page
         let hi = GetModuleHandleW(null());

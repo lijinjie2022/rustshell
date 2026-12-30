@@ -91,6 +91,11 @@ pub(crate) unsafe fn tray_msg(d: &[u8]) {
                             DestroyIcon(x.icon);
                         }
                         x.icon = ic;
+                        // An app closed to the tray has no taskbar button, so nothing flashes when a message arrives; what
+                        // does change is its icon, which grows a red badge (see `tray_icon` in main.rs).
+                        if let Some((px, iw, ih)) = icon_pixels(ic) {
+                            tray_icon(exe_of(h), icon_hash(&px), red_badge(&px, iw, ih));
+                        }
                     }
                 }
                 if flags & 4 != 0 {

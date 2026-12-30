@@ -406,6 +406,8 @@ fn key() -> u64 {
         for b in b.iter().skip(1) {
             h = h.wrapping_mul(1_000_003).wrapping_add(b.wins.len() as u64 + 1);
             h = h.wrapping_mul(1_000_003).wrapping_add(b.wins.first().map_or(0, |&w| w as usize as u64));
+            // an app that starts or stops asking for attention (a new message, the message being read) wears its badge or not
+            h = h.wrapping_mul(1_000_003).wrapping_add(u64::from(FLASH.with_borrow(|f| b.wins.iter().any(|w| f.contains(w))) || unsafe { tray_attention(b) }));
             // the icons arrive after the buttons do: without them in the key the first, empty frame would stay
             let pin = b.pin.and_then(|p| PINS.with_borrow(|pins| pins.get(p).map(|p| p.icon as usize as u64))).unwrap_or(0);
             h = h.wrapping_mul(1_000_003).wrapping_add(pin).wrapping_add(b.icon as usize as u64);
@@ -620,7 +622,9 @@ unsafe fn update_mag() {
     let cx = wr.left + cell_at(hot - 1, apps()) + cell / 2;
     let baseline = wr.top + (h - cell) / 2 + cell / 2 + base / 2; // the resting icons' bottom edge
     let (x, y) = (cx - isz / 2, baseline - isz);
-    if m.is_null() || bm.is_null() || !layered_icon(m, bm, isz, x, y) {
+    // the cell's badge comes along with the growth: the copy covers the icon the row drew, badge and all
+    let att = BTNS.with_borrow(|b| b.get(hot as usize).is_some_and(|b| attention_of(b, GetForegroundWindow())));
+    if m.is_null() || bm.is_null() || !layered_icon_marked(m, bm, isz, x, y, att) {
         stop_mag();
         return;
     }
@@ -881,6 +885,43 @@ thread_local! {
 /// at 100 % — that is the one thing the pill may not tint.
 const GLASS: u32 = 214; // ~84 %
 
+/// The badge of an app asking for attention: the system red (0x00RRGGBB), the colour a Mac dock's badge wears, and one
+/// that reads on a light icon and a dark one alike.
+pub(crate) const ATTENTION: u32 = 0x00FF3B30;
+
+/// Where the badge of an icon `px` pixels wide sits: its centre, `(cx, cy)`, and its radius. Kept in the icon's own pixels
+/// so the magnified copy wears the same badge at its own size — the corner of the picture, a shade over the edge of it.
+pub(crate) fn badge_at(px: i32) -> (i32, i32, i32) {
+    let r = (px * 6 / 32).max(2);
+    (px - r + px * 2 / 32, r - px * 2 / 32, r)
+}
+
+/// A filled disc written straight into a sheet's pixels. A GDI+ fill would not do: both GDI and GDI+ leave the alpha byte
+/// of a 32-bit DIB at zero, and `compose` reads that byte as the icon's own coverage, so a badge drawn with a brush would
+/// come out invisible. The pixels are composited the way `compose` blends them — over whatever the icon left there, in
+/// premultiplied form — and the rim is blended over one pixel so the circle reads round at the icon's size.
+pub(crate) unsafe fn disc(at: *mut u32, w: i32, h: i32, cx: i32, cy: i32, r: i32, c: u32) {    let (cr, cg, cb) = (((c >> 16) & 0xff) as u32, ((c >> 8) & 0xff) as u32, (c & 0xff) as u32);
+    let rf = r as f32;
+    for y in (cy - r).max(0)..=(cy + r).min(h - 1) {
+        for x in (cx - r).max(0)..=(cx + r).min(w - 1) {
+            let (dx, dy) = ((x - cx) as f32 + 0.5, (y - cy) as f32 + 0.5);
+            let cov = (rf + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+            let a = (cov * 255.0).round() as u32;
+            if a == 0 {
+                continue;
+            }
+            let p = at.add((y * w + x) as usize);
+            let e = *p;
+            let k = 255 - a; // what the icon keeps of itself
+            let na = (a + ((e >> 24) & 0xff) * k / 255).min(255);
+            let nr = (cr * a / 255 + ((e >> 16) & 0xff) * k / 255).min(na);
+            let ng = (cg * a / 255 + ((e >> 8) & 0xff) * k / 255).min(na);
+            let nb = (cb * a / 255 + (e & 0xff) * k / 255).min(na);
+            *p = (na << 24) | (nr << 16) | (ng << 8) | nb;
+        }
+    }
+}
+
 /// One sheet per layer, each a 32-bit top-down DIB section and the DC it is selected into. `glyph` starts cleared every
 /// frame, which is what makes GDI write the icons premultiplied — the format UpdateLayeredWindow reads.
 struct Surf {
@@ -1065,6 +1106,19 @@ unsafe fn paint(hwnd: HWND) {
             };
             if !ic.is_null() {
                 DrawIconEx(idc, (r.left + r.right) / 2 - isz / 2, (r.top + r.bottom) / 2 - isz / 2, ic, isz, isz, 0, null_mut(), DI_NORMAL);
+            }
+            // An app whose window asked for attention — a WeChat message arriving, say — wears a red badge on its icon's
+            // corner until that window is opened. The request is the very thing Windows shows as a blinking taskbar button
+            // (`HSHELL_FLASH` in `main.rs`), and it is dropped the moment the window is activated, so reading the message
+            // takes the badge away by itself (#dock).
+            if attention_of(b, fg) {
+                let (bx, by, br) = badge_at(isz);
+                let (bx, by) = ((r.left + r.right) / 2 - isz / 2 + bx, (r.top + r.bottom) / 2 - isz / 2 + by);
+                if s.is_null() {
+                    fill(idc, rect(bx - br, by - br, bx + br, by + br), ATTENTION, br * 2);
+                } else {
+                    disc((*s).glyph_at, cw, ch, bx, by, br, ATTENTION);
+                }
             }
             if !b.wins.is_empty() {
                 let d = sc(5);
