@@ -4,6 +4,31 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-30 — v0.13.2: an icon can be dragged into place inside a box, and the boxes stop blinking while it travels
+
+**A box's icons can be dragged into a new order.** Holding an icon and moving it over the box previews the arrangement a
+drop would make: the icon leaves the screen, the icons that stood after its cell move up one, and a tinted slot marks the
+cell it would fill — the make-room feedback of a phone's home screen. The preview is committed to
+`desktop-fences.txt` on the drop, and a drag that ends anywhere else puts the box back exactly as it was. A drag that
+starts on several selected icons carries all of them, in the order they stand in the box; icons dragged in from another
+box (or from the bare desk) join at the slot and leave the box they came from. The set of icons a drag carries is fixed
+the first time it reaches a box, so a selection that changes mid-drag cannot sweep a second icon along.
+
+**The slot sits on the icon, not on the cell.** The control stands each item's box — picture and one-line label, 75 x 47
+here — 24 px left and 2 px above the corner of the cell it was told to occupy. Both the slot's rectangle and the cell it
+is decided from are measured from that box now: reading the pointer against the bare cells picked the cell to the left
+whenever it was in a cell's right third, which put the slot one column off from the icon under the pointer.
+
+**Nothing blinks while a drag crosses cells.** A colour-keyed layered window repaints all of itself however small a part
+is asked for, and `fence_paint` clears the whole window to the key before it draws the boxes — so every cell a drag
+crossed showed the desk with its boxes missing for a moment, on the whole virtual screen (9600 x 2162). The layer is now
+only as large as the boxes it carries (1363 x 782 here), and since its corner is no longer the desk's, the paint works
+through a viewport shift so every rectangle keeps its own meaning. The drop slot became a window of its own, one cell
+big, moved rather than redrawn: moving it costs a cell, and the boxes' layer is not touched at all while an icon travels.
+The erase is left to the paint that follows it — `BeginPaint` sends `WM_ERASEBKGND` first, and painting there as well
+drew the whole layer twice for every invalid rectangle. Twelve frames sampled every 40 ms across a drag are identical
+now; four of them used to be missing their title bars.
+
 ## 2026-12-29 — v0.13.1: the plate wraps the name, and the fences wear the bar's own glass
 
 **In the medium-icon view the selection plate covers the file name.** The control hands each item a rectangle measured

@@ -3435,10 +3435,13 @@ pub fn ns_items(addr: &str) -> (String, Vec<(String, String, i32, bool, Vec<u8>)
             Ok(())
         }
         fn DragOver(&self, k: MODIFIERKEYS_FLAGS, pt: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
+            // an icon of ours over a box: the box makes room for it while the pointer moves
+            if super::desk::dragging() { super::desk::hold_update(pt.x, pt.y); }
             unsafe { self.offer(k, pt, e) };
             Ok(())
         }
         fn DragLeave(&self) -> Result<()> {
+            super::desk::hold_clear();
             self.unlight();
             Ok(())
         }
@@ -3447,6 +3450,7 @@ pub fn ns_items(addr: &str) -> (String, Vec<(String, String, i32, bool, Vec<u8>)
             self.unlight();
             if super::desk::dragging() {
                 // desktop icons dropped back on the desktop: a move of the icons, not of the files (the dragger finishes it)
+                super::desk::hold_snapshot(); // the arrangement on screen, committed once the drag loop ends
                 super::desk::dropped_here((pt.x, pt.y));
                 unsafe { *e = DROPEFFECT_NONE };
                 return Ok(());
@@ -3514,7 +3518,7 @@ mod desk {
     #![allow(unsafe_op_in_unsafe_fn)]
     use super::*;
     use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}};
-    use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, HDC, HGDIOBJ, ScreenToClient, SelectObject, SetBkMode, DT_LEFT, DT_RIGHT, TRANSPARENT, CreateRoundRectRgn, FrameRgn, FillRgn, BeginPaint, EndPaint, PAINTSTRUCT, GetClipBox, SetWindowRgn, DT_CENTER};
+    use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, HDC, HGDIOBJ, ScreenToClient, SelectObject, SetBkMode, DT_LEFT, DT_RIGHT, TRANSPARENT, CreateRoundRectRgn, FrameRgn, FillRgn, BeginPaint, EndPaint, PAINTSTRUCT, GetClipBox, SetWindowRgn, DT_CENTER, SetViewportOrgEx};
 
     pub const SPAWN_WORKERW: u32 = 0x052C; // what wallpaper apps send to "Progman" to get a window behind the icons
     const KEY: u32 = 0x0001_0001; // rgb(1, 0, 1): the list's background colour, made see-through while a live wallpaper runs
@@ -3746,6 +3750,7 @@ mod desk {
         }
         if only_new { save(list); }
         fence_invalidate();
+        fences_fit(list);
     }
 
     // ---------- moving icons ----------
@@ -3772,6 +3777,12 @@ mod desk {
     /// After the drag: on a folder icon (not one of the dragged) the selection moves into that folder; anywhere else the
     /// icons move by the drag distance, snapped to the grid, each to the nearest free cell. true = handled here.
     pub fn drag_end(h: HWND, list: HWND) -> bool {
+        let r = drag_end_inner(h, list);
+        hold_reset(); // the drag is over: nothing of its preview or of the icons it carried may outlive it
+        r
+    }
+
+    fn drag_end_inner(h: HWND, list: HWND) -> bool {
         let Some(from) = DRAG_FROM.take() else { return false };
         // normally our drop target recorded where it ended; over a live wallpaper OLE never reaches it (the wallpaper window of
         // another process is under the pointer), so then: the pointer is over our desktop window = the drop was on the desktop
@@ -3812,6 +3823,9 @@ mod desk {
                 return true;
             }
         }
+        // over a box the drag previewed an arrangement: the drop takes that one, cells and all (no snapping to free
+        // cells on the desk, which would tear the icon out of the box it was dropped into)
+        if hold_commit(list) { return true; }
         let g = Grid::of(list);
         let n = put(list, LVM_GETITEMCOUNT, 0, 0).max(0) as usize;
         let mut taken: HashSet<(i32, i32)> = (0..n).filter(|i| !sel.contains(i)).filter_map(|i| g.cell(pos(list, i))).collect();
@@ -3830,6 +3844,16 @@ mod desk {
         true
     }
 
+    /// Forgets everything a drag left behind, committed or not: the previewed order, the rows it kept off the screen and
+    /// the icons it carried.
+    pub fn hold_reset() {
+        HDROP.with(|h| *h.borrow_mut() = None);
+        HOLD.with(|h| *h.borrow_mut() = None);
+        FHOLD.with(|v| v.borrow_mut().clear());
+        HDRAG.with(|v| *v.borrow_mut() = Vec::new());
+        slot_hide();
+    }
+
     // ---------- fences: boxes that keep a category of icons together (what 360's desktop organiser does) ----------
 
     /// A box on the desktop: `w` x `h` icon cells, its top-left corner at (x, y) in the icon area's own pixels. The
@@ -3840,6 +3864,12 @@ mod desk {
     #[derive(Clone)]
     pub struct Fence { name: String, x: i32, y: i32, w: i32, h: i32, op: i32, fold: bool, items: Vec<String>, scroll: i32 }
 
+    /// A box while one of its icons is in the air: `order` is the arrangement the box would take if the button came up
+    /// now, `names` the icons being dragged. They leave the screen, so their cell reads as an empty slot, and the icons
+    /// that used to stand after it have already moved up one — the make-room feedback of a phone's home screen.
+    #[derive(Clone)]
+    struct Hold { fence: usize, order: Vec<String>, names: Vec<String> }
+
     thread_local! {
         static FENCES: RefCell<Vec<Fence>> = const { RefCell::new(Vec::new()) };
         static FLOADED: Cell<bool> = const { Cell::new(false) };
@@ -3848,6 +3878,14 @@ mod desk {
         static FEDIT_AT: Cell<i32> = const { Cell::new(-1) };
         static LIST_OLD: Cell<isize> = const { Cell::new(0) }; // the list's own procedure, called back after ours
         static FENW: Cell<isize> = const { Cell::new(0) }; // the window the boxes are drawn in, over the icon list
+        // where that window sits in the icon area's own pixels: it is kept no bigger than the boxes it carries, so a
+        // repaint costs what the boxes cost rather than what the screen costs (a layered window is always painted whole)
+        static FORGIN: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
+        static FSIZE: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
+        // the slot a dragged icon would drop into: a window of its own, one cell big. The frame layer repaints whole
+        // whatever part is asked for, so a slot drawn there made every box on the desk blink on each cell crossed; this
+        // one is a cell, and moving it is nothing.
+        static FSLOT: Cell<isize> = const { Cell::new(0) };
         static FOFF: Cell<(i32, i32)> = const { Cell::new((0, 0)) }; // where the icons really ended up, against their cells
         static FSEL: Cell<usize> = const { Cell::new(usize::MAX) }; // the box the last click landed in (MAX = none)
         // the box under the mouse: (index, dx, dy, dw, dh, mode) — 1 = dragged, 2 = resized, 0 = no drag.
@@ -3861,6 +3899,15 @@ mod desk {
         // the rows the boxes have taken off the screen (rolled up, or scrolled past): nothing is painted for them and a
         // click on one is a click on the desktop, so a rolled-up box really is out of the way on any screen
         static FHID: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+        // the icons in the air over a box (they paint nothing: their cell is the gap a drop would fill), and the order
+        // the box shows meanwhile; HDROP keeps the arrangement a drop just committed, because the drag loop ends only
+        // after DragLeave has already taken the preview down
+        static FHOLD: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+        static HOLD: RefCell<Option<Hold>> = const { RefCell::new(None) };
+        static HDROP: RefCell<Option<(usize, Vec<String>, Vec<String>)>> = const { RefCell::new(None) };
+        // the icons this drag picked up, read once when the pointer first comes over a box: the list can widen or drop
+        // its selection while the drag is under way, and the arrangement has to keep carrying the same icons throughout
+        static HDRAG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     }
 
     fn mixc(a: u32, b: u32, t: f32) -> u32 {
@@ -4056,7 +4103,7 @@ mod desk {
 
     /// True for a row the boxes have taken off the screen: a member of a rolled-up box, or one scrolled out of sight.
     /// Nothing is painted for such a row and the list must not take a click on it.
-    pub fn hidden(i: usize) -> bool { FHID.with(|h| h.borrow().contains(&i)) }
+    pub fn hidden(i: usize) -> bool { FHID.with(|h| h.borrow().contains(&i)) || FHOLD.with(|h| h.borrow().contains(&i)) }
 
     /// Where an icon of a box that has taken it off the screen sits: on the box's own title band. It is not drawn there
     /// (desk_item skips it) and the frame window takes the clicks on the band, so the icon is simply gone until the box is
@@ -4219,6 +4266,84 @@ mod desk {
     }
 
     /// The strip a box keeps for its scrollbar (only when the icons do not all fit): index, and where its track runs.
+    /// One pixel of the wallpaper the desk is showing, as the COLORREF GetPixel would give — read straight out of the
+    /// bitmap rather than through a device context.
+    unsafe fn wall_sample(x: i32, y: i32) -> Option<u32> {
+        let (bits, bw, bh) = WALLB.get();
+        if bits == 0 || x < 0 || y < 0 || x >= bw || y >= bh { return None; }
+        let d = *(bits as *const u32).add((y * bw + x) as usize);
+        Some((d & 0xFF) << 16 | (d & 0xFF00) | ((d >> 16) & 0xFF))
+    }
+
+    // ---------- the drop slot ----------
+    //
+    // While an icon is dragged over a box, the cell it would land on is shown as a tinted place to drop. The frame layer
+    // above the icon list repaints all of itself however small a part is asked for (a layered, colour-keyed window is
+    // always painted whole), and its erase — the whole window set back to the colour key — is visible: drawing the slot
+    // there made every box on the desk blink on each cell the pointer crossed. So the slot is a window of its own, one
+    // icon cell, and moving it costs exactly that.
+
+    unsafe fn slot_paint(dc: HDC) {
+        let sw = FSLOT.get() as HWND;
+        if sw.is_null() { return; }
+        let mut cr: RECT = std::mem::zeroed();
+        GetClientRect(sw, &mut cr);
+        let bg = CreateSolidBrush(KEY);
+        FillRect(dc, &cr, bg);
+        DeleteObject(bg as _);
+        let pal = ui::pal();
+        // the tint, laid over the very wallpaper that is behind this cell: the boxes' own slots are drawn that way
+        let mut o = POINT { x: 0, y: 0 };
+        windows_sys::Win32::Graphics::Gdi::ClientToScreen(sw, &mut o);
+        let (vx, vy, _, _) = virt();
+        let under = wall_sample(o.x - vx + cr.right / 2, o.y - vy + cr.bottom / 2).unwrap_or(pal.bg);
+        let fill = mixc(under, pal.accent, 40.0 / 255.0);
+        let edge = mixc(pal.bg, pal.accent, 0.55);
+        let rad = ui::sc(16);
+        let rgn = CreateRoundRectRgn(0, 0, cr.right + 1, cr.bottom + 1, rad, rad);
+        let hb = CreateSolidBrush(fill);
+        FillRgn(dc, rgn, hb);
+        DeleteObject(hb as _);
+        let eb = CreateSolidBrush(edge);
+        FrameRgn(dc, rgn, eb, 1, 1);
+        DeleteObject(eb as _);
+        DeleteObject(rgn as _);
+    }
+
+    /// Puts the slot on the cell a shown preview would drop the dragged icons into, or takes it off the screen.
+    fn slot_show(list: HWND) {
+        let sw = FSLOT.get() as HWND;
+        if sw.is_null() || list.is_null() { return; }
+        match hold_hole(list) {
+            Some(hs) => unsafe {
+                SetWindowPos(sw, HWND_TOP, hs.left, hs.top, hs.right - hs.left, hs.bottom - hs.top,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                InvalidateRect(sw, ptr::null(), 1);
+            },
+            None => unsafe { ShowWindow(sw, SW_HIDE); },
+        }
+    }
+
+    fn slot_hide() {
+        let sw = FSLOT.get() as HWND;
+        if sw.is_null() { return; }
+        unsafe { ShowWindow(sw, SW_HIDE); }
+    }
+
+    pub extern "system" fn slot_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        match m {
+            WM_ERASEBKGND => { unsafe { slot_paint(wp as _) }; 1 }
+            WM_PAINT => {
+                let mut ps: PAINTSTRUCT = unsafe { std::mem::zeroed() };
+                let dc = unsafe { BeginPaint(h, &mut ps) };
+                unsafe { slot_paint(dc) };
+                unsafe { EndPaint(h, &ps) };
+                0
+            }
+            _ => unsafe { DefWindowProcW(h, m, wp, lp) },
+        }
+    }
+
     fn fence_bar(list: HWND, p: (i32, i32)) -> Option<(usize, i32, i32)> {
         let g = Grid::of(list);
         let (bw, inset) = (ui::sc(3).max(3) + ui::sc(4), ui::sc(5));
@@ -4349,14 +4474,15 @@ mod desk {
                 left: old.left.min(new.left) - 6, top: old.top.min(new.top) - 6,
                 right: old.right.max(new.right) + 6, bottom: old.bottom.max(new.bottom) + 6,
             };
-            InvalidateRect(fw, &u, 0);
-            if now { RedrawWindow(fw, &u, 0 as _, RDW_INVALIDATE | RDW_UPDATENOW); }
+            fence_inv(u);
+            if now { RedrawWindow(fw, ptr::null(), 0 as _, RDW_INVALIDATE | RDW_UPDATENOW); }
             // the plate under the box travels with it: the desk paints that one, the list puts the icons back on top
             for r in [old, new] {
                 let b = RECT { left: r.left, top: r.top, right: r.right, bottom: r.top + band };
                 InvalidateRect(list, &b, 0);
             }
         }
+        fences_fit(list); // a box dragged towards the edge grows the layer, or its frame would be cut off
     }
 
 
@@ -4372,12 +4498,76 @@ mod desk {
             SetLayeredWindowAttributes(fw, KEY, 0, LWA_COLORKEY);
             SetWindowPos(fw, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             FENW.set(fw as isize);
+            // the drop slot: its own little window, so showing it never costs a repaint of the boxes' layer
+            let sw = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE, w("rs-slot").as_ptr(),
+                ptr::null(), WS_CHILD, 0, 0, 1, 1, h, 0 as _, GetModuleHandleW(ptr::null()), ptr::null());
+            if !sw.is_null() {
+                SetLayeredWindowAttributes(sw, KEY, 0, LWA_COLORKEY);
+                FSLOT.set(sw as isize);
+                ShowWindow(sw, SW_HIDE);
+            }
         }
     }
 
     fn fence_invalidate() {
         let fw = FENW.get() as HWND;
         if !fw.is_null() { unsafe { InvalidateRect(fw, ptr::null(), 1) }; }
+    }
+
+    /// Sizes the frame layer to the part of the desk the boxes actually use. A layered window repaints all of itself
+    /// however small the part asked for (Windows gives it the whole window as the clip box), so while the layer covered
+    /// the whole virtual screen — 9600 x 2162 here, several monitors — every cell a drag crossed repainted twenty
+    /// million pixels and the whole desk blinked. Only the boxes' own extent plus a margin is kept now.
+    fn fences_fit(list: HWND) {
+        let fw = FENW.get() as HWND;
+        if fw.is_null() || list.is_null() { return; }
+        let (_, _, vw, vh) = virt();
+        let g = Grid::of(list);
+        let mut u: Option<RECT> = None;
+        FENCES.with(|v| for (k, f) in v.borrow().iter().enumerate() {
+            let r = fence_rect(list, &g, k, f);
+            u = Some(match u {
+                None => r,
+                Some(a) => RECT { left: a.left.min(r.left), top: a.top.min(r.top), right: a.right.max(r.right), bottom: a.bottom.max(r.bottom) },
+            });
+        });
+        let Some(u) = u else { return };
+        // the layer carries the boxes and one cell of air around them, no more; its own corner is the origin the paint
+        // works from (a viewport shift), so the boxes keep their pixels and the window only covers what they occupy
+        let m = g.cx.max(g.cy);
+        let r = RECT {
+            left: (u.left - m).clamp(0, vw), top: (u.top - m).clamp(0, vh),
+            right: (u.right + m).clamp(0, vw), bottom: (u.bottom + m).clamp(0, vh),
+        };
+        let (mut left, mut top) = (r.left, r.top);
+        let (mut w, mut h) = ((r.right - r.left).max(1), (r.bottom - r.top).max(1));
+        let old = FORGIN.get();
+        let osz = FSIZE.get();
+        // a box being dragged may leave the area at once, but the window is not shrunk under the pointer
+        let (i, _, _, _, _, mode) = FDRAG.get();
+        if i >= 0 && mode != 0 {
+            if old.0 <= r.left && old.1 <= r.top && old.0 + osz.0 >= r.right && old.1 + osz.1 >= r.bottom { return; }
+            left = old.0.min(r.left);
+            top = old.1.min(r.top);
+            w = (old.0 + osz.0).max(r.right) - left;
+            h = (old.1 + osz.1).max(r.bottom) - top;
+        }
+        if old == (left, top) && osz == (w, h) { return; }
+        FORGIN.set((left, top));
+        FSIZE.set((w, h));
+        unsafe {
+            SetWindowPos(fw, HWND_TOP, left, top, w, h, SWP_NOACTIVATE);
+            InvalidateRect(fw, ptr::null(), 1);
+        }
+    }
+
+    /// Invalidates a rectangle given in the icon area's own pixels on the frame layer, which now only covers the boxes.
+    fn fence_inv(r: RECT) {
+        let fw = FENW.get() as HWND;
+        if fw.is_null() { return; }
+        let (ox, oy) = FORGIN.get();
+        let t = RECT { left: r.left - ox, top: r.top - oy, right: r.right - ox, bottom: r.bottom - oy };
+        unsafe { InvalidateRect(fw, &t, 0) };
     }
 
     /// The RustShell style changed: the boxes are painted in their own see-through layer above the icon list, so
@@ -4400,7 +4590,7 @@ mod desk {
             let Some(r) = FENCES.with(|v| v.borrow().get(k).map(|f| fence_rect(list, &g, k, f))) else { continue };
             // the frame's own edge and the corner tick reach a pixel or two outside the box's cells
             let u = RECT { left: r.left - 4, top: r.top - 4, right: r.right + 4, bottom: r.bottom + 4 };
-            unsafe { InvalidateRect(fw, &u, 0) };
+            fence_inv(u);
         }
     }
 
@@ -4425,9 +4615,21 @@ mod desk {
         scroll: i32,
         fold: bool,
         on: bool,
+        /// the cell an icon in the air would land on, shown as an empty slot (only while that icon is dragged)
+        hole: Option<RECT>,
     }
 
     pub unsafe fn fence_paint(dc: HDC) {
+        // the layer is only as big as the boxes it carries now, and its corner is not the desk's: the viewport puts the
+        // desk's own pixels back on the paint, so every rectangle below keeps meaning what it always meant
+        let (ox, oy) = FORGIN.get();
+        if ox == 0 && oy == 0 { return fence_paint_in(dc); }
+        SetViewportOrgEx(dc, -ox, -oy, std::ptr::null_mut());
+        fence_paint_in(dc);
+        SetViewportOrgEx(dc, 0, 0, std::ptr::null_mut());
+    }
+
+    unsafe fn fence_paint_in(dc: HDC) {
         let fw = FENW.get() as HWND;
         if fw.is_null() { return; }
         // only what Windows asks for: filling the whole 9600x2162 window on every paint made dragging crawl
@@ -4443,10 +4645,19 @@ mod desk {
         let sel = FSEL.get();
         let gap = ui::sc(3);
         let band = fence_band(&g);
+        // where the control puts an icon's own box against the cell that icon was told to stand in: a slot drawn on the
+        // plain cell sat visibly off from the icons around it (see cell_inset)
+        let inset = cell_inset(list).unwrap_or((0, 0, g.cx, g.cy));
         let mut boxes: Vec<FBox> = Vec::new();
         FENCES.with(|v| for (k, x) in v.borrow().iter().enumerate() {
             let (view, rows) = if x.fold { (1, 0) } else { (fence_view(x), fence_rows(x)) };
             let r = fence_rect(list, &g, k, x);
+            // an icon of this box in the air: the cell it would land on is drawn as a slot, so the box reads as making
+            // room for it even though the icon itself is hidden while it is dragged. The slot wears the box the control
+            // really gives an icon there (icon and label) instead of the bare cell: the control starts that box a little
+            // up and left of the cell's corner, so a slot on the plain cell read visibly off from the icons beside it.
+            // the slot window draws it; this is only the way out if that window could not be made
+            let hole = if FSLOT.get() == 0 { hold_hole_at(list, Some(k)) } else { None };
             boxes.push(FBox {
                 name: x.name.clone(),
                 count: x.items.len(),
@@ -4458,6 +4669,7 @@ mod desk {
                 scroll: x.scroll,
                 fold: x.fold,
                 on: k == sel,
+                hole,
             });
         });
         // the shapes are rasterised into a layer and mixed with the wallpaper on the way out: this window is colour
@@ -4523,6 +4735,14 @@ mod desk {
             // obvious which one a menu or a drag is about
             l.fill_round_a(head, if on { mixc(pal.bg, pal.accent, 0.42) } else { pal.bg }, glass, rad);
             l.stroke_round(b.r, if on { pal.accent } else { line }, rad, if on { 2 } else { 1 });
+            // the cell an icon in the air would land on: a tinted slot, so the gap the box made reads as a place to
+            // drop rather than as a hole in its arrangement
+            if let Some(hs) = b.hole {
+                if hs.right > cb.left && hs.bottom > cb.top && hs.left < cb.right && hs.top < cb.bottom {
+                    l.fill_round_a(hs, pal.accent, 40, ui::sc(8));
+                    l.stroke_round(hs, mixc(pal.bg, pal.accent, 0.55), ui::sc(8), 1);
+                }
+            }
             // more icons than fit: a thin bar down the right side (the gap at the right is kept for exactly this)
             if b.rows > b.view {
                 let (bw, inset) = (ui::sc(3).max(3), ui::sc(5));
@@ -4637,10 +4857,12 @@ mod desk {
         // fetched) is skipped: reaching into ST here would panic on the second borrow
         let Ok(Ok(list)) = ST.try_with(|c| c.try_borrow().map(|b| b.list)) else { return DefWindowProcW(h, m, wp, lp) };
         match m {
-            WM_ERASEBKGND => { fence_paint(wp as _); 1 }
+            // erase is left to the paint that follows it: BeginPaint sends this one, and painting here as well drew the
+            // whole layer twice for every rectangle that went invalid
+            WM_ERASEBKGND => 1,
             WM_PAINT => { let mut ps: PAINTSTRUCT = std::mem::zeroed(); let dc = BeginPaint(h, &mut ps); fence_paint(dc); EndPaint(h, &ps); 0 }
             WM_LBUTTONDOWN => {
-                let p = pt_of(lp);
+                let p = desk_pt(lp);
                 // whichever part of a box is pressed, the box becomes the selected one
                 if let Some(i) = fence_at(list, p, false) { fence_select(i); } else { fence_select(usize::MAX); }
                 if let Some((i, bt, bb)) = fence_bar(list, p) {
@@ -4661,18 +4883,26 @@ mod desk {
                 DefWindowProcW(h, m, wp, lp)
             }
             // a double click on the title rolls the box up to its bar, another one unrolls it (renaming is in the menu)
-            WM_LBUTTONDBLCLK => { let p = pt_of(lp); if fence_grip(list, p).is_none() { if let Some(i) = fence_at(list, p, true) { fence_fold(list, i); } } 0 }
-            WM_RBUTTONUP => { let p = pt_of(lp); if let Some(i) = fence_at(list, p, false) { fence_select(i); fence_menu(h, list, i); } 0 }
+            WM_LBUTTONDBLCLK => { let p = desk_pt(lp); if fence_grip(list, p).is_none() { if let Some(i) = fence_at(list, p, true) { fence_fold(list, i); } } 0 }
+            WM_RBUTTONUP => { let p = desk_pt(lp); if let Some(i) = fence_at(list, p, false) { fence_select(i); fence_menu(h, list, i); } 0 }
             WM_SETCURSOR => {
                 // the corner dots say "resize": the pointer turns into the diagonal arrow there
                 let mut c = POINT { x: 0, y: 0 };
                 GetCursorPos(&mut c);
-                ScreenToClient(h, &mut c);
+                ScreenToClient(list, &mut c);
                 if fence_grip(list, (c.x, c.y)).is_some() { SetCursor(LoadCursorW(0 as _, IDC_SIZENWSE)); return 1; }
                 DefWindowProcW(h, m, wp, lp)
             }
             _ => DefWindowProcW(h, m, wp, lp),
         }
+    }
+
+    /// The mouse in the desk's own pixels: the frame window is only as big as the boxes, so its client pixels start
+    /// wherever the boxes start
+    fn desk_pt(lp: LPARAM) -> (i32, i32) {
+        let (x, y) = pt_of(lp);
+        let (ox, oy) = FORGIN.get();
+        (x + ox, y + oy)
     }
 
     fn pt_of(lp: LPARAM) -> (i32, i32) {
@@ -5361,6 +5591,215 @@ mod desk {
             }
         });
         if changed { fence_save(); relayout(list); }
+    }
+
+    // ---------- rearranging the icons of a box ----------
+    //
+    // A drag over a box previews the arrangement it would take: the dragged icons leave the screen, the ones behind them
+    // walk up into the free cell, and a tinted slot marks where the drop lands. Letting the button up there commits that
+    // order; dropping anywhere else puts the box back exactly as it was.
+
+    /// The selected rows' names: the icons a drag is carrying.
+    fn sel_names(list: HWND) -> Vec<String> {
+        let mut out = vec![];
+        let mut i = -1isize;
+        loop {
+            i = put(list, LVM_GETNEXTITEM, i as usize, LVNI_SELECTED as isize);
+            if i < 0 { break; }
+            if let Some(n) = ST.with_borrow(|st| st.rows.get(i as usize).map(|r| r.name.clone())) { out.push(n); }
+        }
+        out
+    }
+
+    /// The cell of a box the pointer asks for, as an index into its order: row-major inside the box, its end when the
+    /// pointer is past the last icon (a drop there appends). The pointer comes in the list's own pixels, so the box's
+    /// corner has to be taken the same way the frame is drawn (the icon area's origin plus where the icons settled).
+    fn hold_slot(list: HWND, f: &Fence, g: &Grid, p: (i32, i32)) -> usize {
+        let per = f.w.max(1) as i32;
+        let (bx, by) = fence_xy(list, g, f);
+        // read against the boxes the icons really take up, not the bare cells: the control stands an icon's box a little
+        // up and left of its cell, so a cell-based read chose the column to the left of the icon under the pointer and
+        // the slot showed one place off
+        let (dx, dy, _, _) = cell_inset(list).unwrap_or((0, 0, g.cx, g.cy));
+        let col = (p.0 - bx - dx).div_euclid(g.cx).clamp(0, per - 1);
+        let row = (p.1 - by - dy - fence_toff(g)).div_euclid(g.cy) + f.scroll;
+        (row.clamp(0, fence_rows(f).max(1)) * per + col).clamp(0, f.items.len() as i32) as usize
+    }
+
+    /// The order a box would take with `dragged` sitting in `slot`: everything else keeps its sequence, the dragged
+    /// icons keep theirs among themselves, and an icon from another box (or the bare desk) joins at the slot.
+    fn hold_order(f: &Fence, dragged: &[String], slot: usize) -> Vec<String> {
+        let mut rest: Vec<String> = f.items.iter().filter(|n| !dragged.contains(n)).cloned().collect();
+        let mut ins: Vec<String> = f.items.iter().filter(|n| dragged.contains(n)).cloned().collect();
+        for n in dragged { if !ins.contains(n) { ins.push(n.clone()); } }
+        let at = f.items.iter().take(slot.min(f.items.len())).filter(|n| !dragged.contains(n)).count().min(rest.len());
+        let tail = rest.split_off(at);
+        rest.extend(ins);
+        rest.extend(tail);
+        rest
+    }
+
+    /// Where the control puts an icon's own box (icon and label) against the cell the icon was told to stand in: the box
+    /// does not start at the cell's corner, it is nudged up and left, so anything drawn on the bare cell (the slot a
+    /// drop leaves, for one) sits visibly off from the icons beside it. Returns (dx, dy, w, h) in pixels; the height is
+    /// kept to the shortest sampled box, so a two-line label does not make the slot taller than the icons.
+    fn cell_inset(list: HWND) -> Option<(i32, i32, i32, i32)> {
+        let (o, s) = (origin(), scroll(list));
+        let n = put(list, LVM_GETITEMCOUNT, 0, 0).max(0) as usize;
+        let mut out: Option<(i32, i32, i32, i32)> = None;
+        for i in 0..n {
+            if hidden(i) { continue; }
+            let mut r: RECT = unsafe { std::mem::zeroed() };
+            r.left = 0; // LVIR_BOUNDS: the icon's box and its label together
+            if put(list, LVM_GETITEMRECT, i, &mut r as *mut _ as isize) == 0 { continue; }
+            let p = pos(list, i);
+            let dx = r.left - (p.0 + o.0 + s.0);
+            let dy = r.top - (p.1 + o.1 + s.1);
+            let (w, h) = (r.right - r.left, r.bottom - r.top);
+            if w <= 0 || h <= 0 { continue; }
+            out = Some(match out {
+                None => (dx, dy, w, h),
+                Some((dx0, dy0, w0, h0)) => (dx0, dy0, w0, h0.min(h)),
+            });
+        }
+        out
+    }
+
+    /// Tracks the pointer during a drag of our own icons: the box under it previews the drop, and a pointer that is
+    /// over no box (or over a rolled-up one) takes the preview back down.
+    pub fn hold_update(x: i32, y: i32) {
+        let list = ST.with_borrow(|st| st.list);
+        if list.is_null() { return; }
+        let mut p = POINT { x, y };
+        unsafe { ScreenToClient(list, &mut p) };
+        if bare() { hold_clear(); return; }
+        let Some(i) = fence_at(list, (p.x, p.y), false) else { hold_clear(); return };
+        // the icons the drag is carrying, taken the first time it reaches a box and then kept for the whole drag
+        let mut dragged = HDRAG.with(|v| v.borrow().clone());
+        if dragged.is_empty() {
+            dragged = sel_names(list);
+            if dragged.is_empty() { hold_clear(); return; }
+            HDRAG.with(|v| *v.borrow_mut() = dragged.clone());
+        }
+        let g = Grid::of(list);
+        let Some(f) = FENCES.with(|v| v.borrow().get(i).cloned()) else { return };
+        if f.fold { hold_clear(); return; }
+        let slot = hold_slot(list, &f, &g, (p.x, p.y));
+        let order = hold_order(&f, &dragged, slot);
+        // the same cell as last time: the box already shows it, and repainting it again on every mouse move would crawl
+        if HOLD.with(|h| h.borrow().as_ref().is_some_and(|hh| hh.fence == i && hh.order == order)) { return; }
+        HOLD.with(|h| *h.borrow_mut() = Some(Hold { fence: i, order, names: dragged }));
+        hold_show(list);
+    }
+
+    /// The cell the previewed drop would fill, in the icon area's own pixels: where the slot is shown. `only` limits it to
+    /// one box, which is how a paint asks whether the slot belongs to the box it is drawing.
+    fn hold_hole_at(list: HWND, only: Option<usize>) -> Option<RECT> {
+        let hd = HOLD.with(|h| h.borrow().clone())?;
+        if list.is_null() { return None; }
+        if let Some(k) = only { if hd.fence != k { return None; } }
+        let g = Grid::of(list);
+        let f = FENCES.with(|v| v.borrow().get(hd.fence).cloned())?;
+        let slot = hd.order.iter().position(|n| hd.names.contains(n))?;
+        let per = f.w.max(1) as usize;
+        let row = (slot / per) as i32 - f.scroll;
+        let view = if f.fold { 1 } else { fence_view(&f) };
+        if row < 0 || row >= view { return None; } // the slot is scrolled out of the box: nothing to mark
+        let (o, s) = (origin(), scroll(list));
+        let (fx, fy) = FOFF.get();
+        let (dx, dy, w, h) = cell_inset(list).unwrap_or((0, 0, g.cx, g.cy));
+        let left = f.x + (slot % per) as i32 * g.cx + o.0 + s.0 + fx + dx;
+        let top = f.y + fence_toff(&g) + row * g.cy + o.1 + s.1 + fy + dy;
+        Some(RECT { left, top, right: left + w, bottom: top + h })
+    }
+
+    fn hold_hole(list: HWND) -> Option<RECT> { hold_hole_at(list, None) }
+
+    /// Puts the preview on screen: the dragged rows paint nothing (their cells read as the slot a drop would fill), the
+    /// rest take the cells the previewed order gives them.
+    fn hold_show(list: HWND) {
+        let Some(hd) = HOLD.with(|h| h.borrow().clone()) else { return };
+        let g = Grid::of(list);
+        let Some(f0) = FENCES.with(|v| v.borrow().get(hd.fence).cloned()) else { return };
+        let f = Fence { items: hd.order.clone(), ..f0 };
+        let mut taken = fence_cells(&g);
+        let hide: Vec<usize> = hd.names.iter().filter_map(|n| {
+            ST.with_borrow(|st| st.rows.iter().position(|r| r.name == *n))
+        }).collect();
+        FHOLD.with(|v| *v.borrow_mut() = hide);
+        for (k, n) in hd.order.iter().enumerate() {
+            if hd.names.contains(n) { continue; }
+            let Some(i) = ST.with_borrow(|st| st.rows.iter().position(|r| r.name == *n)) else { continue };
+            unsafe {
+                match member_pos(&f, k, &g) {
+                    Some(p) => { taken.insert((p.0.div_euclid(g.cx), p.1.div_euclid(g.cy))); set_pos(list, i, p); }
+                    None => park_hidden(list, &f, i, &g, &mut taken),
+                }
+            }
+        }
+        // only the box: the rest of the desk is not moving, and asking for the whole list made a drag across cells crawl
+        let r = FENCES.with(|v| v.borrow().get(hd.fence).map(|x| fence_rect(list, &g, hd.fence, x)));
+        if let Some(r) = r {
+            let u = RECT {
+                left: r.left - g.cx, top: r.top - g.cy,
+                right: r.right + ui::sc(8), bottom: r.bottom + ui::sc(8),
+            };
+            unsafe {
+                InvalidateRect(list, &u, 0);
+                // the desk behind is not asked to repaint: doing that handed its whole screen back to the wallpaper, and
+                // the frame layer above had to be repainted whole with it, which made every box on the desk blink on each
+                // cell the drag crossed. The list clears the cells an icon left as it repaints them (its background is the
+                // colour key), so the wallpaper behind is still right.
+            }
+        }
+        // the slot is its own one-cell window, and the boxes' layer is left alone: repainting it is a whole-layer job
+        // whatever is asked for, and that is what used to make every box blink while an icon crossed cells
+        slot_show(list);
+    }
+
+    /// Takes the preview back down: the drag ended elsewhere (or over no box), so the box returns to the order it has in
+    /// the file. A drop that already committed its order clears only the paint state — the commit repaints everything.
+    pub fn hold_clear() {
+        let had = HOLD.with(|h| h.borrow_mut().take().is_some());
+        if !had { return; }
+        FHOLD.with(|v| v.borrow_mut().clear());
+        slot_hide();
+        if HDROP.with(|h| h.borrow().is_some()) { return; }
+        let list = ST.with_borrow(|st| st.list);
+        if list.is_null() { return; }
+        unsafe {
+            relayout(list);
+            InvalidateRect(list, ptr::null(), 1);
+            fence_invalidate();
+        }
+    }
+
+    /// The drop landed on the desk: keep the arrangement that is on screen, for the drag loop to commit once it ends.
+    pub fn hold_snapshot() {
+        if let Some(hd) = HOLD.with(|h| h.borrow().clone()) {
+            HDROP.with(|h| *h.borrow_mut() = Some((hd.fence, hd.order, hd.names)));
+        }
+    }
+
+    /// Commits a previewed arrangement: the icons join the box at the cells they were shown on and leave whichever box
+    /// they came from. false = nothing was previewed.
+    fn hold_commit(list: HWND) -> bool {
+        let Some((i, order, names)) = HDROP.with(|h| h.borrow_mut().take()) else { return false };
+        HOLD.with(|h| *h.borrow_mut() = None);
+        FHOLD.with(|v| v.borrow_mut().clear());
+        FENCES.with(|v| {
+            let mut v = v.borrow_mut();
+            for f in v.iter_mut() { f.items.retain(|n| !names.contains(n)); }
+            if let Some(f) = v.get_mut(i) { f.items = order; }
+        });
+        fence_save();
+        unsafe {
+            relayout(list);
+            InvalidateRect(list, ptr::null(), 1);
+            fence_invalidate();
+            save(list);
+        }
+        true
     }
 
     // ---------- Wallpaper Engine (and other live wallpapers) ----------
@@ -6532,6 +6971,7 @@ fn main() {
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(desk::workerw_proc), hInstance: inst, lpszClassName: w("WorkerW").as_ptr(), ..std::mem::zeroed() });
             // CS_DBLCLKS: a double click on a box's title rolls it up (without it the window never gets WM_LBUTTONDBLCLK)
             RegisterClassW(&WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(desk::fences_proc), hInstance: inst, lpszClassName: w("rs-fences").as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), ..std::mem::zeroed() });
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(desk::slot_proc), hInstance: inst, lpszClassName: w("rs-slot").as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), ..std::mem::zeroed() });
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(desk::fset_proc), hInstance: inst, lpszClassName: w("rs-fset").as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), ..std::mem::zeroed() });
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: inst, lpszClassName: w("SHELLDLL_DefView").as_ptr(), ..std::mem::zeroed() });
             let (vx, vy, vw, vh) = virt(); // every monitor: the wallpaper reaches the secondary ones too (#67)
