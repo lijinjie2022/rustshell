@@ -4,6 +4,23 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-30 — v0.13.4: "restart RustShell" works even when no rs-shell copy is running to hear it
+
+**The restart after an update no longer depends on a process that may not be there.** Both the bar's prompt and the
+Settings page ask for a restart by writing `restart-shell.txt` in `%ProgramData%\RustShell`, and the only thing that
+reads that file is an rs-shell process: it ends the bar, the desktop and the mods and starts them again. On an install
+where only the bar and the desktop were wired up (the install runs the bar and the desk from their own scheduled tasks,
+and rs-shell from `rs-overlay`), nothing was left to read the request: the button said it was restarting, the file stayed
+on disk, and the update only appeared once the user started `rs-shell.exe` by hand — which consumed the waiting request
+on its way up. `updatecheck::restart_shell` now writes the request and listens for it: the running shell takes it within
+a few seconds, as before; when nothing takes it, a copy of rs-shell is started for that one job with a new
+`--restart-shell` argument, which serves a pending request and exits. No shell takeover, no extra resident process, and
+a copy that cannot be found is reported in the bar instead of leaving the button silent.
+
+**The Settings window keeps itself open long enough for that.** Its self-close after "restart" was 1.2 s, chosen for the
+case where the shell ends the window itself a second after the click; it is 9 s now, because the fallback may need up to
+six of them before it starts the copy. The shell still ends the window in the normal case, so nothing is left lingering.
+
 ## 2026-12-30 — v0.13.3: the boxes' round corners are smooth again, and the resize grip stays inside the frame
 
 **The rounded corners blend with the wallpaper once more.** Every edge pixel of a box is mixed with the picture behind it,

@@ -249,6 +249,23 @@ fn poll_restart() -> bool {
     }
 }
 
+/// `--restart-shell`: serve one pending restart request and exit. Started by the bar (or Settings) when no shell copy is
+/// running to serve `restart-shell.txt` itself — on an install that wires only the bar, "Restart RustShell" used to leave
+/// the request lying there and the user had to start rs-shell.exe by hand. Waits a little for the request to land, in
+/// case it is started just before the writer got there.
+fn serve_restart() {
+    log("restart-shell: started");
+    for _ in 0..20 {
+        if rustshell_common::updatecheck::take_restart_request() {
+            log("restart-shell: serving a pending request");
+            restart_shell();
+            return;
+        }
+        thread::sleep(Duration::from_millis(300));
+    }
+    log("restart-shell: no request to serve");
+}
+
 /// Explorer is not the shell, so the dialogs it normally places (Windows' "How do you want to open this file?" chooser,
 /// Properties, ...) can be created at (0,0) or off the monitor and get clipped (#191). Pull a shown top-level window back
 /// inside its monitor when it sticks out. Small windows only, so a maximized or full-screen one is never touched.
@@ -744,6 +761,7 @@ fn main() {
             0
         }
         ["--ensure"] => { ensure(); 0 }
+        ["--restart-shell"] => { serve_restart(); 0 }
         ["--enable"] => {
             let exe = std::env::current_exe().unwrap_or_default();
             if !find_exe("topbar.exe").exists() {
@@ -760,7 +778,7 @@ fn main() {
             println!("done: normal shell at the next sign-in");
             0
         }
-        _ => { eprintln!("usage: rs-shell [--ensure | --enable | --disable | --dry-run]"); 2 }
+        _ => { eprintln!("usage: rs-shell [--ensure | --enable | --disable | --dry-run | --restart-shell]"); 2 }
     };
     std::process::exit(code);
 }

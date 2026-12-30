@@ -2522,19 +2522,15 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                         ping();
                     }
                     Cmd::RestartShell => {
-                        // rs-shell owns the bar and the desktop: it ends and starts them
-                        let out = match rustshell_common::updatecheck::request_restart() {
-                            Ok(()) => {
-                                // the bar and the desktop are back in a couple of seconds: the line goes with them, not stay forever
-                                SetTimer(hwnd, 5, 6000, None);
-                                // and this window goes too: after an update it is an old program showing old files, and the
-                                // user asked for a restart, not for a Settings window left behind by it
-                                SetTimer(hwnd, 6, 1200, None);
-                                t!("Перезапуск RustShell…", "Restarting RustShell…", ja: "RustShell を再起動しています…", pt: "Reiniciando o RustShell…", zh: "正在重启 RustShell…").to_string()
-                            }
-                            Err(e) => tf!("Не удалось перезапустить: {e}", "Could not restart: {e}", ja: "再起動できませんでした: {e}", pt: "Não foi possível reiniciar: {e}", zh: "无法重启：{e}"),
-                        };
-                        say(out);
+                        // rs-shell owns the bar and the desktop: it ends and starts them. `restart_shell` first asks the
+                        // shell (the file it polls) and, when no shell copy is running to read it — an install that wires
+                        // only the bar, where this button used to do nothing — serves the request itself through a
+                        // one-shot rs-shell. It can take a few seconds, so this window waits: the shell ends it long
+                        // before that whenever it does serve the request itself.
+                        std::thread::spawn(|| { let _ = rustshell_common::updatecheck::restart_shell(); });
+                        SetTimer(hwnd, 5, 6000, None);
+                        SetTimer(hwnd, 6, 9000, None);
+                        say(t!("Перезапуск RustShell…", "Restarting RustShell…", ja: "RustShell を再起動しています…", pt: "Reiniciando o RustShell…", zh: "正在重启 RustShell…").into());
                         ping();
                     }
                     Cmd::Link(url) => open_url(url),

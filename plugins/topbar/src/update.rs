@@ -123,11 +123,12 @@ pub(crate) unsafe fn prompt_restart(installed: String) {
     fly::menu(unsafe { GetSystemMetrics(SM_CXSCREEN) } / 2, head, items, move |i| {
         if i == 0 {
             std::thread::spawn(|| {
-                let msg = match updatecheck::request_restart() {
-                    Ok(()) => t!("Перезапуск RustShell…", "Restarting RustShell…", ja: "RustShell を再起動しています…", pt: "Reiniciando o RustShell…", zh: "正在重启 RustShell…").to_string(),
-                    Err(e) => tf!("Не удалось перезапустить: {e}", "Could not restart: {e}", ja: "再起動できませんでした: {e}", pt: "Não foi possível reiniciar: {e}", zh: "无法重启：{e}"),
-                };
-                fly::note(&msg);
+                // said at once, because the shell may end this bar a second from now; `restart_shell` then waits for a
+                // shell copy to serve the request and, when none is running, serves it through a one-shot copy
+                fly::note(&t!("Перезапуск RustShell…", "Restarting RustShell…", ja: "RustShell を再起動しています…", pt: "Reiniciando o RustShell…", zh: "正在重启 RustShell…"));
+                if let Err(e) = updatecheck::restart_shell() {
+                    fly::note(&tf!("Не удалось перезапустить: {e}", "Could not restart: {e}", ja: "再起動できませんでした: {e}", pt: "Não foi possível reiniciar: {e}", zh: "无法重启：{e}"));
+                }
             });
         }
     });

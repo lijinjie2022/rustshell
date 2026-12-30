@@ -182,6 +182,47 @@ pub fn take_restart_request() -> bool {
     }
 }
 
+/// True while the request is still waiting on disk, i.e. no shell copy has served it. The shell looks every one to
+/// three seconds, so "still there after a few seconds" means no shell copy is running in this session.
+pub fn restart_pending() -> bool {
+    restart_file().map(|f| f.exists()).unwrap_or(false)
+}
+
+/// The installed rs-shell.exe: its plugin's own folder first, then next to the caller, then the user copy a loader runs.
+pub fn shell_exe() -> Option<PathBuf> {
+    let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
+    let mut c = vec![PathBuf::from(pf).join(r"rust-explorer\rs-shell.exe")];
+    if let Some(d) = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)) {
+        c.push(d.join("rs-shell.exe"));
+    }
+    if let Some(b) = std::env::var_os("LOCALAPPDATA") {
+        c.push(PathBuf::from(b).join(r"plugin-launcher\bin\rs-shell.exe"));
+    }
+    c.into_iter().find(|p| p.is_file())
+}
+
+/// Asks for a restart and makes sure somebody serves it. The running shell takes the file within a couple of seconds;
+/// when nothing does — an install that wires only the bar, so no rs-shell is running this session, which is where
+/// "Restart RustShell" used to do nothing at all — a copy is started for this one job with `--restart-shell`. That is the
+/// path a user takes by hand (start rs-shell.exe and the update appears), done for them.
+pub fn restart_shell() -> Result<(), String> {
+    request_restart()?;
+    for _ in 0..12 {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        if !restart_pending() {
+            return Ok(());
+        }
+    }
+    let exe = shell_exe().ok_or_else(|| "rs-shell.exe not found".to_string())?;
+    Command::new(&exe)
+        .arg("--restart-shell")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("{}: {e}", exe.display()))
+}
+
 // ---------- what the updater is doing, for the Settings window to show while it runs ----------
 //
 // The launcher's `autoupdate` writes `update-progress.txt` after every step: `stage name bytes total seconds`. The stage
