@@ -4,6 +4,25 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-30 — v0.13.5: a dot for apps that only live in the tray, a button group that centers beside the tray area, and a second bar that follows its switch
+
+**WeChat never resets its tray icon and opens no window while it is hidden, so the old signal could not light the dot.**
+The dock used to watch the taskbar-flash flag, and a window that has been closed to the tray has none to flash. The dot
+now comes from the message store itself — `message_*.db` and its `-wal`, the newest set under `xwechat_files` — and a
+write only counts when WeChat is not in front, was not activated in the last 10 s, and did not change its window
+visibility in the last 8 s, because showing or hiding the window writes to that same store. Opening WeChat clears the dot
+as before. Reading the store costs one stat per poll; a message that arrives while the window is being shown can leave a
+dot, which clears the moment the chat is opened.
+
+**The button group is centered between the Start button and the first tray icon.** It used to be centered across the whole
+bar, so the tray area counted as free space and the group sat right of center; it was also sized from the pinned buttons
+alone, so extra windows hung off to the right. The group's span now excludes the tray area and its width counts every
+button.
+
+**The "every monitor has a taskbar" setting no longer waits for a restart.** It only wrote a flag file, and the second bar
+was rebuilt from `place()` alone, so toggling it changed nothing until RustShell was started again. The main bar's timer
+compares the flag and rebuilds the second bar when it changes.
+
 ## 2026-12-30 — v0.13.4: "restart RustShell" works even when no rs-shell copy is running to hear it
 
 **The restart after an update no longer depends on a process that may not be there.** Both the bar's prompt and the
