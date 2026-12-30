@@ -4710,15 +4710,14 @@ mod desk {
 
     /// The shapes into a layer and out to `dc` with their edges mixed against the wallpaper; false when no layer could
     /// be made, so the caller still has a way to show the boxes.
-    unsafe fn layer_paint(dc: HDC, cb: RECT, fw: HWND, boxes: &[FBox]) -> bool {
-        use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, CreateCompatibleDC, DeleteDC, GetPixel};
+    unsafe fn layer_paint(dc: HDC, cb: RECT, _fw: HWND, boxes: &[FBox]) -> bool {
+        use windows_sys::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC, GetPixel};
         let Some(l) = ui::Layer::new(cb.left, cb.top, cb.right - cb.left, cb.bottom - cb.top) else { return false };
         let pal = ui::pal();
         let line = mixc(pal.bg, pal.line, 0.55);
         let rad = ui::sc(12);
         let gs = ui::sc(13);
         // the picture the boxes are laid on, read once: the edge pixels are mixed with it, and so is the bar of every box
-        let (vx, vy, _, _) = virt();
         let (wbm, ww, wh) = WALL.get();
         let (wbits, bw, _) = WALLB.get();
         let live = wbm == 0 || LIVE.get(); // a live wallpaper is a window behind the desk: nothing of it here to read
@@ -4734,6 +4733,24 @@ mod desk {
             // the title bar first, then the frame on top of its edges; a selected box takes the theme accent, so it is
             // obvious which one a menu or a drag is about
             l.fill_round_a(head, if on { mixc(pal.bg, pal.accent, 0.42) } else { pal.bg }, glass, rad);
+            // the corner that resizes the box: a small patch with three dots, so it is also a pixel to click (a rolled-up
+            // box has no corner to pull, so it keeps just the frame). The corner it sits in is round now, so the patch
+            // is round too: a square one would look like it was stuck on from outside. It goes under the frame, which is
+            // drawn last of the three, so the box keeps one unbroken hairline all the way round and the patch only fills
+            // the wedge the round corner leaves inside it
+            if !b.fold {
+                let gr = RECT { left: rr - gs, top: rb - gs, right: rr, bottom: rb };
+                // a selected box's grip wears the frame's own colour: the pale chip used to sit in the corner as a
+                // white blob that broke the accent outline, so the corner now reads as one accent corner. The dots
+                // go a paler accent, so they still show up instead of disappearing into the fill.
+                l.fill_corners(gr, if on { pal.accent } else { mixc(pal.bg, line, 0.45) }, [0, 0, rad, 0]);
+                let s = ui::sc(2);
+                for d in 0..3 {
+                    let o = ui::sc(3 + d * 4);
+                    let dot = RECT { left: rr - o - s, top: rb - o - s, right: rr - o, bottom: rb - o };
+                    l.fill_rect(dot, if on { mixc(pal.accent, pal.bg, 0.45) } else { pal.dim });
+                }
+            }
             l.stroke_round(b.r, if on { pal.accent } else { line }, rad, if on { 2 } else { 1 });
             // the cell an icon in the air would land on: a tinted slot, so the gap the box made reads as a place to
             // drop rather than as a hole in its arrangement
@@ -4760,24 +4777,15 @@ mod desk {
             // the corner that resizes the box: a small patch with three dots, so it is also a pixel to click (a rolled-up
             // box has no corner to pull, so it keeps just the frame). The corner it sits in is round now, so the patch
             // is round too: a square one would look like it was stuck on from outside
-            if !b.fold {
-                let gr = RECT { left: rr - gs, top: rb - gs, right: rr, bottom: rb };
-                // its bottom-right corner is the box's own: the patch is cut with the same radius, so it fills the
-                // wedge the round corner leaves instead of sticking out past it
-                l.fill_corners(gr, mixc(pal.bg, line, 0.45), [0, 0, rad, 0]);
-                let s = ui::sc(2);
-                for d in 0..3 {
-                    let o = ui::sc(3 + d * 4);
-                    let dot = RECT { left: rr - o - s, top: rb - o - s, right: rr - o, bottom: rb - o };
-                    l.fill_rect(dot, if on { pal.accent } else { pal.dim });
-                }
-            }
         }
         // what the edge pixels are mixed with: the very picture the boxes are laid on. A live wallpaper is a window
         // behind the desk rather than this bitmap, so there the edge keeps the plain key blend it had before.
-        let mut o = POINT { x: 0, y: 0 };
-        ClientToScreen(fw, &mut o);
-        let (dx, dy) = (o.x - vx, o.y - vy);
+        // The box rectangles are already in the icon area's own pixels, which are the virtual screen's pixels from its
+        // own corner — the same numbering the wallpaper bitmap uses, so there is nothing to shift here. (The old paint
+        // subtracted the frame window's screen position, which was zero while that window covered the whole desk and is
+        // not zero now that it covers only the boxes: every sample landed outside the picture and the edge pixels, which
+        // are mixed with it, came out as the nearly black key colour instead — the staircase the rounded corners had.)
+        let (dx, dy) = (0, 0);
         // the pixels are read straight out of the DIB; the compatible DC is only for a build that has none to hand
         let wdc = if bits == 0 && !live { CreateCompatibleDC(dc) } else { std::ptr::null_mut() };
         let wold = if wdc.is_null() { std::ptr::null_mut() } else { SelectObject(wdc, wbm as _) };
@@ -4837,14 +4845,17 @@ mod desk {
                 }
             }
             if !b.fold {
-                let gb = CreateSolidBrush(mixc(pal.bg, line, 0.45));
+                // selected: the grip takes the frame colour and its dots a paler accent, exactly as the layer paint does
+                let gb = CreateSolidBrush(if on { pal.accent } else { mixc(pal.bg, line, 0.45) });
                 FillRect(dc, &RECT { left: rr - gs, top: rb - gs, right: rr, bottom: rb }, gb);
                 DeleteObject(gb as _);
+                let db = CreateSolidBrush(if on { mixc(pal.accent, pal.bg, 0.45) } else { pal.dim });
                 let s = ui::sc(2);
                 for d in 0..3 {
                     let o = ui::sc(3 + d * 4);
-                    FillRect(dc, &RECT { left: rr - o - s, top: rb - o - s, right: rr - o, bottom: rb - o }, br);
+                    FillRect(dc, &RECT { left: rr - o - s, top: rb - o - s, right: rr - o, bottom: rb - o }, db);
                 }
+                DeleteObject(db as _);
             }
             DeleteObject(br as _);
         }
@@ -5115,7 +5126,9 @@ mod desk {
         SetFocus(e);
     }
 
-    /// A box's own menu. 1 new box, 2 rename, 3 sort everything, 4 dissolve, 5 add a program.
+    /// A box's own menu. 1 new box, 2 rename, 4 dissolve, 5 add a program, 6 settings, 7 tidy, 8 fold.
+    /// Sorting the whole desk into the boxes is desk-wide, so it stays on the desktop's own menu (see `fence_submenu`)
+    /// instead of being repeated on every box.
     /// The "分类框" submenu of the desktop's background menu: the boxes' own commands, in one place, because on an empty
     /// desktop there is no box title to right-click.
     pub unsafe fn fence_submenu(m: HMENU) {
@@ -5415,7 +5428,9 @@ mod desk {
     unsafe fn fence_menu(h: HWND, list: HWND, i: usize) {
         let m = CreatePopupMenu();
         let fold_label = if FENCES.with(|v| v.borrow().get(i).is_some_and(|f| f.fold)) { "展开分组" } else { "收起分组" };
-        for (id, label) in [(1u32, "新建分组"), (2, "重命名"), (8, fold_label), (7, "排列图标"), (3, "自动整理"), (5, "添加程序…"), (6, "设置…")] {
+        // a box's own menu carries what applies to that box; sorting the whole desk into the boxes stays on the desk's
+        // menu, where it belongs, so it is not repeated here
+        for (id, label) in [(1u32, "新建分组"), (2, "重命名"), (8, fold_label), (7, "排列图标"), (5, "添加程序…"), (6, "设置…")] {
             AppendMenuW(m, MF_STRING, id as usize, w(label).as_ptr());
         }
         AppendMenuW(m, MF_SEPARATOR, 0, ptr::null());
@@ -5439,7 +5454,6 @@ mod desk {
             }
             2 => fence_rename(h, list, i),
             8 => fence_fold(list, i),
-            3 => { fence_classify(&fence_names(), list); relayout(list); InvalidateRect(list, ptr::null(), 1); }
             4 => {
                 // the icons stay on the desktop, they just leave the box
                 let n = FENCES.with(|v| v.borrow().len());

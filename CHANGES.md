@@ -4,6 +4,34 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-30 — v0.13.3: the boxes' round corners are smooth again, and the resize grip stays inside the frame
+
+**The rounded corners blend with the wallpaper once more.** Every edge pixel of a box is mixed with the picture behind it,
+and that sample had started to miss the picture entirely. The box rectangles are already in the icon area's own pixels,
+which are the virtual screen's pixels counted from its own corner — the same numbering the wallpaper bitmap uses — but
+the sample added the layer window's screen position on top, which was zero as long as that window covered the whole desk.
+Cutting the window down to the boxes (the blink fix) moved its corner thousands of pixels away, so every sample landed
+outside the picture, the mixed edge pixels fell back to the nearly black key colour, and the corners read as a grey
+staircase while the straight edges, which lay on whole pixels and never took that path, stayed clean. The offset is zero
+again, and the corners come out as the smooth arc they are drawn as.
+
+**The resize grip no longer breaks the frame, or sticks out of it.** Two things were wrong with the small patch that
+sits in a box's lower right corner. It was painted after the frame line, so it covered the hairline running through that
+corner — a 1 px break at three of the four corners once the corners became round. And the patch is 13 x 13 while the box
+is rounded by 12: the corner fill clamped each radius to half the shorter side, 6.5, so the patch's arc was squarer than
+the frame's and poked out through it. Invisible while a box is idle and drawn with a 1 px hairline, it showed clearly
+once a box was selected and wore the 2 px accent frame. The patch is drawn before the frame stroke now, and the radii are
+clamped per edge instead — two corners on one side may not add up to more than that side — so a 12 px corner fits a 13 px
+patch and the chip fills exactly the wedge the round corner leaves inside the frame.
+
+**A selected box's grip wears the accent colour.** The pale chip used to stay pale in a selected box, a white blob in the
+middle of the blue outline. It now takes the frame's own accent colour, with its three dots a shade paler so they still
+read as a grip, and the corner of a selected box is one solid accent corner.
+
+**A box's own menu no longer repeats "sort into groups".** Laying the whole desk out into the boxes is a desk-wide
+command, so it stays where it was and where it belongs — the desktop's own "Groups" submenu — and is gone from a single
+box's right-click menu, which now only carries what applies to that box.
+
 ## 2026-12-30 — v0.13.2: an icon can be dragged into place inside a box, and the boxes stop blinking while it travels
 
 **A box's icons can be dragged into a new order.** Holding an icon and moving it over the box previews the arrangement a

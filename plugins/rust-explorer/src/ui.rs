@@ -1163,14 +1163,23 @@ impl Layer {
     }
 
     /// A filled rectangle with a radius per corner, `[top-left, top-right, bottom-right, bottom-left]`: a piece that has
-    /// to follow one rounded corner of a box (the resize grip) while its other corners stay square.
+    /// to follow one rounded corner of a box (the resize grip) while its other corners stay square. Each radius is
+    /// clamped only so that the two corners sharing an edge still leave a straight run between them — a patch is often
+    /// smaller than the corner it copies (a 13 px grip on a 12 px radius), and clamping to half its own side would cut a
+    /// shallower arc, which then pokes out past the box's own corner.
     pub(crate) unsafe fn fill_corners(&self, r: RECT, c: u32, radii: [i32; 4]) {
         use windows_sys::Win32::Graphics::GdiPlus::*;
         let (l, t, rr, rb) = self.local(r);
         let (x, y, w, h) = (l as f32, t as f32, (rr - l) as f32, (rb - t) as f32);
         if w <= 0.0 || h <= 0.0 { return; }
-        let m = (w.min(h) / 2.0).max(0.0);
-        let [tl, tr, br, bl] = radii.map(|v| (v as f32).min(m).max(0.0));
+        let [mut tl, mut tr, mut br, mut bl] = radii.map(|v| (v as f32).max(0.0));
+        // a share of an edge: two corners on the same edge may use the whole edge between them, never more
+        for _ in 0..2 {
+            if tl + tr > w { let k = w / (tl + tr); tl *= k; tr *= k; }
+            if tr + br > h { let k = h / (tr + br); tr *= k; br *= k; }
+            if br + bl > w { let k = w / (br + bl); br *= k; bl *= k; }
+            if bl + tl > h { let k = h / (bl + tl); bl *= k; tl *= k; }
+        }
         let mut p: *mut GpPath = ptr::null_mut();
         if GdipCreatePath(FillModeAlternate, &mut p) != 0 || p.is_null() { return; }
         // clockwise from the top edge: a straight run between two corners is w - r1 - r2, and every arc is a quarter
