@@ -41,7 +41,7 @@ pub(crate) fn width() -> i32 {
         return 0;
     }
     unsafe {
-        let [_, f_small, _, _] = bar_fonts();
+        let [_, f_small, _, _, _] = bar_fonts();
         let dc = CreateCompatibleDC(null_mut());
         let w: i32 = t.iter().map(|s| text_size(dc, f_small, s).0 + 2 * sc(PAD) + sc(GAP)).sum();
         DeleteDC(dc);
@@ -54,7 +54,7 @@ pub(crate) unsafe fn paint(dc: HDC, x0: i32, top: i32, bot: i32) {
     if t.is_empty() || vert() {
         return;
     }
-    let [_, f_small, _, _] = bar_fonts();
+    let [_, f_small, _, _, _] = bar_fonts();
     let mut x = x0 + sc(GAP);
     let (pt, pb) = (top + sc(4), bot - sc(4));
     for s in &t {

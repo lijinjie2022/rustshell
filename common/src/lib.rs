@@ -22,6 +22,7 @@ pub mod mods;
 pub mod power;
 pub mod proc;
 pub mod reg;
+pub mod removable;
 pub mod search;
 pub mod settings;
 pub mod style;

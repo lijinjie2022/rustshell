@@ -212,7 +212,7 @@ pub(crate) fn hit(rel: i32) -> Option<i32> {
 pub(crate) unsafe fn paint(dc: HDC, left: i32, top: i32, bot: i32, hot: i32) -> bool {
     let Some(h) = cur() else { return false };
     let (title, items, tw) = (h.title.clone(), h.items.clone(), h.title_w);
-    let of = SelectObject(dc, bar_fonts()[0]);
+    let of = SelectObject(dc, menubar::title_font()); // the size the bar's own menu titles wear, not the roomier UI face a button takes
     let mid = (top + bot) / 2;
     // the menus, where the bar keeps its own: right after Start
     for (i, (t, ix, w)) in items.iter().enumerate() {
@@ -1031,7 +1031,7 @@ unsafe fn take(win: HWND) -> Option<Held> {
     // the way its app opens it, pictures and accelerators and all.
     let ink = !bare && is_notepad(win);
     let dc = CreateCompatibleDC(null_mut());
-    let f = bar_fonts()[0];
+    let f = menubar::title_font(); // measured with the face the row is drawn with, or the menus and the title come out short
     let of = SelectObject(dc, f);
     let mut items = Vec::new();
     if ink {
@@ -1096,11 +1096,14 @@ unsafe fn take(win: HWND) -> Option<Held> {
     // an app that keeps its menu row in its own frame keeps it here too: neither its caption nor its row comes off, nothing
     // of the window goes behind the bar, and the bar carries its title and its buttons alone. The window is stood under the
     // bar instead, so its caption and its own row stand on the screen where the user can see them and use them.
+    // the macOS look keeps its bar a floating pill: the window it takes over stands right at the screen's top edge and the
+    // pill slides away over it (it comes back when the pointer touches the top), so nothing is laid under a bar strip
+    let lift = if i18n::style::style().mac_like() && !vert() { 0 } else { bar_h() };
     if own_frame {
         let want = if known {
-            RECT { left: mi.rcWork.left, top: bar_h(), right: mi.rcWork.right, bottom: mi.rcWork.bottom }
+            RECT { left: mi.rcWork.left, top: lift, right: mi.rcWork.right, bottom: mi.rcWork.bottom }
         } else {
-            RECT { left: wl, top: bar_h(), right: wright, bottom: wb }
+            RECT { left: wl, top: lift, right: wright, bottom: wb }
         };
         let max = if lifted { RECT { left: wl, top: top0 + hide0, right: wright, bottom: wb } } else { maximized };
         place(win, &want);
@@ -1152,8 +1155,14 @@ unsafe fn take(win: HWND) -> Option<Held> {
     }
     // what the bar hides of the window: its menu, and nothing else. The editor's copy goes behind the bar, since the bar
     // shows the same row itself; every other window stands at the top of the work area with its own row showing under the bar
-    let hide = if ink { off + row_h } else { 0 };
-    let want = RECT { left: wl, top: bar_h() - hide, right: wright, bottom: wb };
+    let hide = if lift == 0 {
+        0 // the pill floats over the window: its own row stands at the top edge where the user can see it
+    } else if ink {
+        off + row_h
+    } else {
+        0
+    };
+    let want = RECT { left: wl, top: lift - hide, right: wright, bottom: wb };
     // where it was before the bar took it: the rectangle it was maximized at, or, for a window a bar that is gone lifted,
     // the place it stood at before that
     let max = if lifted { RECT { left: wl, top: top0 + hide0, right: wright, bottom: wb } } else { maximized };

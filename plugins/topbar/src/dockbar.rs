@@ -8,6 +8,17 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering}
 
 /// The slot of the trash at the end of the row: not a BTNS index, which start at 1.
 const TRASH: i32 = -777;
+/// The slot of the first hot-plug drive, after the trash; the j-th drive is `DEV - j`, so a stick that comes or goes moves
+/// only the cells past it and never an app's index.
+const DEV: i32 = -880;
+/// Whether `i` is one of the drive cells.
+fn is_dev(i: i32) -> bool {
+    i <= DEV
+}
+/// The j-th drive's slot (0 for the first one).
+fn dev_j(i: i32) -> i32 {
+    DEV - i
+}
 /// Opens what was dropped on an app icon, once the drop has returned: the shell is still inside its own drag loop while
 /// `Drop` runs, and a process started from there comes up late or not at all.
 const OPEN_DROPPED: u32 = WM_APP + 41;
@@ -130,7 +141,9 @@ impl Dropper {
             unsafe { InvalidateRect(self.hwnd, null(), 0) };
         }
         unsafe {
-            *eff = if i == TRASH {
+            *eff = if is_dev(i) {
+                DROPEFFECT_NONE // a drive's cell takes no drop: it is a door, not a folder
+            } else if i == TRASH {
                 DROPEFFECT_MOVE
             } else if i != NONE {
                 DROPEFFECT_COPY
@@ -194,14 +207,18 @@ impl IDropTarget_Impl for Dropper_Impl {
             return Ok(());
         }
         unsafe {
-            *eff = if i == TRASH {
+            *eff = if is_dev(i) {
+                DROPEFFECT_NONE
+            } else if i == TRASH {
                 DROPEFFECT_MOVE
             } else if i != NONE {
                 DROPEFFECT_COPY
             } else {
                 DROPEFFECT_NONE
             };
-            if i == TRASH {
+            if is_dev(i) {
+                // a drive's cell is a door: a file dropped on it is left alone
+            } else if i == TRASH {
                 recycle(&files);
             } else if i != NONE {
                 // Not here: the shell is still in its drag loop, and a process started from inside it never shows up.
@@ -363,30 +380,37 @@ fn cut(n: i32) -> bool {
     p > 0 && p < n
 }
 
-/// Left edge of cell `i` of `n` app cells: the apps first, then the trash one, pushed right past the hairline.
-fn cell_at(i: i32, n: i32) -> i32 {
+/// Left edge of cell `p` of the row: the apps first (`0..n`), then the trash at `n`, then a hot-plug drive at `n + 1 + j`,
+/// pushed right past the hairline.
+fn cell_at(p: i32, n: i32) -> i32 {
     let (cell, gap, pad, _) = metrics();
-    // a row with two groups carries one more hairline: everything past it moves over by that room
-    let extra = if cut(n) && i >= pin_end() { sep_w() } else { 0 };
-    if i < n {
-        pad + i * (cell + gap) + extra
+    // a row with two groups carries one more hairline: everything past it moves over by that room (the trash and the drives
+    // stand past every pin either way)
+    let extra = if cut(n) && (p >= pin_end() || p > n) { sep_w() } else { 0 };
+    if p < n {
+        pad + p * (cell + gap) + extra
     } else {
-        pad + n * (cell + gap) - gap + sep_w() + gap + extra
+        pad + n * (cell + gap) - gap + sep_w() + gap + extra + (p - n) * (cell + gap)
     }
 }
 
-/// Left edge of cell `i` of the row as it stands now.
-fn cell_x(i: i32) -> i32 {
-    cell_at(i, apps())
+/// Left edge of cell `p` of the row as it stands now.
+fn cell_x(p: i32) -> i32 {
+    cell_at(p, apps())
 }
 
-/// The whole pill: every app cell, the hairline, then the trash.
+/// Left edge of the j-th hot-plug drive's cell: the drives stand after the trash, in drive-letter order.
+fn dev_x(j: i32) -> i32 {
+    cell_at(apps() + 1 + j, apps())
+}
+
+/// The whole pill: every app cell, the hairline, the trash, and a cell per hot-plug drive.
 fn width(n: i32) -> i32 {
     if n <= 0 {
         0
     } else {
         let (cell, _, pad, _) = metrics();
-        cell_at(n, n) + cell + pad
+        cell_at(n + hotplug::count() as i32, n) + cell + pad
     }
 }
 
@@ -418,6 +442,11 @@ fn key() -> u64 {
     h = h.wrapping_mul(1_000_003).wrapping_add(BIN_IC_EMPTY.load(Ordering::Relaxed) as u64);
     h = h.wrapping_mul(1_000_003).wrapping_add(BIN_IC_FULL.load(Ordering::Relaxed) as u64);
     h = h.wrapping_mul(1_000_003).wrapping_add(icon_px() as u64); // the desktop's icon size changed: the icons must follow
+    // a stick plugged in or pulled out: one cell more or less, and one more icon on it
+    h = h.wrapping_mul(1_000_003).wrapping_add(hotplug::count() as u64 + 1);
+    for d in hotplug::list() {
+        h = h.wrapping_mul(1_000_003).wrapping_add(d.letter as u64).wrapping_add(d.label.len() as u64);
+    }
     h = h.wrapping_mul(1_000_003).wrapping_add(u64::from(rustshell_common::style::dock_icon_shadow())); // 设置 › Dock 图标阴影
     BTNS.with_borrow(|b| {
         for b in b.iter().skip(1) {
@@ -594,6 +623,18 @@ unsafe fn update_mag() {
     }
     let (cell, _, _, h) = metrics();
     let mut wr: RECT = zeroed();
+    if is_dev(hot) {
+        // a drive keeps the row's size, but its name goes up over the pill, as the trash's does
+        let d = hotplug::list().into_iter().nth(dev_j(hot) as usize);
+        stop_mag();
+        if let Some(d) = d {
+            GetWindowRect(dock, &mut wr);
+            let cx = wr.left + dev_x(dev_j(hot)) + cell / 2;
+            // the letter, then the room on the volume: a stick's icon says nothing about how full it is
+            dock_tip(format!("{}   {}", d.title(), d.fill()), cx, wr.top - sc(6));
+        }
+        return;
+    }
     if hot == TRASH {
         // the trash keeps the row's size, but its name still goes up over the pill
         stop_mag();
@@ -801,7 +842,7 @@ pub(crate) unsafe fn sync() {
     }
 }
 
-/// The slot under client x: a BTNS index, TRASH, or NONE.
+/// The slot under client x: a BTNS index, TRASH, a drive cell (`DEV - j`), or NONE.
 unsafe fn hit(_hwnd: HWND, x: i32) -> i32 {
     let (cell, _, _, _) = metrics();
     let n = apps();
@@ -813,10 +854,15 @@ unsafe fn hit(_hwnd: HWND, x: i32) -> i32 {
     }
     let tx = cell_at(n, n);
     if x >= tx && x < tx + cell {
-        TRASH
-    } else {
-        NONE
+        return TRASH;
     }
+    for j in 0..hotplug::count() as i32 {
+        let dx = dev_x(j);
+        if x >= dx && x < dx + cell {
+            return DEV - j;
+        }
+    }
+    NONE
 }
 
 /// The gap an icon released at client x would be dropped in (0..=apps()-1), the index `reorder` takes after adding one.
@@ -1031,6 +1077,53 @@ unsafe fn surf(w: i32, h: i32) -> *mut Surf {
     })
 }
 
+thread_local! {
+    static LFONT: Cell<(HFONT, i32)> = const { Cell::new((null_mut(), 0)) }; // the drive letter's font, and the size it was made at
+}
+
+/// The font of a drive letter on the pill, at the pill's current scale.
+unsafe fn letter_font() -> HFONT {
+    let px = sc(11).max(9);
+    let (f, at) = LFONT.get();
+    if !f.is_null() && at == px {
+        return f;
+    }
+    if !f.is_null() {
+        DeleteObject(f as HGDIOBJ);
+    }
+    let f = CreateFontW(-px, 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 5, 0, wide(ui_face()).as_ptr());
+    LFONT.set((f, px));
+    f
+}
+
+/// The drive's letter above its icon. At the dock's size every drive's icon reads the same — two sticks in one hub would be
+/// indistinguishable, and neither says which one is `H:` — so the letter stands over the icon in a chip of the accent colour,
+/// centred on it, where the eye finds it without leaving the cell. The cell has only a few pixels of air over an icon, so the
+/// chip sits on the icon's top edge and overlaps it by a hair rather than floating clear of it.
+unsafe fn letter_badge(dc: HDC, r: RECT, isz: i32, letter: char) {
+    let s = format!("{letter}:");
+    let f = letter_font();
+    let (tw, th) = text_size(dc, f, &s);
+    if tw <= 0 {
+        return;
+    }
+    let (bw, bh) = (tw + sc(6), th + sc(2));
+    let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    let bx = cx - bw / 2; // centred over the icon
+    // The chip stands over the icon and hangs onto its top edge, pushed down far enough to read as part of the cell rather than
+    // a label floating over it; the pixel of floor keeps it inside the pill at small scales.
+    let by = (cy - isz / 2 - bh + sc(10)).max(sc(1));
+    fill(dc, rect(bx, by, bx + bw, by + bh), mix(pal().accent, 0x000000, 0.18), bh / 2);
+    let old = SelectObject(dc, f as HGDIOBJ);
+    let bk = SetBkMode(dc, TRANSPARENT as i32); // an opaque background would slab the chip white and take the letter with it
+    SetTextColor(dc, 0xFFFFFF);
+    let w = wide(&s);
+    let mut tr = rect(bx, by - sc(1), bx + bw, by + bh - sc(1)); // a hair up on the chip: the letter's own descender row is empty
+    DrawTextW(dc, w.as_ptr(), s.chars().count() as i32, &mut tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SetBkMode(dc, bk);
+    SelectObject(dc, old);
+}
+
 unsafe fn paint(hwnd: HWND) {
     let mut ps: PAINTSTRUCT = zeroed();
     let wdc = BeginPaint(hwnd, &mut ps);
@@ -1166,6 +1259,18 @@ unsafe fn paint(hwnd: HWND) {
     let ic = bin_icon(full);
     if !ic.is_null() {
         DrawIconEx(idc, (tr.left + tr.right) / 2 - isz / 2, (tr.top + tr.bottom) / 2 - isz / 2, ic, isz, isz, 0, null_mut(), DI_NORMAL);
+    }
+    // a hot-plug drive stands beside the trash, the way a mounted volume sits beside it on a Mac: its own icon, the same chip,
+    // and a click that opens it (the right button offers "safely remove")
+    for (j, d) in hotplug::list().iter().enumerate() {
+        let dx = dev_x(j as i32);
+        let dr = rect(dx, top, dx + cell, top + cell);
+        chip(dr, hot == DEV - j as i32);
+        let dic = icon_at_path(&d.root(), isz);
+        if !dic.is_null() {
+            DrawIconEx(idc, (dr.left + dr.right) / 2 - isz / 2, (dr.top + dr.bottom) / 2 - isz / 2, dic, isz, isz, 0, null_mut(), DI_NORMAL);
+        }
+        letter_badge(idc, dr, isz, d.letter);
     }
 
     // a drag in progress: the hole in the row shows where it lands, and the icon itself rides under the pointer
@@ -1346,6 +1451,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 InvalidateRect(hwnd, null(), 0);
             } else if p == TRASH {
                 open_bin();
+            } else if is_dev(p) {
+                if let Some(d) = hotplug::list().into_iter().nth(dev_j(p) as usize) {
+                    hotplug::open_drive(&d);
+                }
             } else if p != NONE {
                 // the same click the menu bar's app button answers: launch the pin, or raise / minimize / step through windows
                 let wins = BTNS.with_borrow(|b| b.get(p as usize).map_or(0, |b| b.wins.len()));
@@ -1370,6 +1479,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             if PEEK.get() {
                 return 0;
             }
+            // the label naming the cell stands exactly where this menu opens: it goes first, so the menu is not read
+            // through a strip of text left hanging under it
+            crate::hide_dock_tip();
             let i = hit(hwnd, x);
             let mut r: RECT = zeroed();
             GetWindowRect(hwnd, &mut r);
@@ -1392,6 +1504,16 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         InvalidateRect(hwnd, null(), 0);
                     }
                 });
+            } else if is_dev(i) {
+                // a drive's own menu above its cell: a left click is what opens it, so what is left here is taking it out the
+                // way "Safely Remove Hardware" does — the room on the volume is on the tip now, not in a menu row
+                let j = dev_j(i);
+                let Some(d) = hotplug::list().into_iter().nth(j as usize) else { return 0 };
+                let cx = r.left + dev_x(j) + cell / 2;
+                let items = vec![
+                    fly::MItem::new(tf!("Безопасно извлечь {}", "Safely remove {}", ja: "{} を安全に取り出す", pt: "Remover {} com segurança", zh: "安全卸载 {}", d.title())),
+                ];
+                fly::menu_over(cx, r.top, None, items, move |_| unsafe { hotplug::eject(&d) });
             } else if i != NONE {
                 let cx = r.left + cell_x(i - 1) + cell / 2;
                 app_menu_at(hwnd, i, Some((cx, r.top)), true, None);
@@ -1424,7 +1546,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 })
                 .collect();
             DragFinish(hd);
-            let i = hit(hwnd, pt.x);
+            let i = match hit(hwnd, pt.x) {
+                d if is_dev(d) => NONE, // a drive's cell takes no drop
+                x => x,
+            };
             note(&format!("legacy cell={i} files={files:?}"));
             if repeat(i, &files) {
                 return 0;

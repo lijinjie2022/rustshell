@@ -36,7 +36,7 @@ thread_local! {
 /// The letters of the bar's own menu titles: this shell's UI face - not the system's menu face, so the row reads as part of the
 /// bar and not as a Windows menu - at the size of the menus it opens. That size is the system's menu font's own, as Windows
 /// gives it to a Mac's bar too, unless the settings pin one (Style::menu_pt, "菜单字号").
-unsafe fn title_font() -> HFONT {
+pub(crate) unsafe fn title_font() -> HFONT {
     let key = key_of((SCALE.get().to_bits(), fly::menu_px(), ui_face()));
     let (held, k) = TITLE.get();
     if k == key && !held.is_null() {

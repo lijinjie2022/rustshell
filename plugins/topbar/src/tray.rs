@@ -198,7 +198,11 @@ pub(crate) unsafe fn tray_click(t: (HWND, u32, u32, u32), left: bool) {
 /// Indices into TAPPS of the icons kept on the bar; the rest live in the chevron flyout.
 pub(crate) fn bar_idx() -> Vec<usize> {
     let shown = SHOWN.with_borrow(|s| s.clone());
-    TAPPS.with_borrow(|t| t.iter().enumerate().filter(|(_, x)| !x.hidden && shown.as_ref().is_some_and(|s| s.contains(&x.key))).map(|(i, _)| i).collect())
+    // the hot-plug icon is the bar's own, not an app's, and it is on the bar whenever a drive is plugged in: a device the user
+    // cannot see is a device they pull out with the writes still in flight (#dock)
+    TAPPS.with_borrow(|t| {
+        t.iter().enumerate().filter(|(_, x)| !x.hidden && (x.key == hotplug::KEY || shown.as_ref().is_some_and(|s| s.contains(&x.key)))).map(|(i, _)| i).collect()
+    })
 }
 /// Bar slots of the tray: the chevron plus the icons kept on the bar.
 pub(crate) fn tray_count() -> usize {

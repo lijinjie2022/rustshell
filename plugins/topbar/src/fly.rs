@@ -961,7 +961,7 @@ fn size(k: Kind) -> (i32, i32) {
         Kind::Cal => (330, CAL_H + NOTES_H),
         Kind::Wifi => (360, wifi_rows().2),
         Kind::Start => (800, 640),
-        Kind::Menu => (MW, menu_rows().1),
+        Kind::Menu => (MENU_W.get(), menu_rows().1),
     }
 }
 
@@ -1302,7 +1302,10 @@ thread_local! {
     static MHEAD: RefCell<Option<(HICON, &'static str, String, String)>> = const { RefCell::new(None) }; // icon (or a glyph when null), title, subtitle
     static MPICK: RefCell<Option<Pick>> = const { RefCell::new(None) };
 }
-const MW: i32 = 272; // menu width
+const MW: i32 = 272; // the widest a menu gets, and the fixed width of one that carries a header
+/// The width the open menu stands at, in logical px (`MW` when it carries a header). A menu that answers a dock cell or a
+/// right click holds two or three short rows, and the fixed width left most of its card empty.
+thread_local! { static MENU_W: Cell<i32> = const { Cell::new(MW) }; }
 // A menu that answers a Windows app's own menu wears that app's letters, so its rows are the height a Windows menu gives
 // them (12 px letters in a 25 px row at 100 %), not the roomier rows of this shell's own panels. The size of those letters
 // follows the system's menu font unless the settings pin one (Style::menu_pt).
@@ -1346,7 +1349,10 @@ pub fn menu(cx: i32, head: Option<(HICON, &'static str, String, String)>, items:
     MITEMS.set(items);
     MHEAD.set(head);
     MPICK.set(Some(Box::new(pick)));
-    MENU_X.set(if vert() { cx } else { cx - sc(MW) / 2 }); // along a side bar it holds the anchor y
+    // after the rows are in place: the width is measured from them
+    let w = fit_w(MHEAD.with_borrow(|h| h.is_some()));
+    MENU_W.set(w);
+    MENU_X.set(if vert() { cx } else { cx - sc(w) / 2 }); // along a side bar it holds the anchor y
     toggle(Kind::Menu);
 }
 
@@ -1361,7 +1367,10 @@ pub fn menu_over(cx: i32, bottom: i32, head: Option<(HICON, &'static str, String
     MITEMS.set(items);
     MHEAD.set(head);
     MPICK.set(Some(Box::new(pick)));
-    MENU_X.set(if vert() { cx } else { cx - sc(MW) / 2 });
+    // after the rows are in place: the width is measured from them
+    let w = fit_w(MHEAD.with_borrow(|h| h.is_some()));
+    MENU_W.set(w);
+    MENU_X.set(if vert() { cx } else { cx - sc(w) / 2 });
     toggle(Kind::Menu);
 }
 
@@ -1377,6 +1386,7 @@ pub fn menu_on(cx: i32, frame: (i32, i32, i32, i32, bool), head: Option<(HICON, 
     MITEMS.set(items);
     MHEAD.set(head);
     MPICK.set(Some(Box::new(pick)));
+    MENU_W.set(fit_w(MHEAD.with_borrow(|h| h.is_some())));
     MENU_X.set(cx);
     toggle(Kind::Menu);
 }
@@ -1392,6 +1402,7 @@ pub fn menu_at(x: i32, head: Option<(HICON, &'static str, String, String)>, item
     MITEMS.set(items);
     MHEAD.set(head);
     MPICK.set(Some(Box::new(pick)));
+    MENU_W.set(fit_w(MHEAD.with_borrow(|h| h.is_some())));
     MENU_X.set(x); // the left edge along a horizontal bar, the anchor y along a side bar
     toggle(Kind::Menu);
 }
@@ -1426,6 +1437,46 @@ unsafe fn menu_font() -> HFONT {
     }
     MFONT.set((f, key));
     f
+}
+
+/// The width the menu being opened needs for its rows, in logical px: the widest row's label and accelerator plus the air that
+/// row keeps around them, so a menu of one short row no longer stands in a slab of empty card. A menu with a header (an app's
+/// own menu, whose header carries its name and what is open) keeps the fixed width, and no menu grows past it.
+fn fit_w(head: bool) -> i32 {
+    if head {
+        return MW;
+    }
+    let need = unsafe {
+        let dc = CreateCompatibleDC(null_mut());
+        let f = menu_font();
+        let mut widest = 0; // the letters of the widest row, accelerator included
+        MITEMS.with_borrow(|m| {
+            for it in m {
+                if it.label.is_empty() {
+                    continue; // a line that carries nothing but a rule
+                }
+                let mut r = text_size(dc, f, &it.label).0;
+                if !it.hint.is_empty() {
+                    r += text_size(dc, f, &it.hint).0 + sc(28); // the accelerator, and the air before it
+                }
+                if !it.icon.is_null() {
+                    r += sc(26);
+                }
+                if it.swatch != u32::MAX {
+                    r += sc(28);
+                }
+                if it.on {
+                    r += sc(18); // the dot of the current choice
+                }
+                widest = widest.max(r);
+            }
+        });
+        DeleteDC(dc);
+        // the air a row keeps on both sides, back to logical px, and the slack a row wants where GDI's measure and its
+        // drawing part company by a pixel or two (a mixed Latin-CJK label did, and came out with an ellipsis)
+        ((widest + sc(40)) as f32 / SCALE.get()).ceil() as i32 + 6
+    };
+    need.clamp(150, 360)
 }
 
 /// (top, bottom) of each menu item in logical px, and the panel height.
@@ -1491,7 +1542,11 @@ fn context_menu_in(frame: Option<(i32, i32, i32, i32, bool)>, x: i32) {
     if let Some(f) = frame {
         menu_on(f.0 + x, f, None, items, pick);
     } else {
-        menu(x, None, items, pick);
+        // `x` is a client x of the bar, and the bar's window is the pill, not the screen: the menu is placed in screen
+        // coordinates like every other flyout, so the pill's own left edge has to be added (along a side bar the bar's
+        // window does run the height of the screen, and the anchor is a screen y already)
+        let left = if vert() { 0 } else { unsafe { crate::bar_x_w().0 } };
+        menu(left + x, None, items, pick);
     }
 }
 

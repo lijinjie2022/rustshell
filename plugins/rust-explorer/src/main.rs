@@ -1199,9 +1199,9 @@ fn desktop_row_spacing(height: i32, desired: i32) -> i32 {
 }
 fn set_desktop_spacing(list: HWND) -> bool {
     let scale = desktop_scale() as i32;
-    // 98 rather than 96: the name sits 2 px lower than the control would put it (DESK_TEXT_DROP), so the cell has to be two
+    // 100 rather than 96: the name sits 4 px lower than the control would put it (DESK_TEXT_DROP), so the cell has to be those
     // pixels taller or a two-line name runs into the next row's icon
-    let (cx, desired_cy) = ((88 * scale + 50) / 100, (98 * scale + 50) / 100);
+    let (cx, desired_cy) = ((88 * scale + 50) / 100, (100 * scale + 50) / 100);
     // the list spans every monitor (#125): rows are fitted to the primary monitor's free height, where desk::Grid starts
     let height = (unsafe { GetSystemMetrics(SM_CYSCREEN) }) - desk_top() - desk_bottom();
     let cy = desktop_row_spacing(height, ui::sc(desired_cy));
@@ -1567,7 +1567,7 @@ unsafe fn bg_menu_at(h: HWND, special: Option<&str>) {
             Some(CP) => { sh::invoke_verb(h as *mut std::ffi::c_void, CP, "properties"); } // Control Panel: its own sheet
             _ => properties(&dir),
         },
-        60..=66 => { if desk::fence_cmd(h, id) { return; } } // the boxes: new, sort, show/hide, tidy, add, rename, remove
+        60..=67 => { if desk::fence_cmd(h, id) { return; } } // the boxes: new, sort, show/hide, roll all up, tidy, add, rename, remove
         _ => {}
     }
     if id != 0 { reload(h); }
@@ -3731,6 +3731,9 @@ mod desk {
         let (g, old) = (Grid::of(list), saved());
         // no file yet: the first layout sorts the desktop into boxes (the file is then written, so this happens once)
         fences_init();
+        // the boxes belong to a screen of a certain size: after a monitor came or went, the pass that follows puts them
+        // back where they stood on this one, or fits them inside a screen they have never stood on
+        fence_monitors(list);
         let boxes = !bare(); // a bare desktop draws no boxes and keeps every icon on its own cell
         if boxes && !fence_file().exists() { fence_classify(&names, list); }
         // a bare desktop is packed once into a tidy grid: the cells the boxes held leave a ragged field behind
@@ -4061,48 +4064,259 @@ mod desk {
         unsafe { save(list) };
     }
 
+    /// One box as the file keeps it.
+    fn fence_text(f: &Fence) -> String {
+        format!("F4\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", f.name, f.x, f.y, f.w, f.h, f.op, f.fold as i32, f.items.join("\u{1}"))
+    }
+
     fn fence_save() {
         let mut s = format!("G\t{}\n", FGAP.get());
-        FENCES.with(|v| for f in v.borrow().iter() {
-            s.push_str(&format!("F4\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", f.name, f.x, f.y, f.w, f.h, f.op, f.fold as i32, f.items.join("\u{1}")));
-        });
+        FENCES.with(|v| for f in v.borrow().iter() { s.push_str(&fence_text(f)); });
         let p = fence_file();
         let _ = fs::create_dir_all(p.parent().unwrap_or(&p));
         let _ = fs::write(p, s);
     }
 
+    /// One line of a fence file, in any of the versions it has had.
+    fn fence_parse(l: &str) -> Option<Fence> {
+        let p: Vec<&str> = l.split('\t').collect();
+        if p.is_empty() || p[0] == "G" || p[0] == "M" || p[0] == "C" || p.len() < 6 { return None; }
+        // F2 stores pixels; an older "F" line stores icon cells (75 x 79), converted once here
+        let (x, y) = match p[0] {
+            "F4" | "F3" | "F2" => (p[2].parse::<i32>().ok()?, p[3].parse::<i32>().ok()?),
+            "F" => (p[2].parse::<i32>().ok()? * 75, p[3].parse::<i32>().ok()? * 79),
+            _ => return None,
+        };
+        // F3 carries the box's own glass opacity, F4 also whether it is rolled up; older lines get the defaults
+        let (op, fold, items) = match p[0] {
+            "F4" => (p[6].parse::<i32>().ok().unwrap_or(40).clamp(0, 100), p.get(7).is_some_and(|v| *v == "1"), p.get(8)),
+            "F3" => (p[6].parse::<i32>().ok().unwrap_or(40).clamp(0, 100), false, p.get(7)),
+            _ => (40, false, p.get(6)),
+        };
+        Some(Fence {
+            name: p[1].to_string(),
+            x: x.max(0), y: y.max(0),
+            w: p[4].parse::<i32>().ok()?.clamp(2, 12), h: p[5].parse::<i32>().ok()?.clamp(2, 24),
+            op, fold,
+            items: items.map(|s| s.split('\u{1}').filter(|x| !x.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
+            scroll: 0,
+        })
+    }
+
     fn fence_read() -> Vec<Fence> {
         fs::read_to_string(fence_file()).unwrap_or_default().lines().filter_map(|l| {
             let p: Vec<&str> = l.split('\t').collect();
-            if p.len() < 2 { return None; }
             // the gap is one rule for every box, so it has a line of its own
-            if p[0] == "G" {
-                if let Ok(v) = p[1].parse::<i32>() { FGAP.set(v.clamp(0, 20)); }
+            if p.first() == Some(&"G") {
+                if let Some(v) = p.get(1).and_then(|v| v.parse::<i32>().ok()) { FGAP.set(v.clamp(0, 20)); }
                 return None;
             }
-            if p.len() < 6 { return None; }
-            // F2 stores pixels; an older "F" line stores icon cells (75 x 79), converted once here
-            let (x, y) = match p[0] {
-                "F4" | "F3" | "F2" => (p[2].parse::<i32>().ok()?, p[3].parse::<i32>().ok()?),
-                "F" => (p[2].parse::<i32>().ok()? * 75, p[3].parse::<i32>().ok()? * 79),
-                _ => return None,
-            };
-            // F3 carries the box's own glass opacity, F4 also whether it is rolled up; older lines get the defaults
-            let (op, fold, items) = match p[0] {
-                "F4" => (p[6].parse::<i32>().ok().unwrap_or(40).clamp(0, 100), p.get(7).is_some_and(|v| *v == "1"), p.get(8)),
-                "F3" => (p[6].parse::<i32>().ok().unwrap_or(40).clamp(0, 100), false, p.get(7)),
-                _ => (40, false, p.get(6)),
-            };
-            Some(Fence {
-                name: p[1].to_string(),
-                x: x.max(0), y: y.max(0),
-                w: p[4].parse::<i32>().ok()?.clamp(2, 12), h: p[5].parse::<i32>().ok()?.clamp(2, 24),
-                op, fold,
-                items: items.map(|s| s.split('\u{1}').filter(|x| !x.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
-                scroll: 0,
-            })
+            fence_parse(l)
         }).collect()
     }
+
+    // ---------- the desk on more than one screen ----------
+    //
+    // A box is stored in the primary monitor's own icon pixels, so a screen taking over from a bigger one (a laptop
+    // after the 4K it was docked to) leaves every box past its right or bottom edge: unreachable, and the icon list is
+    // dragged out with them. What a screen held is written down when the desk leaves it, keyed by that screen's own size,
+    // so the boxes go back where they stood when it comes back — and a screen they have never stood on has them fitted
+    // inside it.
+
+    fn mon_file() -> PathBuf { fence_file().with_file_name("desktop-fences-monitors.txt") }
+
+    /// The primary monitor's size, which is what a set of box positions belongs to.
+    fn mon_now() -> String {
+        let (.., sw, sh) = primary();
+        format!("{sw}x{sh}")
+    }
+
+    fn mon_read() -> (String, Vec<(String, Vec<Fence>)>) {
+        let mut cur = String::new();
+        let mut out: Vec<(String, Vec<Fence>)> = Vec::new();
+        for l in fs::read_to_string(mon_file()).unwrap_or_default().lines() {
+            let p: Vec<&str> = l.split('\t').collect();
+            match p.first().copied() {
+                Some("C") if p.len() > 1 => cur = p[1].to_string(),
+                Some("M") if p.len() > 1 => out.push((p[1].to_string(), vec![])),
+                _ => {
+                    if let Some(f) = fence_parse(l) {
+                        if let Some(last) = out.last_mut() { last.1.push(f); }
+                    }
+                }
+            }
+        }
+        (cur, out)
+    }
+
+    fn mon_write(cur: &str, blocks: &[(String, Vec<Fence>)]) {
+        let mut s = format!("C\t{cur}\n");
+        for (k, v) in blocks {
+            s.push_str(&format!("M\t{k}\n"));
+            for f in v { s.push_str(&fence_text(f)); }
+        }
+        let p = mon_file();
+        let _ = fs::create_dir_all(p.parent().unwrap_or(&p));
+        let _ = fs::write(p, s);
+    }
+
+    /// The boxes as they stand, without their members: a screen's memory of where the boxes stood says nothing about
+    /// which icons were in them, so it does not carry that (the file stays a few lines a screen).
+    fn fence_snapshot() -> Vec<Fence> {
+        FENCES.with(|v| v.borrow().iter().map(|f| Fence { items: vec![], ..f.clone() }).collect())
+    }
+
+    /// A box's own rectangle in the icon area's pixels, whether or not it is being dragged.
+    fn fence_body(g: &Grid, f: &Fence) -> RECT {
+        RECT {
+            left: f.x - fence_pad(g), top: f.y,
+            right: f.x + f.w * g.cx, bottom: f.y + fence_draw_h(g, f),
+        }
+    }
+
+    /// Two boxes drawn over each other.
+    fn fence_hit(a: &RECT, b: &RECT) -> bool {
+        a.left < b.right && b.left < a.right && (a.top - ui::sc(6)) < b.bottom && (b.top - ui::sc(6)) < a.bottom
+    }
+
+    /// Fits every box inside the primary monitor's own icon area, shrinking one that is wider or taller than that screen
+    /// altogether (a box laid out on a 4K screen is 6 cells wide; a laptop screen holds fewer). true = something moved.
+    fn fence_fit_screen(list: HWND) -> bool {
+        if list.is_null() { return false; }
+        let g = Grid::of(list);
+        let (l, _top, r, b) = fence_area();
+        let l = l + fence_pad(&g);
+        let mut moved = false;
+        FENCES.with(|v| {
+            for f in v.borrow_mut().iter_mut() {
+                let w = f.w.min(((r - l) / g.cx.max(1)).clamp(2, 12));
+                if w != f.w { f.w = w; moved = true; }
+                // as many rows as still stand inside the screen from where the box starts
+                let mut h = f.h;
+                while h > 2 && f.y + fence_draw_h(&g, &Fence { h, ..f.clone() }) > b { h -= 1; }
+                if h != f.h { f.h = h; moved = true; }
+                let (x, y) = (f.x.clamp(l, (r - f.w * g.cx).max(l)), f.y);
+                if x != f.x { f.x = x; moved = true; }
+                let y = y.min((b - fence_draw_h(&g, f)).max(0));
+                if y != f.y { f.y = y; moved = true; }
+            }
+        });
+        moved
+    }
+
+    /// Brings the whole desk in on a screen smaller than the one the boxes were laid out on: every box moves by the same
+    /// amount, so the arrangement the user built (two columns, boxes stacked in pairs) survives, only pushed in.
+    fn fence_shift_screen(list: HWND) {
+        if list.is_null() { return; }
+        let g = Grid::of(list);
+        let (l, _top, r, b) = fence_area();
+        let (l, r) = (l + fence_pad(&g), r - ui::sc(2));
+        let bodies = FENCES.with(|v| v.borrow().iter().map(|f| fence_body(&g, f)).collect::<Vec<_>>());
+        if bodies.is_empty() { return; }
+        let u = bodies.iter().fold(RECT { left: i32::MAX, top: i32::MAX, right: i32::MIN, bottom: i32::MIN }, |a, q| RECT {
+            left: a.left.min(q.left), top: a.top.min(q.top), right: a.right.max(q.right), bottom: a.bottom.max(q.bottom),
+        });
+        let mut dx = if u.right > r { r - u.right } else { 0 };
+        if u.left + dx < l { dx += l - (u.left + dx); }
+        let mut dy = if u.bottom > b { b - u.bottom } else { 0 };
+        if u.top + dy < 0 { dy += 0 - (u.top + dy); }
+        if dx == 0 && dy == 0 { return; }
+        FENCES.with(|v| for f in v.borrow_mut().iter_mut() {
+            f.x = (f.x + dx).max(0);
+            f.y = (f.y + dy).max(0);
+        });
+    }
+
+    /// Gives every box its own place on the screen it came in to: one that is outside, or that would be drawn over
+    /// another, goes to the nearest clear spot (in whole cells) to where it was. Boxes already standing apart stay put,
+    /// so a screen change that only pushed one or two boxes in leaves the rest of the desk as the user left it.
+    fn fence_refit_screen(list: HWND) {
+        if list.is_null() { return; }
+        let g = Grid::of(list);
+        let (l, _top, r, b) = fence_area();
+        let pad = fence_pad(&g);
+        let l = l + pad;
+        let here: Vec<Fence> = FENCES.with(|v| v.borrow().clone());
+        let mut order: Vec<usize> = (0..here.len()).collect();
+        order.sort_by_key(|&k| (here[k].y, here[k].x)); // as the desk reads: top first, then left
+        let mut placed: Vec<RECT> = vec![];
+        for k in order {
+            let f = &here[k];
+            let me = fence_body(&g, f);
+            if me.left >= l - pad && me.right <= r && me.top >= 0 && me.bottom <= b && !placed.iter().any(|q| fence_hit(q, &me)) {
+                placed.push(me);
+                continue;
+            }
+            let (w, hh) = (f.w * g.cx, fence_draw_h(&g, f));
+            let mut best: Option<(i32, i32, i32)> = None;
+            let mut y = 0;
+            while y + hh <= b {
+                let mut x = l;
+                while x + w <= r {
+                    let q = RECT { left: x - pad, top: y, right: x + w, bottom: y + hh };
+                    if !placed.iter().any(|p| fence_hit(p, &q)) {
+                        let c = (x - f.x).abs() + (y - f.y).abs();
+                        if best.is_none_or(|b0| c < b0.2) { best = Some((x, y, c)); }
+                    }
+                    x += g.cx;
+                }
+                y += g.cy;
+            }
+            let (x, ny) = best.map(|b0| (b0.0, b0.1)).unwrap_or((l, f.y.min((b - hh).max(0))));
+            FENCES.with(|v| {
+                let mut bs = v.borrow_mut();
+                bs[k].x = x;
+                bs[k].y = ny;
+            });
+            placed.push(RECT { left: x - pad, top: ny, right: x + w, bottom: ny + hh });
+        }
+    }
+
+    /// Puts the boxes where they stood on this screen, or fits them on one they have never stood on. Called from every
+    /// layout pass: a plugged-out monitor is noticed the same way a resolution change is.
+    fn fence_monitors(list: HWND) {
+        if list.is_null() { return; }
+        let now = mon_now();
+        let (cur, mut all) = mon_read();
+        if cur.is_empty() {
+            // first sight of this desk: the boxes belong to the screen they are standing on now
+            fence_shift_screen(list);
+            if fence_fit_screen(list) { fence_refit_screen(list); }
+            mon_write(&now, &[(now.clone(), fence_snapshot())]);
+            fence_save();
+            return;
+        }
+        if cur == now {
+            if fence_fit_screen(list) {
+                fence_refit_screen(list);
+                fence_save();
+            }
+            return;
+        }
+        let here = FENCES.with(|v| v.borrow().clone());
+        all.retain(|(k, _)| *k != cur);
+        if !here.is_empty() { all.push((cur, fence_snapshot())); } // the screen that is leaving keeps the boxes' own place on it
+        if let Some(said) = all.iter().find(|(k, _)| *k == now).map(|(_, v)| v.clone()) {
+            FENCES.with(|v| {
+                for f in v.borrow_mut().iter_mut() {
+                    if let Some(s) = said.iter().find(|s| s.name == f.name) {
+                        f.x = s.x;
+                        f.y = s.y;
+                        f.w = s.w;
+                        f.h = s.h;
+                    }
+                }
+            });
+        }
+        // whatever that screen cannot hold (a box wider than the one it was laid out on) comes in, and gets its own place
+        fence_shift_screen(list);
+        if fence_fit_screen(list) { fence_refit_screen(list); }
+        all.retain(|(k, _)| *k != now);
+        all.push((now.clone(), fence_snapshot()));
+        mon_write(&now, &all);
+        fence_save();
+    }
+
 
     pub fn fences_init() {
         if FLOADED.replace(true) { return; }
@@ -4497,11 +4711,104 @@ mod desk {
         }
     }
 
+    /// The boxes that ride with the one at `i` when its own height changes: the ones stacked under it — their top edge
+    /// resting on its bottom edge, at the air the desk keeps between boxes, and across overlapping it — then the same
+    /// question asked again of each of those, so a whole column follows and not just the first box of it. A box counts
+    /// once, whatever its distance down the column. The chain is read off the outline the box had *before* the change
+    /// (`old`), because by now it has already taken its new height and the box under it is no longer resting on it.
+    /// Everything found moves by `dy`, and then closes up onto the box above it if the ride left it lapping over that
+    /// box's edge — a magnet pair placed by hand often laps a few pixels, which is invisible while the box above keeps
+    /// its rows and is not while it is rolled up to the bar. What comes back is the ground the column covered before and
+    /// after, for the desk to paint the wallpaper back on.
+    unsafe fn fence_follow(list: HWND, i: usize, dy: i32, old: Option<RECT>) -> Option<RECT> {
+        if dy == 0 {
+            return None;
+        }
+        let g = Grid::of(list);
+        let air = FGAP.get().clamp(0, 20) + ui::sc(6); // the air between boxes, and a little slack for a hand-placed one
+        let all = FENCES.with(|v| v.borrow().clone());
+        if all.len() < 2 {
+            return None;
+        }
+        let mut seen = vec![false; all.len()];
+        seen[i] = true;
+        let mut queue = vec![i];
+        let mut ride: Vec<(usize, usize, i32)> = Vec::new(); // each box that follows, the box it hangs under, and the
+                                                           // air the pair shows between its frames while both are open
+        while let Some(k) = queue.pop() {
+            let rk = if k == i { old.unwrap_or_else(|| fence_rect(list, &g, k, &all[k])) } else { fence_rect(list, &g, k, &all[k]) };
+            for (j, o) in all.iter().enumerate() {
+                if seen[j] {
+                    continue;
+                }
+                let rj = fence_rect(list, &g, j, o);
+                let drop = rj.top - rk.bottom; // its top against the bottom of the one above
+                // the same column, not a neighbour that merely brushes past: boxes are placed by hand, and two columns
+                // side by side can miss each other by a few pixels (a frame is even drawn a little wide on its left),
+                // so the two have to share at least half an icon cell across before one counts as under the other
+                let across = rj.right.min(rk.right) - rj.left.max(rk.left);
+                // under it: it starts at or below the top of the one above, reaches further down than it, and its own top
+                // does not stand more than half a row off that bottom edge — a hand-placed magnet pair often laps a few
+                // pixels over it rather than sitting exactly on the line, so a little overlap counts as "on edge" too
+                if across < g.cx / 2 || rj.top < rk.top || rj.bottom <= rk.bottom || drop > air || drop < -(g.cy / 2) {
+                    continue;
+                }
+                seen[j] = true;
+                queue.push(j);
+                // the air the two frames show: each is painted an inset inside its own outline, so the outlines' own
+                // distance says nothing on its own
+                ride.push((j, k, (rj.top - rk.bottom + ui::sc(3) * 2).max(0)));
+            }
+        }
+        if ride.is_empty() {
+            return None;
+        }
+        // where the column stood, and where it stands after the move: the desk repaints that whole band
+        let mut u: Option<RECT> = None;
+        let mut grow = |u: &mut Option<RECT>, r: RECT| {
+            *u = Some(match *u {
+                None => r,
+                Some(o) => RECT { left: o.left.min(r.left), top: o.top.min(r.top), right: o.right.max(r.right), bottom: o.bottom.max(r.bottom) },
+            })
+        };
+        for &(j, k, air_vis) in &ride {
+            // a box rolled up is only its band, so the outline it is drawn with is the one that matters here
+            let before = fence_rect(list, &g, j, &all[j]);
+            let floor = FENCES.with(|v| v.borrow().get(k).map(|f| fence_rect(list, &g, k, f).bottom)).unwrap_or(0);
+            // the pair keeps its own air: the one the two frames showed while both were open, stood off the upper
+            // outline's bottom by the lower one's own inset. Ridden plainly, a pair that laps a few pixels lands with its
+            // band over the bar above; landed on the edge itself, it leaves twice the inset as slack — neither is the
+            // air it had, and the air it had is what the user sees as the magnet's own spacing.
+            let line = floor + air_vis - ui::sc(3) * 2;
+            let mut y = (all[j].y + dy).max(0);
+            let mut after = { let p = Fence { y, ..all[j].clone() }; fence_rect(list, &g, j, &p) };
+            // settle it onto that line; a box landing near the top of the screen is drawn a little taller (it reaches up
+            // under the bar), so the answer is taken twice rather than assumed
+            for _ in 0..3 {
+                let d = line - after.top;
+                if d == 0 {
+                    break;
+                }
+                let ny = (y + d).max(0);
+                if ny == y {
+                    break;
+                }
+                y = ny;
+                after = { let p = Fence { y, ..all[j].clone() }; fence_rect(list, &g, j, &p) };
+            }
+            grow(&mut u, before);
+            grow(&mut u, after);
+            FENCES.with(|v| if let Some(f) = v.borrow_mut().get_mut(j) { f.y = y; });
+        }
+        u
+    }
+
     /// Rolls a box up to its title bar, or down again (a double click on the band). A rolled-up box keeps its members:
     /// their icons leave the screen but stay in the file, so unrolling puts them back on the same cells.
     unsafe fn fence_fold(list: HWND, i: usize) {
         let g = Grid::of(list);
         let before = FENCES.with(|v| v.borrow().get(i).map(|f| fence_rect(list, &g, i, f)));
+        let was = FENCES.with(|v| v.borrow().get(i).map(|f| fence_draw_h(&g, f))).unwrap_or(0);
         let Some(folded) = FENCES.with(|v| {
             let mut b = v.borrow_mut();
             let f = b.get_mut(i)?;
@@ -4509,6 +4816,10 @@ mod desk {
             Some(f.fold)
         }) else { return };
         if folded { FENCES.with(|v| if let Some(f) = v.borrow_mut().get_mut(i) { f.scroll = 0; }); }
+        let now = FENCES.with(|v| v.borrow().get(i).map(|f| fence_draw_h(&g, f))).unwrap_or(was);
+        // the boxes snapped under it come up with it, and go back down when it opens: two boxes held edge to edge stay
+        // edge to edge instead of the roll leaving a hole the size of the rows it took away
+        let rode = fence_follow(list, i, now - was, before);
         fence_save();
         relayout(list);
         deselect_hidden(list); // the icons are off the screen now: nothing may stay chosen behind it
@@ -4518,11 +4829,62 @@ mod desk {
         if let Some(a) = before {
             let after = FENCES.with(|v| v.borrow().get(i).map(|f| fence_rect(list, &g, i, f)));
             let b = after.unwrap_or(a);
-            let u = RECT {
+            let mut u = RECT {
                 left: a.left.min(b.left) - ui::sc(8), top: a.top.min(b.top) - ui::sc(8),
                 right: a.right.max(b.right) + ui::sc(8), bottom: a.bottom.max(b.bottom) + ui::sc(8),
             };
+            if let Some(r) = rode {
+                u = RECT {
+                    left: u.left.min(r.left) - ui::sc(8), top: u.top.min(r.top) - ui::sc(8),
+                    right: u.right.max(r.right) + ui::sc(8), bottom: u.bottom.max(r.bottom) + ui::sc(8),
+                };
+            }
             fence_backdrop(list, u);
+        }
+    }
+
+    /// Rolls every box up — or opens every one — in a single pass, from the desk's own menu: a desk full of boxes then
+    /// reads as a list of its titles, and comes back exactly as it was. The boxes chained under a box ride it the way the
+    /// single box's roll does, top first, so a column closes without leaving a hole, and the whole ground the boxes gave
+    /// away is handed back to the wallpaper once rather than a box at a time.
+    unsafe fn fence_fold_all(list: HWND, want: bool) {
+        let g = Grid::of(list);
+        let mut order: Vec<usize> = (0..FENCES.with(|v| v.borrow().len())).collect();
+        order.sort_by_key(|&k| FENCES.with(|v| v.borrow().get(k).map(|f| f.y).unwrap_or(0)));
+        let mut u: Option<RECT> = None;
+        let mut any = false;
+        for i in order {
+            let Some((before, was)) = FENCES.with(|v| v.borrow().get(i).map(|f| (fence_rect(list, &g, i, f), fence_draw_h(&g, f)))) else { continue };
+            FENCES.with(|v| if let Some(f) = v.borrow_mut().get_mut(i) {
+                f.fold = want;
+                if want { f.scroll = 0; }
+            });
+            let now = FENCES.with(|v| v.borrow().get(i).map(|f| fence_draw_h(&g, f))).unwrap_or(was);
+            if now == was { continue; } // already the way the menu asked for
+            any = true;
+            let rode = fence_follow(list, i, now - was, Some(before));
+            let after = FENCES.with(|v| v.borrow().get(i).map(|f| fence_rect(list, &g, i, f))).unwrap_or(before);
+            let mut r = RECT {
+                left: before.left.min(after.left), top: before.top.min(after.top),
+                right: before.right.max(after.right), bottom: before.bottom.max(after.bottom),
+            };
+            if let Some(q) = rode {
+                r = RECT { left: r.left.min(q.left), top: r.top.min(q.top), right: r.right.max(q.right), bottom: r.bottom.max(q.bottom) };
+            }
+            u = Some(match u {
+                None => r,
+                Some(a) => RECT { left: a.left.min(r.left), top: a.top.min(r.top), right: a.right.max(r.right), bottom: a.bottom.max(r.bottom) },
+            });
+        }
+        if !any { return; }
+        fence_save();
+        relayout(list);
+        deselect_hidden(list); // rolled up, their icons are off the screen: nothing may stay chosen behind it
+        InvalidateRect(list, ptr::null(), 1);
+        fence_invalidate();
+        if let Some(r) = u {
+            let m = ui::sc(8);
+            fence_backdrop(list, RECT { left: r.left - m, top: r.top - m, right: r.right + m, bottom: r.bottom + m });
         }
     }
 
@@ -5406,6 +5768,15 @@ mod desk {
         menu::item(f, 61, "\u{E80A}", t!("Разложить по группам", "Sort into groups", ja: "グループに整理", pt: "Organizar em grupos", zh: "自动整理"), false);
         // the boxes on or off: off leaves plain icons on the wallpaper, the groups wait in the file
         menu::item(f, 66, "\u{E7B8}", t!("Показывать группы", "Show group boxes", ja: "グループ枠を表示", pt: "Mostrar grupos", zh: "显示分类框"), !bare());
+        // every box at once: rolled up, a desk full of boxes reads as a list of its titles, and one click brings them back
+        let boxes = FENCES.with(|v| v.borrow().len());
+        let open = FENCES.with(|v| v.borrow().iter().any(|f| !f.fold));
+        let (glyph, lbl) = if open {
+            ("\u{E70D}", t!("Свернуть все группы", "Roll up every group", ja: "すべてのグループを折りたたむ", pt: "Recolher todos os grupos", zh: "收起全部分组"))
+        } else {
+            ("\u{E70E}", t!("Развернуть все группы", "Open every group", ja: "すべてのグループを展開", pt: "Expandir todos os grupos", zh: "展开全部分组"))
+        };
+        if boxes > 0 { menu::item(f, 67, glyph, lbl, false); } else { menu::item_off(f, 67, glyph, lbl); }
         menu::sep(f);
         let tail = [
             (65usize, "\u{E8EF}", t!("Упорядочить значки", "Tidy icons", ja: "アイコンを整列", pt: "Organizar ícones", zh: "排列图标")),
@@ -5442,6 +5813,7 @@ mod desk {
                 fence_save();
             }
             61 => fence_classify(&fence_names(), list),
+            67 => fence_fold_all(list, FENCES.with(|v| v.borrow().iter().any(|f| !f.fold))),
             66 => {
                 // the boxes step aside (or come back): the icons keep their cells, the groups wait in the file
                 set_bare(!bare());
@@ -6227,7 +6599,7 @@ unsafe extern "system" fn edit_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
 /// cells, the hover copy, the drop targets and renaming stay exactly as they were.
 /// How far below the control's own label rect the desktop's names are painted: the two pixels of air between an icon and the
 /// name under it that the boxes were short of.
-const DESK_TEXT_DROP: i32 = 2;
+const DESK_TEXT_DROP: i32 = 4;
 
 unsafe fn desk_item(cd: &NMLVCUSTOMDRAW) -> LRESULT {
     let list = cd.nmcd.hdr.hwndFrom;
@@ -6594,6 +6966,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     let (vx, vy, vw, vh) = virt();
                     SetWindowPos(h, HWND_BOTTOM, vx, vy, vw, vh, SWP_NOACTIVATE); // WM_SIZE lays out
                     InvalidateRect(h, ptr::null(), 1);
+                    // and once more after the list has its own size: that is when the boxes learn which screen they are
+                    // on (a 4K screen unplugged leaves them past the laptop's edge, and the desk would hang on them)
+                    SetTimer(h, 9, 700, None);
                 } else if wp == SPI_SETDESKWALLPAPER as usize {
                     follow_wallpaper(h);
                 } else if wp == SPI_SETWORKAREA as usize {

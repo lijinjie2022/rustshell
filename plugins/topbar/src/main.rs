@@ -26,6 +26,7 @@ mod hist;
 mod fly;
 mod quick;
 mod tray;
+mod hotplug; // the hot-plug icon: the USB sticks and cards in the tray, and taking them out safely
 mod status;
 mod run;
 mod shot;
@@ -312,6 +313,7 @@ const SYS_END: i32 = 2; // air after the last icon, inside the pill
 const CLOCK_PAD: i32 = 8; // air on each side of the clock block
 const CLOCK_GAP: i32 = 7; // air between the time and the date, now that the two stand in one row
 const CLOCK_MIN: i32 = 72; // a short date ("1/1/2026") must not make the block hug its edges
+const CLOCK_MARK_PX: i32 = 11; // the 上午/下午 marker's own size, one step down from the digits and in the regular weight
 const SYS_GRP: i32 = -11; // hover key of the one pill around wifi + volume + battery (they open the same panel)
 const WIN_START: u32 = WM_APP + 10; // posted by the keyboard hook: Win key pressed alone
 const ALT_TAB: u32 = WM_APP + 11; // posted by the keyboard hook: Alt+Tab (wp 1 = Shift held: backwards)
@@ -319,6 +321,7 @@ const ALT_UP: u32 = WM_APP + 12; // posted by the keyboard hook: Alt released wh
 static SWITCHING: AtomicBool = AtomicBool::new(false); // Alt+Tab switcher open (the hook thread reads it)
 static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 static DESK_HIDE: AtomicBool = AtomicBool::new(false); // the desktop in front and the pointer away from the bar for 2 s
+static MAX_HIDE: AtomicBool = AtomicBool::new(false); // the macOS look: a maximized window fills the screen, the bar is away over it
 static WIN_ALONE: AtomicBool = AtomicBool::new(false);
 static BAR: AtomicIsize = AtomicIsize::new(0); // the bar window, for the hook thread
 static BAR_WANT: AtomicIsize = AtomicIsize::new(0); // what the row needed at the last place(): another number means another width
@@ -537,13 +540,56 @@ unsafe fn text_size(dc: HDC, f: HFONT, s: &str) -> (i32, i32) {
 /// them. They stand in one row, so the cell is as wide as both together — that is what lets the bar be a thin strip.
 fn clock_w() -> i32 {
     unsafe {
-        let [_, f_small, _, f_bold] = bar_fonts();
+        let [_, f_small, _, f_bold, f_mark] = bar_fonts();
         let dc = CreateCompatibleDC(null_mut());
         let (tm, dt) = clock_texts();
-        let w = clock_cell_w(text_size(dc, f_bold, &tm).0, text_size(dc, f_small, &dt).0);
+        let tw: i32 = clock_pieces(&tm).iter().map(|(s, mark)| text_size(dc, if *mark { f_mark } else { f_bold }, s).0).sum();
+        let w = clock_cell_w(tw, text_size(dc, f_small, &dt).0);
         DeleteDC(dc);
         w
     }
+}
+/// The time cut into the pieces the bar paints: the digits in the time's own face, and the locale's morning/afternoon marker
+/// in a face a size down (`true`), because at the time's size a CJK marker's ink stands taller than the digits beside it and
+/// the pair then read as two sizes. A 24-hour locale has one piece and nothing changes for it.
+pub(crate) fn clock_pieces(tm: &str) -> Vec<(String, bool)> {
+    let markers = unsafe { day_markers_of(0x0400) }; // LOCALE_USER_DEFAULT
+    let range = markers.iter().filter(|m| !m.is_empty() && m.chars().any(|c| c as u32 >= 0x2E80)).find_map(|m| {
+        if tm.starts_with(m.as_str()) {
+            Some((0, m.len())) // `下午11:36`
+        } else if tm.ends_with(m.as_str()) {
+            Some((tm.len() - m.len(), tm.len())) // `11:36 PM`
+        } else {
+            None
+        }
+    });
+    match range {
+        Some((a, b)) => {
+            let mut out = Vec::new();
+            if a > 0 {
+                out.push((tm[..a].to_string(), false));
+            }
+            out.push((tm[a..b].to_string(), true));
+            if b < tm.len() {
+                out.push((tm[b..].to_string(), false));
+            }
+            out
+        }
+        None => vec![(tm.to_string(), false)],
+    }
+}
+/// The locale's two day markers (LOCALE_S1159 / LOCALE_S2359: `上午`/`下午`, `AM`/`PM`), the strings its short time is glued
+/// from.
+unsafe fn day_markers_of(locale: u32) -> [String; 2] {
+    let mut out = [String::new(), String::new()];
+    for (i, kind) in [0x28u32, 0x29].into_iter().enumerate() {
+        let mut buf = [0u16; 16];
+        let n = GetLocaleInfoW(locale, kind, buf.as_mut_ptr(), buf.len() as i32);
+        if n > 1 {
+            out[i] = String::from_utf16_lossy(&buf[..n as usize - 1]);
+        }
+    }
+    out
 }
 /// The cell of the clock: the time, the air between, the date, and the same air on both outsides.
 fn clock_cell_w(tw: i32, dw: i32) -> i32 {
@@ -671,15 +717,22 @@ unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
             let i = cell_at(lp);
-            let ti = over_idx().get(i.max(0) as usize).and_then(|&k| TAPPS.with_borrow(|t| t.get(k).map(|x| ((x.hwnd, x.uid, x.cb, x.ver), x.key.clone()))));
-            if let (true, Some((t, key))) = (i >= 0, ti) {
-                if msg == WM_MBUTTONDOWN {
+            let ti = over_idx().get(i.max(0) as usize).and_then(|&k| TAPPS.with_borrow(|t| t.get(k).map(|x| (x.hwnd, x.uid, x.cb, x.ver, x.key.clone()))));
+            if let (true, Some((hw, uid, cb, ver, key))) = (i >= 0, ti) {
+                if key == hotplug::KEY {
+                    // the bar's own hot-plug icon: the list opens beside the flyout, which steps aside first
+                    let mut r: RECT = zeroed();
+                    GetWindowRect(hwnd, &mut r);
+                    ShowWindow(hwnd, SW_HIDE);
+                    InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
+                    hotplug::menu((r.left + r.right) / 2);
+                } else if msg == WM_MBUTTONDOWN {
                     toggle_shown(&key);
                     InvalidateRect(hwnd, null(), 0);
                 } else {
                     ShowWindow(hwnd, SW_HIDE);
                     InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0); // the bar's chevron turns with it
-                    tray_click(t, msg == WM_LBUTTONDOWN);
+                    tray_click((hw, uid, cb, ver), msg == WM_LBUTTONDOWN);
                 }
             }
             0
@@ -1163,7 +1216,9 @@ unsafe fn hide_taskbar_if_shown() {
 /// The strip the work area keeps for the bar above it, 0 when nothing stands in the way of a maximized window: the dock and
 /// a bar that hides itself both leave the whole screen to the window.
 fn strip_of() -> i32 {
-    if dock() || i18n::style::autohide() {
+    // the macOS look: the bar is a floating pill and reserves nothing, so a maximized window reaches the screen's top edge
+    // and the bar slides away over it (the "hide on maximize" the macOS look wants, without turning on auto-hide)
+    if dock() || i18n::style::autohide() || (style().mac_like() && !vert()) {
         0
     } else {
         bar_h()
@@ -2756,6 +2811,11 @@ struct Layout {
     x0: i32,      // first slot of the main group: Search, Task View, then Start (unless start_left) and apps
     bw: i32,
     gap: i32,
+    // The boxes Search and Task View are given. An app button's slot is wide — the icon stands in the middle of it — and a row
+    // of those put the three icons further apart than the menu titles beside them; where the titles follow the icons (the macOS
+    // bar) these two boxes are cut down to the glyph and the air a title gets, so the whole left run reads as one row.
+    lead_w: i32,
+    lead_gap: i32,
     power: (i32, i32),
     apps: (i32, i32),
     sys: (i32, i32),
@@ -2878,6 +2938,18 @@ fn layout(w: i32) -> Layout {
         (((span + gap) / total_n.max(1)) - gap).clamp(sc(16), sc(44 + BAR_D[bar_class()]))
     };
     let group_n = total_n - i32::from(sl);
+    // Search's and Task View's boxes: a menu title's own air on each side of the glyph where the titles follow them, an app
+    // button's full slot everywhere else
+    // only the bar that keeps to Start, Search, Task View and the titles: the buttons it would otherwise hold are placed by an
+    // app slot's own pitch, and would be shoved under the titles by a narrower lead run
+    let tight = style().mac_like() && !vert() && menu_w > 0 && dockbar::wanted();
+    let (lead_w, lead_gap) = if tight { (sc(24), sc(9)) } else { (bw, gap) };
+    // The two lead boxes and the air between them; and the air between Start and the first of them. A button's slot already
+    // leaves its icon a wide padding on either side, so the tight run needs none of its own before Search — with the usual
+    // gap there the logo and the magnifier stood twice as far apart as the titles beside them.
+    let lead_run = if tight { LEAD * lead_w + (LEAD - 1) * lead_gap } else { LEAD * (bw + gap) };
+    let lead_head = if tight { -sc(5) } else { gap }; // a button's slot pads its icon so widely that the run needs a negative air
+                                                      // in front of Search to stand as close as the titles
     // centred in what the bar actually has to offer: everything left of the tray icons. Centring on the full width put the
     // group a tray-width too far right, with a wide gap on the left and none before the clock; and the row is measured with
     // every button it holds (open windows included), or the extra ones hang out to the right and it still looks off-centre.
@@ -2891,15 +2963,15 @@ fn layout(w: i32) -> Layout {
     let centered = free_l + (free_w - gw).max(0) / 2;
     let (start_left_x, left_min) = if sl {
         let sx = end_pad();
-        (sx, sx + bw + gap)
+        (sx, sx + bw + lead_head)
     } else {
         (0, end_pad())
     };
     let x0 = if i18n::style::align_left() || dockbar::wanted() { 0 } else { centered }.min(right_limit).max(left_min); // clear of Start when it is pinned left
-    let start_x = if sl { start_left_x } else { x0 + LEAD * (bw + gap) };
+    let start_x = if sl { start_left_x } else { x0 + lead_run + lead_head };
     // the macOS menu titles stand right after Start, as on a Mac (they take no slot: they are text, not buttons); with
     // Start pinned in the corner, Search and Task View stand between the two, so the titles follow them
-    let menu_x = if sl { x0 + LEAD * (bw + gap) } else { start_x + bw + gap };
+    let menu_x = if sl { x0 + lead_run + lead_gap } else { start_x + bw + lead_gap };
     // a window that paints its menu row inside itself keeps that row exactly where the app has it: the titles are shown
     // there, and what would stand over them - search, Task View, Start and the pins - steps aside while it is in front
     let aside = -sc(4000);
@@ -2912,7 +2984,7 @@ fn layout(w: i32) -> Layout {
     } else {
         (menu_x, menu_x + menubar::width())
     };
-    Layout { start_x, x0, bw, gap, power, apps, sys, wid, clock, menu }
+    Layout { start_x, x0, bw, gap, lead_w, lead_gap, power, apps, sys, wid, clock, menu }
 }
 
 unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
@@ -2993,11 +3065,11 @@ unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
         }
     }
     let search = l.x0;
-    if x >= search && x < search + l.bw {
+    if x >= search && x < search + l.lead_w {
         return SEARCH;
     }
-    let tv = l.x0 + l.bw + l.gap;
-    if x >= tv && x < tv + l.bw {
+    let tv = l.x0 + l.lead_w + l.lead_gap;
+    if x >= tv && x < tv + l.lead_w {
         return TASKVIEW;
     }
     NONE
@@ -3102,7 +3174,8 @@ unsafe fn bar_anim(hwnd: HWND) {
 
 unsafe fn bar_step(hwnd: HWND) {
     // hides for a fullscreen game or video, and with "auto-hide" on while the pointer is away (never otherwise: not over the desktop, not in any style)
-    let target = if FULLSCREEN.load(Relaxed) || (i18n::style::autohide() && DESK_HIDE.load(Relaxed)) { 0.0 } else { 1.0 };
+    // the macOS look hides over a maximized window too: that window fills the screen there, and the bar comes back at the top edge
+    let target = if FULLSCREEN.load(Relaxed) || (i18n::style::autohide() && DESK_HIDE.load(Relaxed)) || MAX_HIDE.load(Relaxed) { 0.0 } else { 1.0 };
     let now = now_ms();
     let dt = now.saturating_sub(BAR_T.replace(now)).min(50) as f32;
     let p = BAR_P.get();
@@ -3243,6 +3316,12 @@ unsafe fn fs_update(hwnd: HWND) {
     if DESK_HIDE.swap(desk, Relaxed) != desk {
         bar_anim(hwnd);
     }
+    // the macOS look: a maximized window fills the screen (the pill reserves no strip), so the bar slides away over it and
+    // comes back when the pointer touches the top edge (or a flyout is open)
+    let maxed = !fs && style().mac_like() && !vert() && !over && !fly::any_open() && fg_maxed(hwnd);
+    if MAX_HIDE.swap(maxed, Relaxed) != maxed {
+        bar_anim(hwnd);
+    }
     if FULLSCREEN.swap(fs, Relaxed) != fs {
         if fs {
             fly::close_now();
@@ -3253,7 +3332,7 @@ unsafe fn fs_update(hwnd: HWND) {
     }
     // the 250 ms watch is only needed while the pointer decides (auto-hide, dock, desktop, bar away); otherwise
     // the foreground event, ABN_FULLSCREENAPP and the 1 s tick call this
-    let poll = i18n::style::autohide() || dock() || desktop_now() || DESK_HIDE.load(Relaxed) || FS_OFF.get() != 0;
+    let poll = i18n::style::autohide() || dock() || desktop_now() || DESK_HIDE.load(Relaxed) || FS_OFF.get() != 0 || (style().mac_like() && !vert());
     if FS_POLL.replace(poll) != poll {
         if poll {
             SetTimer(hwnd, 3, 250, None);
@@ -3265,6 +3344,31 @@ unsafe fn fs_update(hwnd: HWND) {
 
 thread_local! {
     static FS_POLL: Cell<bool> = const { Cell::new(true) }; // timer 3 runs (set in main)
+}
+
+/// True when the window in front is a maximized app window (a framed window a user maximized). The macOS look lets such a
+/// window fill the screen and takes the bar away over it, so this is what it hides for — our own windows and the desktop never are.
+unsafe fn fg_maxed(bar: HWND) -> bool {
+    let fg = GetForegroundWindow();
+    if fg.is_null() || fg == bar || IsWindowVisible(fg) == 0 || IsIconic(fg) != 0 {
+        return false;
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(fg, &mut pid);
+    if pid == std::process::id() {
+        return false; // the dock, a flyout, a tip: our own windows are not "the maximized app"
+    }
+    let mut cls = [0u16; 64];
+    let n = GetClassNameW(fg, cls.as_mut_ptr(), 64).max(0) as usize;
+    if matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "RustExplorer") {
+        return false;
+    }
+    if IsWindowVisible(fg) != 0 && GetWindowLongW(fg, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0 {
+        return false; // a tool palette can be maximized too and is not the screen's only window
+    }
+    // a window the bar took over lost its maximize bit on the way (it is an ordinary window standing at the work area now):
+    // what the bar holds is what tells it apart
+    appmenu::holds(fg) || (IsZoomed(fg) != 0 && GetWindowLongW(fg, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION)
 }
 
 /// The dock is in the way of the window in front (one dragged down under it): it hides like over the
@@ -3287,7 +3391,7 @@ unsafe fn dock_covered() -> bool {
 
 /// A bar that should be on screen but is hidden or off its edge (a late display change at boot) is put back (#287).
 unsafe fn keep_in_place(hwnd: HWND) {
-    if FULLSCREEN.load(Relaxed) || i18n::style::autohide() {
+    if FULLSCREEN.load(Relaxed) || MAX_HIDE.load(Relaxed) || i18n::style::autohide() {
         return;
     }
     if BAR_P.get() < 1.0 {
@@ -3581,7 +3685,7 @@ unsafe fn clock_texts_of(locale: u32) -> (String, String) {
 
 /// The side bar: the same layout as the bottom one, run along the height (top to bottom: search, Start, pins and windows,
 /// tray, system, clock), icons only.
-unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
+unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4], f_mark: HFONT) {
     let [f_txt, f_small, f_glyph, f_bold] = fonts;
     let l = layout(cr.bottom);
     let fg = GetForegroundWindow();
@@ -3701,6 +3805,7 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
         yb += sc(SYS_BT_SEP);
     }
     let (pct, ac) = BAT.get();
+    let mut e = yb; // where the group's own ink ends, for the rule that sets the clock apart from it
     if pct >= 0 {
         let col = if ac { GOOD } else if pct <= 15 { BAD } else { pal().text };
         let (bw, bh) = (icon_sc(SYS_BAT_W), icon_sc(11));
@@ -3712,21 +3817,32 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
         fill(dc, RECT { left: bx + bw + sc(1), top: by + sc(3), right: bx + bw + sc(3), bottom: by + bh - sc(3) }, col, sc(1));
         SelectObject(dc, f_small);
         text(dc, &format!("{pct}%"), cell(yb + sc(SYS_BAT_W + 8), sc(18)), pal().text, DT_CENTER);
+        e = yb + sc(SYS_BAT_W + 8) + sc(18);
     }
 
     let cb = cell(l.clock.0, l.clock.1 - l.clock.0);
+    // the rule between the system group and the clock, in the middle of the air they leave (see the bottom bar)
+    hair_h(dc, (e + cb.top) / 2, cx);
     glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal), cb, pal().bg, pal().hover, sc(8));
     let (tm, dt) = clock_texts();
+    let pieces = clock_pieces(&tm);
+    let tw: i32 = pieces.iter().map(|(s, mark)| text_size(dc, if *mark { f_mark } else { f_bold }, s).0).sum();
     let mid = (cb.top + cb.bottom) / 2;
-    SelectObject(dc, f_bold);
-    text(dc, &tm, RECT { left: cb.left, top: cb.top, right: cb.right, bottom: mid + sc(1) }, pal().text, DT_CENTER);
+    let mut x = cb.left + ((cb.right - cb.left) - tw).max(0) / 2;
+    for (s, mark) in &pieces {
+        let f = if *mark { f_mark } else { f_bold };
+        let w = text_size(dc, f, s).0;
+        SelectObject(dc, f);
+        text(dc, s, RECT { left: x, top: cb.top, right: x + w + sc(1), bottom: mid + sc(1) }, pal().text, DT_LEFT);
+        x += w;
+    }
     SelectObject(dc, f_small);
     text(dc, &dt, RECT { left: cb.left, top: mid - sc(1), right: cb.right, bottom: cb.bottom }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
 }
 
 thread_local! {
     static BG: Cell<(HDC, HBITMAP, u64)> = const { Cell::new((null_mut(), null_mut(), 0)) }; // cached background layer and its key
-    static FONTS: Cell<([HFONT; 4], u64)> = const { Cell::new(([null_mut(); 4], 0)) };
+    static FONTS: Cell<([HFONT; 5], u64)> = const { Cell::new(([null_mut(); 5], 0)) };
 }
 
 fn key_of(v: impl std::hash::Hash) -> u64 {
@@ -3792,8 +3908,9 @@ fn bar_fonts_key(scale: f32, ui: &str, icon: &str, icon_size: u8) -> u64 {
     key_of((scale.to_bits(), ui, icon, icon_size))
 }
 
-/// The bar's four fonts, made again only when the scale, icon size or style's faces change.
-unsafe fn bar_fonts() -> [HFONT; 4] {
+/// The bar's five fonts, made again only when the scale, icon size or style's faces change: the label, the small date, the
+/// icon face, the semibold time, and the smaller face the clock's 上午/下午 marker wears.
+unsafe fn bar_fonts() -> [HFONT; 5] {
     let icon_size = i18n::style::icon_size();
     let key = bar_fonts_key(SCALE.get(), ui_face(), rustshell_common::style::icon_face(), icon_size);
     let (fonts, k) = FONTS.get();
@@ -3806,7 +3923,7 @@ unsafe fn bar_fonts() -> [HFONT; 4] {
     let (face, gface) = (wide(ui_face()), wide(rustshell_common::style::icon_face()));
     let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
     let icon_px = (16.0 * icon_size as f32 / 100.0).round() as i32;
-    let fonts = [font(&face, 13, 400), font(&face, 12, 400), font(&gface, icon_px, 400), font(&face, 13, 600)];
+    let fonts = [font(&face, 13, 400), font(&face, 12, 400), font(&gface, icon_px, 400), font(&face, 13, 600), font(&face, CLOCK_MARK_PX, 400)];
     FONTS.set((fonts, key));
     fonts
 }
@@ -3838,13 +3955,13 @@ unsafe fn paint(hwnd: HWND) {
         glass::mark(&*f); // whatever goes on the sheet from here on is content, and stays opaque
     }
     SetBkMode(dc, TRANSPARENT as i32);
-    let [f_txt, f_small, f_glyph, f_bold] = bar_fonts();
+    let [f_txt, f_small, f_glyph, f_bold, f_mark] = bar_fonts();
     let of = SelectObject(dc, f_txt);
 
     'horiz: {
 
     if vert() {
-        paint_vert(dc, cr, [f_txt, f_small, f_glyph, f_bold]);
+        paint_vert(dc, cr, [f_txt, f_small, f_glyph, f_bold], f_mark);
         break 'horiz;
     }
     let l = layout(cr.right);
@@ -3856,11 +3973,11 @@ unsafe fn paint(hwnd: HWND) {
     let active_bg = mix(pal().active, pal().accent, 0.12); // the focused app's button: a hint of the accent, not plain grey
 
     // search button (left of Start)
-    let sb = RECT { left: l.x0, top, right: l.x0 + l.bw, bottom: bot };
+    let sb = RECT { left: l.x0, top, right: l.x0 + l.lead_w, bottom: bot };
     glow(dc, SEARCH, hot == SEARCH, sb, pal().bg, pal().hover, sc(8));
     SelectObject(dc, f_glyph);
     text(dc, "\u{E721}", sb, if hot == SEARCH { pal().text } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
-    let tb = RECT { left: l.x0 + l.bw + l.gap, top, right: l.x0 + 2 * l.bw + l.gap, bottom: bot };
+    let tb = RECT { left: l.x0 + l.lead_w + l.lead_gap, top, right: l.x0 + 2 * l.lead_w + l.lead_gap, bottom: bot };
     glow(dc, TASKVIEW, hot == TASKVIEW, tb, pal().bg, pal().hover, sc(8));
     text(dc, "\u{E7C4}", tb, if hot == TASKVIEW { pal().text } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
 
@@ -3995,6 +4112,7 @@ unsafe fn paint(hwnd: HWND) {
         xb += sc(SYS_BT_SEP);
     }
     let (pct, ac) = BAT.get();
+    let mut e = xb; // where the group's own ink ends, for the rule that sets the clock apart from it
     if pct >= 0 {
         let x = xb;
         let col = if ac { GOOD } else if pct <= 15 { BAD } else { pal().text };
@@ -4006,19 +4124,32 @@ unsafe fn paint(hwnd: HWND) {
         fill(dc, RECT { left: x + sc(2), top: by + sc(2), right: x + sc(2) + fw, bottom: by + bh - sc(2) }, col, sc(2));
         fill(dc, RECT { left: x + bw + sc(1), top: by + sc(3), right: x + bw + sc(3), bottom: by + bh - sc(3) }, col, sc(1)); // terminal nub
         SelectObject(dc, f_txt);
-        text(dc, &format!("{pct}%"), cell(x + bw + sc(8), sc(SYS_BAT_PCT)), pal().text, DT_LEFT);
+        let t = format!("{pct}%");
+        text(dc, &t, cell(x + bw + sc(8), sc(SYS_BAT_PCT)), pal().text, DT_LEFT);
+        e = x + bw + sc(8) + text_size(dc, f_txt, &t).0;
     }
 
     // the clock: the time in the semibold face, the date right after it in the small dimmed one, the pair centred in a cell as
     // wide as both together. One row instead of two is what lets the macOS strip stay thin.
     let cb = cell(l.clock.0, l.clock.1 - l.clock.0);
-    glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal), cb, pal().bg, pal().hover, sc(8));
     let (tm, dt) = clock_texts();
-    let tw = text_size(dc, f_bold, &tm).0;
+    let pieces = clock_pieces(&tm);
+    let tw: i32 = pieces.iter().map(|(s, mark)| text_size(dc, if *mark { f_mark } else { f_bold }, s).0).sum();
     let dw = text_size(dc, f_small, &dt).0;
     let x0 = cb.left + ((cb.right - cb.left) - (tw + sc(CLOCK_GAP) + dw)).max(0) / 2;
-    SelectObject(dc, f_bold);
-    text(dc, &tm, RECT { left: x0, top: cb.top, right: x0 + tw + sc(1), bottom: cb.bottom }, pal().text, DT_LEFT);
+    // the rule between the system group and the clock, in the middle of the air they leave: a battery's number and the time
+    // are two kinds of readout, and with nothing between them they ran together. Drawn before the clock's hover pill, which
+    // takes the rule back into its own surface while the clock is hovered.
+    hair_v(dc, (e + x0) / 2, mid);
+    glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal), cb, pal().bg, pal().hover, sc(8));
+    let mut x = x0;
+    for (s, mark) in &pieces {
+        let f = if *mark { f_mark } else { f_bold };
+        let w = text_size(dc, f, s).0;
+        SelectObject(dc, f);
+        text(dc, s, RECT { left: x, top: cb.top, right: x + w + sc(1), bottom: cb.bottom }, pal().text, DT_LEFT);
+        x += w;
+    }
     SelectObject(dc, f_small);
     text(dc, &dt, RECT { left: x0 + tw + sc(CLOCK_GAP), top: cb.top, right: cb.right, bottom: cb.bottom }, mix(pal().dim, pal().text, 0.35), DT_LEFT);
     }
@@ -4854,8 +4985,13 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
                     toggle_shown(&k); // back into the flyout
                 }
             } else {
-                let ti = bar_idx().get(slot - 1).and_then(|&i| TAPPS.with_borrow(|t| t.get(i).map(|x| (x.hwnd, x.uid, x.cb, x.ver))));
-                ti.into_iter().for_each(|ti| tray_click(ti, left));
+                let cell = bar_idx().get(slot - 1).and_then(|&i| TAPPS.with_borrow(|t| t.get(i).map(|x| (x.key.clone(), x.hwnd, x.uid, x.cb, x.ver))));
+                match cell {
+                    // the bar's own hot-plug icon: there is no app to hand the click to, so the list is shown here
+                    Some((k, _, _, _, _)) if k == hotplug::KEY => hotplug::menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), h)),
+                    Some((_, hwnd, uid, cb, ver)) => tray_click((hwnd, uid, cb, ver), left),
+                    None => {}
+                }
             }
         }
         0 if left => fly::toggle_click(fly::Kind::Start),
@@ -4927,8 +5063,8 @@ unsafe fn tip_cx(l: &Layout, h: i32) -> i32 {
     // along the bar: screen x for a bottom bar, screen y for a side bar
     (if vert() { 0 } else { bar_x_w().0 }) + match h {
         appmenu::CLOSE | appmenu::MINI | appmenu::ZOOM => appmenu::pos_of(h).map_or(0, appmenu::dot_cx), // the window's buttons, beside its title
-        SEARCH => l.x0 + l.bw / 2,
-        TASKVIEW => l.x0 + (l.bw + l.gap) + l.bw / 2,
+        SEARCH => l.x0 + l.lead_w / 2,
+        TASKVIEW => l.x0 + (l.lead_w + l.lead_gap) + l.lead_w / 2,
         CLOCK => (l.clock.0 + l.clock.1) / 2,
         SHOWDESK => l.clock.1 + sc(3),
         POW_R | POW_S => l.power.0 + power_keys().iter().position(|&k| k == h).unwrap_or(0) as i32 * sc(32) + sc(16),
@@ -5121,6 +5257,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             refresh_status();
             btbat::watch(); // a device that connected or went away is read at once, within the second
             btbat::tick(15_000); // a level every 15 s on a worker thread, which repaints when the list changed
+            hotplug::sync(); // a stick plugged in or pulled out: its tray icon follows within the second
             dockbar::sync(); // the macOS dock follows the app buttons and the style
             appmenu::follow(); // a maximized window's title bar and menus live on the bar
             if widgets::poll() {
@@ -5594,11 +5731,13 @@ mod tests {
         const LOCALES: [(u32, &str); 5] = [(0x0409, "en-US"), (0x0419, "ru-RU"), (0x0411, "ja-JP"), (0x0416, "pt-BR"), (0x0804, "zh-CN")];
         unsafe {
             SCALE.set(2.0); // the 200 % case, the tightest one: everything else scales with it
-            let [_, f_date, _, f_time] = bar_fonts(); // the fonts the bar paints the clock with
+            let [_, f_date, _, f_time, f_mark] = bar_fonts(); // the fonts the bar paints the clock with
             let dc = CreateCompatibleDC(null_mut());
             for (locale, name) in LOCALES {
                 let (tm, dt) = clock_texts_of(locale);
-                let (tw, dw) = (text_size(dc, f_time, &tm).0, text_size(dc, f_date, &dt).0);
+                let pieces = clock_pieces(&tm);
+                let tw: i32 = pieces.iter().map(|(s, mark)| text_size(dc, if *mark { f_mark } else { f_time }, s).0).sum();
+                let dw = text_size(dc, f_date, &dt).0;
                 let w = clock_cell_w(tw, dw);
                 assert!(tw + dw + sc(CLOCK_GAP) <= w - 2 * sc(CLOCK_PAD), "{name}: the time {tm} and the date {dt} do not fit their cell");
                 assert!(w >= sc(CLOCK_MIN), "{name}: the cell is narrower than the minimum");

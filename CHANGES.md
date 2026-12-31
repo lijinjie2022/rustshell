@@ -4,6 +4,83 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2027-01-01 — v0.13.9: a stick in the tray, a stick beside the trash, and a desk that finds its screen
+
+**The bar shows the hot-plug icon.** Explorer's own "Safely Remove Hardware" icon is registered with whichever
+"Shell_TrayWnd" answers for the notification area, and that is the bar: the icon never existed anywhere on this shell. The
+bar now draws one itself, as a tray entry of its own (`key` = "hotplug" in `TAPPS`), so the bar's tray slot, the chevron
+flyout, the tooltip and the overflow all work unchanged; only the click is special, because there is no app window to post
+a notification message to. The entry appears with the first removable volume, carries that volume's own shell icon, is
+replaced when the device changes and goes when the last one does; a left click lists every volume with "open" and
+"safely remove", a refusal (a file still open on the drive) is a tip under the bar rather than a modal box. It stays on the
+bar for as long as a drive is plugged in: a device the user cannot find is a device they pull out with the writes in flight.
+
+**Which volumes those are is asked of the device, not guessed from the letter** (`removable::drives`). A stick answers
+`DRIVE_REMOVABLE`; a USB hard disk reads as a fixed disk but still says `DeviceHotplug` to `IOCTL_STORAGE_GET_HOTPLUG_INFO`,
+and both can be pulled, so both are listed. An empty card slot (no room to report) is skipped, and a fixed system disk
+answers neither question and never appears.
+
+**The pill carries a cell per drive beside the trash.** A plugged-in volume stands right of the Recycle Bin in the Dock, with
+the same chip and hover as an app: a click opens the volume, the right button offers "open" and "safely remove", the name
+goes up over the pill on hover, and a file dropped on the cell is left alone — the cell is a door, not a folder. The cells
+are their own slot ids (`DEV - j`), so a stick that comes or goes moves only the cells past the trash and never an app's
+index, and the pill widens to hold them. The tip over a drive's cell carries the room on it as well as the letter
+("H:  used 15.2 GB, 13.5 GB free of 28.6 GB", `Drive::fill`): an icon says nothing about how full the stick is, and the
+question is always asked just before copying something onto it.
+
+**Taking a drive out is the system's own dance** (`removable::eject`): flush, `FSCTL_LOCK_VOLUME` (which fails while a file
+is still open on it — the refusal is the point), `FSCTL_DISMOUNT_VOLUME`, allow the media out, `IOCTL_STORAGE_EJECT_MEDIA`.
+On this machine a SanDisk Ultra leaves both the tray and the pill within the second and stops answering on its letter, which
+is what Windows' own "safely remove" does: the letter stays reserved, the media is gone, and it comes back by unplugging and
+plugging the stick in again.
+
+**A drive's right-click is down to one row.** The Dock cell's menu no longer repeats "open" — a left click is what opens a
+volume — so what is left above the cell is "safely remove", and the room on the volume moved into the hover tip above it.
+One short row in a 272 px card left most of it empty, so a menu without a header is now measured to its widest row
+(`fit_w`: the label, its accelerator and the air a row keeps, 150 px at the least, 360 at the most — a long label such as
+the purge row's used to be cut by the fixed width) — the drive's menu, the trash's and the bar's own right click all draw
+at the width they need, while a menu that carries an app's header keeps the fixed width and its header's air. The hover
+label that names the cell goes first, too: it stood exactly where the menu opens, and the menu was read through a strip of
+text left hanging under it.
+
+**A right click on the bar opens its menu where the pointer is.** The bar's window is the pill — 1187 px of screen starting
+at 366 — so the client x of a click is not a screen x, while every flyout is placed in screen coordinates. The right-click
+menu was therefore opened a whole pill to the left of the pointer; the pill's own left edge is added now (and left alone on
+a side bar, whose window does run the screen's height).
+
+**The cell says which volume it is.** Every stick's shell icon is the same picture, so two of them in the pill told the user
+nothing, and neither said its letter. A chip in the accent colour now stands over the icon, centred on it, with the letter on
+it (`H:`): the font is the UI face at 11 px bold, cached across paints, and the text is drawn with a transparent background —
+an opaque one slaps a white slab over the chip and takes the white letter with it. The cell keeps only a few pixels of air
+over an icon, so the chip rests on the icon's top edge, a few pixels down onto the drawing itself rather than floating clear of
+it.
+
+**The three icons at the left end stand as close as the menu titles.** An app button's slot was what Search and Task View sat
+in, and a slot pads its icon widely, so Start, Search and Task View stood 37 px apart while the titles beside them stood 17 —
+one run of items visibly cut into two rhythms. Where the bar keeps to those three and the titles (the macOS bar, no buttons to
+place), the two lead slots are now cut down to a menu title's own air around its text (`lead_w`, `lead_gap`) and the air
+before Search goes a little negative, since the Start slot already pads its logo: the gaps come out at 17, 17, matching the
+16–19 of the titles. The hover pills, the click boxes and the tooltip anchors follow the same numbers.
+
+**The names under the desktop's icons drop another two pixels.** `DESK_TEXT_DROP` stands the label below where the control
+would place it — the icons of a fence (and of the bare desktop) were hugging their names — and it goes from 2 to 4. The cell
+grows by the same two pixels (`set_desktop_spacing`, 98 → 100) so a two-line name still clears the next row's icon, and the
+rename box follows the label it edits.
+
+**A maximized window takes the whole screen in the macOS look too.** The pill is a floating bar, and it was still reserving its strip as an appbar: a maximized window stopped 28 px down and the pill stood over the band it left. `strip_of` now yields nothing for a horizontal macOS bar (`strip_of`, `style().mac_like()`), so the work area is the whole screen and such a window — taken over or not — reaches the top edge. Which is why the bar has to get out of its way: `fs_update` watches the window in front and, while it is a maximized one (`fg_maxed`: zoomed with a caption, or a window the bar already took over), slides the bar away (`MAX_HIDE` beside the fullscreen flag in `bar_step`, and `keep_in_place` leaves it alone). The pointer at the top edge — or an open flyout — brings it back with the window's own menus and three buttons, exactly as before; nothing else in the way (the desktop, another app in front, a window of the shell) makes it hide. A taken-over window stands at y = 0 rather than under the bar now (`appmenu::take`, `lift`), so the whole screen is the client area and no band of wallpaper is left at the top; its own menu row is not parked behind the bar either, since the bar no longer stands on the screen to hide it.
+
+**And a window that handed its bar over wears the bar's own size of letters.** Its row was drawn with `bar_fonts()[0]`, the 13 px face a button's label takes, while the bar's own menu titles are set at the menu size (`menubar::title_font`, `fly::menu_px`): a maximized window carried a row a pixel larger than the bar it stood on, so the same app read two ways depending on whether it was maximized. The row is measured and drawn with the menu-title face now (`appmenu::take`/`paint`), so a handed-over window's menus, its title and the bar's own titles all come out at one size.
+
+**The clock's 上午/下午 stands at the time's own size.** A short time glues the locale's day marker onto the digits, and they were drawn in one face: a CJK marker fills its em box, so `下午` stood taller than the digits beside it and the row read as two sizes. The marker is cut off the time (`clock_pieces`, by `day_markers_of` — `LOCALE_S1159`/`LOCALE_S2359`) and drawn in a face one step down from the digits and in the regular weight rather than their semibold (`CLOCK_MARK_PX`, the fifth of `bar_fonts`), measured in that same face so the cell is still as wide as what stands in it; a Latin `AM`/`PM` and a 24-hour locale keep the digits' face, since their ink already matches.
+
+**And a rule separates the clock from the battery.** The battery's number and the time stood side by side with nothing between them but air, and the two ran together as one run of numbers. The bar's own hairline (`hair_v`, the mark it already puts between the app buttons and the tray) now stands in the middle of the air between the group's last ink and the clock's first (`e` from the battery's measured percentage), on the side bar too (`hair_h`); it is drawn ahead of the clock's hover pill, which takes it back into its surface while the clock itself is hovered.
+
+**A box rolled up takes the boxes stacked under it with it.** A fence's columns are magnets: rolled up, the box kept its own bar and left a hole as tall as the rows it took away, and the box that had been held edge to edge under it now stood over nothing. Rolling a box up now moves the boxes chained under it up by exactly the rows it gave away, and unrolling pushes them back down (`fence_follow`, called from `fence_fold` — the title bar's double click and the menu's "roll up" alike). The chain is read off the outline the box had *before* it took its new height, because by then nothing rests on it any more, and it is walked box by box, so a whole column follows rather than only the first box of it; a box that sits beside the column does not, and the test for "under" asks for half an icon cell shared across, since two hand-placed columns side by side miss each other by a few pixels and a frame is drawn wider on its left. A box that lands lapping over the edge above it is stood off that edge again by the very air the two frames showed while both were open — a hand-placed pair laps a few pixels, which is invisible while the box above keeps its rows and is not while it is a bare bar, and landing it flat on the edge itself leaves twice the frames' own inset as slack. The ground the column covered before and after is handed back to the desk, which paints the wallpaper under the boxes that moved.
+
+**The boxes come back onto a screen that is suddenly smaller than the one they were laid out on.** A box's place is kept in the primary monitor's own icon pixels, so a laptop (1920 × 1080) taking over from the 4K screen the desk was arranged on left every box past its right or bottom edge — out of reach, and the icon list dragged out with them (the desk would hang). A box's place now belongs to a screen of a certain size: the desk's own primary size is written down (and every screen it has been on, in `desktop-fences-monitors.txt` beside `desktop-fences.txt`), and every layout pass compares the two. On a screen the boxes have never stood on, the whole desk is drawn in — every box moves by the same amount, so the arrangement the user built (two columns, boxes held edge to edge in pairs) survives — then anything that still does not fit is clamped, shrunk to the cells the screen holds, or given the nearest clear spot rather than drawn over a neighbour (`fence_shift_screen`, `fence_fit_screen`, `fence_refit_screen`). The screen that is leaving keeps the boxes' own place on it, and when it comes back they are put back there by name, so 4K out, work on the laptop, 4K in again ends where it started. What a screen remembers is the boxes' places only, not their members, so the file stays a handful of lines a screen. `WM_DISPLAYCHANGE` asks for one more layout pass once the list has its own new size, which is when the boxes learn which screen they are on.
+
+**Every box rolls up at once, from the desk's own menu.** The "分类框" submenu carries one more command: rolled up, a desk full of boxes reads as a list of its titles instead of a field of icons, and one click brings them all back (`fence_fold_all`). The command is a switch — while any box stands open it is "收起全部分组" with a down chevron, and once everything is rolled up it is "展开全部分组" with an up one, so the same row undoes itself — and it is greyed out while the desk has no boxes. The boxes are closed top first, so each box a column hangs from rides the box above it the way a single box's own roll does; the ground the boxes gave away is handed back to the wallpaper in one pass rather than a box at a time, and the boxes come back exactly where they stood.
+
 ## 2026-12-31 — v0.13.8: the bar's shade sits on its plate, and a maximized window can have the whole screen
 
 **A hidden bar no longer leaves a frame of shadow at the screen's edge.** The shade under the bar and the pane that blurs

@@ -216,7 +216,7 @@ unsafe fn paint(hwnd: HWND) {
         (*f).dc
     };
     SetBkMode(dc, TRANSPARENT as i32);
-    let [f_txt, f_small, _, f_bold] = bar_fonts();
+    let [f_txt, f_small, _, f_bold, f_mark] = bar_fonts();
     let of = SelectObject(dc, f_txt);
     fill(dc, cr, pal().bg, 0);
     let edge = if at_top() { cr.bottom - 1 } else { 0 };
@@ -272,10 +272,18 @@ unsafe fn paint(hwnd: HWND) {
         fill(dc, cb, pal().hover, lozenge(cb));
     }
     let (tm, dt) = clock_texts();
-    SelectObject(dc, f_bold);
-    text(dc, &tm, RECT { bottom: mid + sc(1), ..cb }, pal().text, DT_CENTER);
+    let pieces = clock_pieces(&tm);
+    let tw: i32 = pieces.iter().map(|(s, mark)| text_size(dc, if *mark { f_mark } else { f_bold }, s).0).sum();
+    let mut x = cb.left + ((cb.right - cb.left) - tw).max(0) / 2;
+    for (s, mark) in &pieces {
+        let f = if *mark { f_mark } else { f_bold };
+        let w = text_size(dc, f, s).0;
+        SelectObject(dc, f);
+        text(dc, s, RECT { left: x, top, right: x + w + sc(1), bottom: mid + sc(1) }, pal().text, DT_LEFT);
+        x += w;
+    }
     SelectObject(dc, f_small);
-    text(dc, &dt, RECT { top: mid - sc(1), ..cb }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
+    text(dc, &dt, RECT { bottom: mid - sc(1), ..cb }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
 
     if f.is_null() {
         BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
