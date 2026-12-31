@@ -207,6 +207,39 @@ pub fn set_autohide(on: bool) {
     }
 }
 
+fn max_hide_file() -> Option<PathBuf> {
+    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("RustShell").join("max-hide.txt"))
+}
+
+static MHIDE: AtomicU8 = AtomicU8::new(1);
+static MHIDE_AT: AtomicU64 = AtomicU64::new(0);
+
+/// A maximized window takes the screen whole and the bar leaves it alone: it is not taken over, so its own caption stays where
+/// Windows put it and the restored surface reaches the screen's top edge. On unless the file says 0 — that is what Windows does
+/// with an auto-hidden taskbar — and it only means anything while `autohide` is on: a bar that is always on screen still needs
+/// its strip, or a maximized window would stand under it. Re-read once a second.
+pub fn max_hide() -> bool {
+    if now_ms().saturating_sub(MHIDE_AT.load(Relaxed)) > 1000 {
+        MHIDE.store(max_hide_file().and_then(|f| std::fs::read_to_string(f).ok()).is_none_or(|s| s.trim() != "0") as u8, Relaxed);
+        MHIDE_AT.store(now_ms(), Relaxed);
+    }
+    MHIDE.load(Relaxed) == 1
+}
+
+pub fn set_max_hide(on: bool) {
+    MHIDE.store(on as u8, Relaxed);
+    MHIDE_AT.store(now_ms(), Relaxed);
+    if let Some(f) = max_hide_file() {
+        let _ = std::fs::create_dir_all(f.parent().unwrap());
+        let _ = std::fs::write(f, if on { "1" } else { "0" });
+    }
+}
+
+/// Both switches the rule above needs: the bar may leave the screen, and the user asked it to do so for a maximized window.
+pub fn max_hide_now() -> bool {
+    autohide() && max_hide()
+}
+
 fn left_file() -> Option<PathBuf> {
     std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("RustShell").join("align-left.txt"))
 }
@@ -1608,19 +1641,20 @@ pub fn set_stick(on: bool) {
     write_file(appdata("topbar-stick.txt"), if on { "1" } else { "0" });
 }
 
-/// The restart and shut-down buttons of the bar's pill (on unless %APPDATA%\topbar-no-power.txt exists).
+/// The restart and shut-down buttons of the bar's pill: off unless %APPDATA%\topbar-power.txt exists. They take the room the
+/// clock and the system group want on a thin strip, and the Start menu has had both commands all along, so a fresh install
+/// keeps that room for what it shows rather than for what it rarely acts on. Settings shows the switch, and it can always be
+/// turned back on.
 pub fn power_buttons() -> bool {
-    !appdata("topbar-no-power.txt").is_some_and(|f| f.exists())
+    appdata("topbar-power.txt").is_some_and(|f| f.exists())
 }
 
 pub fn set_power_buttons(on: bool) {
-    let f = appdata("topbar-no-power.txt");
+    let f = appdata("topbar-power.txt");
     if on {
-        if let Some(f) = f {
-            let _ = std::fs::remove_file(f);
-        }
-    } else {
         write_file(f, "1");
+    } else if let Some(f) = f {
+        let _ = std::fs::remove_file(f);
     }
 }
 

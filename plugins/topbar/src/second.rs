@@ -55,11 +55,12 @@ fn height() -> i32 {
     if vert() { sc(BAR_H) } else { bar_h() }
 }
 
-/// The bar's rectangle on a monitor. The macOS bar keeps two pixels in from the left and right edge, but its top sits flush with
-/// the monitor's own top edge, and it fills its strip to the last row.
+/// The bar's rectangle on a monitor. The macOS bar keeps two pixels in from the left and right edge — and, since it is a
+/// floating pill, only the golden ratio of the screen's width, centred on it — while its top sits flush with the monitor's own
+/// top edge and it fills its strip to the last row. A bottom bar keeps the whole width.
 fn bar_rect(m: [i32; 4], h: i32, top: bool) -> [i32; 4] {
-    let a = if style().mac_like() && !vert() { sc(2) } else { 0 };
-    if top { [m[0] + a, m[1], m[2] - a, m[1] + h] } else { [m[0], m[3] - h, m[2], m[3]] }
+    let (dx, w) = if style().mac_like() && !vert() && top { bar_w(m[2] - m[0]) } else { (0, m[2] - m[0]) };
+    if top { [m[0] + dx, m[1], m[0] + dx + w, m[1] + h] } else { [m[0], m[3] - h, m[2], m[3]] }
 }
 
 /// What stays for maximized windows when the bar takes `strip` pixels.
@@ -372,8 +373,18 @@ mod tests {
     #[test]
     fn strip_at_the_monitors_edge() {
         let m = [1920, -200, 3840, 880]; // right of the primary, higher up
-        assert_eq!(bar_rect(m, 40, false), [1920, 840, 3840, 880]);
-        assert_eq!(bar_rect(m, 40, true), [1920, -200, 3840, -160]);
+        assert_eq!(bar_rect(m, 40, false), [1920, 840, 3840, 880]); // a bottom bar keeps the whole monitor
+        if style().mac_like() && !vert() {
+            // the floating pill: centred on the monitor, never outside it, and no narrower than the golden ratio of its width
+            let b = bar_rect(m, 40, true);
+            let (cx, w) = (m[2] - m[0], b[2] - b[0]);
+            assert!(b[0] >= m[0] && b[2] <= m[2], "the pill stays inside its monitor");
+            assert!((b[0] - m[0]) - (m[2] - b[2]) <= 2, "and centred on it");
+            assert!(w >= ((cx as f32) * MAC_W).round() as i32 - 1, "the pill is at least the golden ratio wide");
+            assert_eq!(b[1], m[1]); // its top is flush with the monitor's own top edge
+        } else {
+            assert_eq!(bar_rect(m, 40, true), [1920, -200, 3840, -160]);
+        }
         assert_eq!(work(m, 40, false), [1920, -200, 3840, 840]);
         assert_eq!(work(m, 0, true), m); // auto-hide reserves nothing
     }

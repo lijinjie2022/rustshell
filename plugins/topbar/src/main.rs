@@ -134,16 +134,100 @@ unsafe fn axis_len() -> i32 {
 fn dock_gap() -> i32 {
     if dock() { sc(8) } else { 0 }
 }
-/// Screen x and width of the bar: the whole screen, or the dock in the middle.
+/// Screen x and width of the bar: the whole screen, the dock in the middle, or the macOS pill at the golden ratio.
 unsafe fn bar_x_w() -> (i32, i32) {
     let cx = GetSystemMetrics(SM_CXSCREEN);
     if dock() {
         let w = (cx * 3 / 5).max(sc(720)).min(cx);
         ((cx - w) / 2, w)
+    } else if style().mac_like() && !vert() {
+        bar_w(cx)
     } else {
         let a = bar_air();
         (a, cx - 2 * a)
     }
+}
+/// How much of the screen's width the macOS bar takes: 0.618 — the golden ratio, the proportion the shape reads best in — and
+/// where it starts: centred, so the strip floats free of both ends instead of running edge to edge. The 2 px of air on either
+/// side stay as a floor for very narrow screens, and the bar never gets so narrow that its own groups collide.
+fn mac_w(cx: i32) -> (i32, i32) {
+    let w = ((cx as f32) * MAC_W).round() as i32;
+    let w = w.min(cx - 2 * sc(2)).max(sc(360));
+    ((cx - w) / 2, w)
+}
+/// The macOS bar's real width: the golden ratio is where it starts, and it grows — evenly, both ends away from the centre — as
+/// the row fills up (more pins, more windows, wider menu titles, more tray icons), never past the screen itself. So a machine
+/// with three windows open keeps the small pill, and one with twenty gets the long strip instead of buttons squeezed to nothing.
+fn bar_w(cx: i32) -> (i32, i32) {
+    let (_, floor) = mac_w(cx);
+    let cap = (cx - 2 * sc(2)).max(sc(360));
+    let w = want_w(sc(36)).clamp(floor, cap);
+    ((cx - w) / 2, w)
+}
+/// What the bar's own row needs to stand in with a button `bw` wide: the right-hand block (clock, power, the system group, the
+/// widgets, the tray icons) plus the left one (menu titles, Search, Task View, Start and the buttons), with the air the layout
+/// keeps at both ends. Read from the same constants `layout` uses, so the two cannot drift apart.
+fn want_w(bw: i32) -> i32 {
+    want_w_of(bw, bt_shown())
+}
+/// The same, for a row that gives `n` cells to the Bluetooth devices: the fold counts as one cell, and asking this with every
+/// device counted is how the fold itself is decided (see `bt_folded`).
+fn want_w_of(bw: i32, bt: i32) -> i32 {
+    let gap = sc(4);
+    let n = (if dockbar::wanted() { 1 } else { BTNS.with_borrow(|b| b.len()) as i32 }) + LEAD;
+    let menu = if menubar::wanted() && !appmenu::anchored() { menubar::width() } else { 0 };
+    let row = end_pad() + menu + n * (bw + gap) - gap;
+    let base = right_w_of(bt) + sc(8) + row;
+    let head = head_need();
+    if head > 0 {
+        // A handed-over window puts its title and its own three buttons in the middle of the bar. The bar's buttons keep to
+        // the room left of that block (see `layout`), so the strip grows until both stand side by side instead of one on top
+        // of the other — which is what keeps the window's buttons and its title from ever being covered. The row is measured
+        // with the widest slot a macOS bar gives its buttons, so the room the model leaves is never less than the room the
+        // layout then takes.
+        let widest = sc(44 + BAR_D[bar_class()]);
+        let row = end_pad() + menu + n * (widest + gap) - gap;
+        base.max(2 * (row + head + sc(8))).max(row + head + sc(16) + right_w_of(bt))
+    } else {
+        base
+    }
+}
+/// How far the block of a handed-over window reaches left from the middle of the bar, 0 when no window has handed its title
+/// bar over.
+fn head_need() -> i32 {
+    if menubar::wanted() && !vert() { appmenu::head_need() } else { 0 }
+}
+/// How many of the bar's buttons it can actually show. At its widest — the screen, less the two pixels of air — the row holds
+/// this many buttons of the smallest size it ever uses; everything past them is handed to one "more" chip that lists them.
+/// Start always keeps its place, a short row never grows a chip, and at least two buttons have to be hidden for one to pay.
+fn shown_n() -> i32 {
+    let n = BTNS.with_borrow(|b| b.len()) as i32;
+    if dockbar::wanted() || vert() || n <= 1 {
+        return n; // the dock carries the apps, and a side bar is as tall as the screen: nothing to fold there
+    }
+    let cap = (unsafe { GetSystemMetrics(SM_CXSCREEN) } - 2 * sc(2)).max(sc(360));
+    let menu = if menubar::wanted() && !appmenu::anchored() { menubar::width() } else { 0 };
+    // a handed-over window takes the middle of the bar: the buttons only have the room left of it, whatever the bar's width
+    let head = head_need();
+    let avail = if head > 0 {
+        (cap / 2 - head - appmenu::head_lead() - sc(8) - end_pad() - menu).max(0)
+    } else {
+        (cap - right_w() - sc(8) - end_pad() - menu).max(0)
+    };
+    let room = ((avail + sc(4)) / (sc(16) + sc(4)) - LEAD).max(1); // the buttons that fit beside Search and Task View
+    if n <= room {
+        return n;
+    }
+    let keep = (room - 1).max(1); // one of those places goes to the chip
+    if n - keep >= 2 { keep } else { n }
+}
+/// Screen x of the "more" chip, when the row has one: the place right after the last button it shows.
+fn more_x(l: &Layout) -> Option<i32> {
+    let shown = shown_n();
+    if dockbar::wanted() || shown >= BTNS.with_borrow(|b| b.len()) as i32 {
+        return None;
+    }
+    Some(l.btn_pos(shown.max(1) - 1) + l.bw + l.gap)
 }
 /// Screen y of the bar's current top edge, slid away by the show/hide animation.
 unsafe fn bar_y() -> i32 {
@@ -160,6 +244,8 @@ const CALLBACK: u32 = WM_APP + 1;
 const WM_MOUSELEAVE: u32 = 0x02A3; // not exported under the enabled features
 const NO_WINDOW: u32 = 0x0800_0000;
 const BAR_H: i32 = 40;
+/// The macOS bar's share of the screen's width: the golden ratio (see `mac_w`).
+const MAC_W: f32 = 0.618;
 // hit-test results. Buttons (Start, pins, windows) are >= 0 in left-to-right order; tray apps are TAPP + index.
 const NONE: i32 = -1;
 const SEARCH: i32 = -10;
@@ -175,6 +261,7 @@ const SHOWDESK: i32 = -13; // the thin strip right of the clock: show desktop (#
 const EDGE: i32 = 6; // the bar's margin at its left end, before scaling: where Start (or the group) begins now that the gear is gone
 const POW_R: i32 = -15; // Restart button next to the clock (#173)
 const POW_S: i32 = -16; // Shut down button
+const MORE: i32 = -17; // the chip that holds the buttons the row is too narrow for
 const BT_I: i32 = -20; // the first Bluetooth device cell; the n-th device is BT_I - n
 /// Whether a hover key is one of the Bluetooth device cells (each device gets its own, so a tooltip can name it).
 fn is_bt(h: i32) -> bool {
@@ -222,7 +309,8 @@ const SYS_BT_PCT: i32 = 30; // the percentage next to it: "100%" has to fit, not
 const SYS_BT: i32 = SYS_BT_W + 4 + SYS_BT_PCT; // 52: one cell per paired device that reports a level
 const SYS_BT_SEP: i32 = 9; // the hairline between two device cells, 4 air on each side: without it two devices read as one long run
 const SYS_END: i32 = 2; // air after the last icon, inside the pill
-const CLOCK_PAD: i32 = 10; // air on each side of the clock block
+const CLOCK_PAD: i32 = 8; // air on each side of the clock block
+const CLOCK_GAP: i32 = 7; // air between the time and the date, now that the two stand in one row
 const CLOCK_MIN: i32 = 72; // a short date ("1/1/2026") must not make the block hug its edges
 const SYS_GRP: i32 = -11; // hover key of the one pill around wifi + volume + battery (they open the same panel)
 const WIN_START: u32 = WM_APP + 10; // posted by the keyboard hook: Win key pressed alone
@@ -233,6 +321,7 @@ static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 static DESK_HIDE: AtomicBool = AtomicBool::new(false); // the desktop in front and the pointer away from the bar for 2 s
 static WIN_ALONE: AtomicBool = AtomicBool::new(false);
 static BAR: AtomicIsize = AtomicIsize::new(0); // the bar window, for the hook thread
+static BAR_WANT: AtomicIsize = AtomicIsize::new(0); // what the row needed at the last place(): another number means another width
 const WIN_NUM: u32 = WM_APP + 15; // posted by the keyboard hook: Win+1..9 (wp 0..8) = the n-th button of the bar
 const WIN_X: u32 = WM_APP + 17; // posted by the keyboard hook: Win+X = our power-user menu (start_menu)
 const NEXT_LANG: u32 = WM_APP + 16; // posted by the keyboard hook: Win+Space with no explorer (wp 1 = Shift held: previous layout)
@@ -373,7 +462,9 @@ fn bar_h() -> i32 {
     if vert() {
         sc(60 + d)
     } else if style().mac_like() && !dock() {
-        sc(BAR_H + d - 4) // the macOS bar sits a little thinner than the Windows ones
+        // the macOS bar is a thin strip, not a shelf: its clock stands its time and its date in one row, so the band only has
+        // to hold one line of text (28 px at 100 %) and the ends keep a third of it as their radius
+        sc(BAR_H + d - 12).max(sc(24))
     } else {
         sc(BAR_H + d)
     }
@@ -381,12 +472,58 @@ fn bar_h() -> i32 {
 /// The width of the right group: exactly what paint() draws at those offsets. A wider slot was a hole between the
 /// volume icon and the clock (and a click on empty space opened the battery panel).
 fn sys_w() -> i32 {
-    // one cell per device that reports a level, a hairline before each of them and one before the machine's battery (the run
-    // is bracketed, not glued to the volume — two numbers side by side read as one otherwise)
-    let n = btbat::count().max(0);
+    sys_w_of(bt_shown())
+}
+/// The same, for a group that draws `n` Bluetooth cells: one cell per device that reports a level, a hairline before each of
+/// them and one before the machine's battery (the run is bracketed, not glued to the volume — two numbers side by side read
+/// as one otherwise).
+fn sys_w_of(n: i32) -> i32 {
+    let n = n.max(0);
     let has_bat = BAT.get().0 >= 0;
     let bt = if n > 0 { n * (SYS_BT + SYS_BT_SEP) + if has_bat { SYS_BT_SEP } else { 0 } } else { 0 };
     sc(SYS_LANG + SYS_WIFI + SYS_VOL + bt + SYS_END + if has_bat { SYS_BAT } else { 0 })
+}
+/// The right-hand block of the bar, from the first tray icon to the last pixel: the tray icons, the mods' widgets, the system
+/// group, the power buttons and the clock, with the air between them — the same walk leftwards that `layout` makes from the
+/// right edge, so a width measured here is the width the row really takes.
+fn right_w() -> i32 {
+    right_w_of(bt_shown())
+}
+fn right_w_of(bt: i32) -> i32 {
+    let gap = sc(4);
+    let power = sc(32) * power_keys().len() as i32;
+    end_pad() + clock_w() + gap + power + gap + sys_w_of(bt) + widgets::width() + sc(24) * tray_count() as i32
+}
+
+thread_local! { static BT_FOLD: Cell<bool> = const { Cell::new(false) }; }
+
+/// How many cells the bar gives the Bluetooth devices: one per device that reports a level, or one for all of them once the
+/// strip has grown to the whole screen and a cell per device would push the row past it (see `bt_folded`).
+fn bt_shown() -> i32 {
+    if cfg!(test) {
+        return btbat::count().max(0); // a test asks for the width the cells take, whatever the screen it runs on
+    }
+    if bt_folded() { 1 } else { btbat::count().max(0) }
+}
+/// Whether the devices are folded into one cell: the bar has grown to the whole screen and the run of a cell per device no
+/// longer fits beside the clock. The question is asked with every device counted, so the answer never depends on what the
+/// fold itself just took away — otherwise the strip would grow, fold, shrink and unfold again on every frame. Letting go only
+/// once the room is back for all of them keeps the two states well apart.
+fn bt_folded() -> bool {
+    let n = btbat::count().max(0);
+    if n < 2 || vert() {
+        BT_FOLD.set(false);
+        return false;
+    }
+    let cap = (unsafe { GetSystemMetrics(SM_CXSCREEN) } - 2 * sc(2)).max(sc(360));
+    let raw = want_w_of(sc(36), n);
+    let gain = sc((SYS_BT + SYS_BT_SEP) * (n - 1));
+    let was = BT_FOLD.get();
+    let yes = if was { raw > cap - gain } else { raw > cap };
+    if yes != was {
+        BT_FOLD.set(yes);
+    }
+    yes
 }
 /// Width and height of `s` in the font `f` of `dc`.
 unsafe fn text_size(dc: HDC, f: HFONT, s: &str) -> (i32, i32) {
@@ -396,8 +533,8 @@ unsafe fn text_size(dc: HDC, f: HFONT, s: &str) -> (i32, i32) {
     GetTextExtentPoint32W(dc, w.as_ptr(), w.len() as i32 - 1, &mut sz);
     (sz.cx, sz.cy)
 }
-/// The clock cell: the wider of the time and the date in the bar's own fonts (the ones it paints them with), with the
-/// same air on both sides, so a narrow clock ("9:05") and a wide date sit the same in it.
+/// The clock cell: the time and the date in the bar's own fonts (the ones it paints them with) plus the air between and around
+/// them. They stand in one row, so the cell is as wide as both together — that is what lets the bar be a thin strip.
 fn clock_w() -> i32 {
     unsafe {
         let [_, f_small, _, f_bold] = bar_fonts();
@@ -408,9 +545,9 @@ fn clock_w() -> i32 {
         w
     }
 }
-/// The cell of the clock: the wider of its two lines plus the same air on both sides.
+/// The cell of the clock: the time, the air between, the date, and the same air on both outsides.
 fn clock_cell_w(tw: i32, dw: i32) -> i32 {
-    (tw.max(dw) + 2 * sc(CLOCK_PAD)).max(sc(CLOCK_MIN))
+    (tw + sc(CLOCK_GAP) + dw + 2 * sc(CLOCK_PAD)).max(sc(CLOCK_MIN))
 }
 /// Screen y of the bar's top edge when it is in place (bottom of the primary monitor, or its top in the tiling style).
 unsafe fn bar_top() -> i32 {
@@ -603,6 +740,7 @@ unsafe fn tip_text(h: i32) -> String {
         POW_R => t!("Перезагрузка", "Restart", ja: "再起動", pt: "Reiniciar", zh: "重启").into(),
         POW_S => t!("Завершение работы", "Shut down", ja: "シャットダウン", pt: "Desligar", zh: "关机").into(),
         0 => "Start".into(),
+        MORE => t!("Ещё окна", "More windows", ja: "その他のウィンドウ", pt: "Mais janelas", zh: "更多窗口").into(),
         TAPP => "Hidden icons".into(),
         appmenu::CLOSE => t!("Закрыть", "Close", ja: "閉じる", pt: "Fechar", zh: "关闭").into(),
         appmenu::MINI => t!("Свернуть", "Minimize", ja: "しまう", pt: "Minimizar", zh: "最小化").into(),
@@ -623,8 +761,14 @@ unsafe fn tip_text(h: i32) -> String {
             Link::Offline => t!("Нет подключения к сети", "Not connected", ja: "未接続", pt: "Não conectado", zh: "未连接").into(),
         },
         VOL_I => vol_tip(),
-        // one cell per device: the tooltip names the device under the pointer, its level and what it is
-        i if is_bt(i) => tf!("Заряд Bluetooth: {}", "Bluetooth battery: {}", ja: "Bluetooth バッテリー：{}", pt: "Bateria Bluetooth: {}", zh: "蓝牙电量：{}", btbat::tip_of((BT_I - i) as usize)),
+        // one cell per device: the tooltip names the device under the pointer, its level and what it is. When the bar has no
+        // room for a cell per device the one cell speaks for all of them, and says how many more it stands for
+        i if is_bt(i) => {
+            let t = btbat::tip_of((BT_I - i) as usize);
+            let more = btbat::count().max(0) - bt_shown();
+            let t = if more > 0 { format!("{t} · +{more}") } else { t };
+            tf!("Заряд Bluetooth: {}", "Bluetooth battery: {}", ja: "Bluetooth バッテリー：{}", pt: "Bateria Bluetooth: {}", zh: "蓝牙电量：{}", t)
+        }
         BAT_I => match BAT.get() {
             (p, ac) if p >= 0 => format!("Battery {p}%{}", if ac { " · plugged in" } else { "" }),
             _ => String::new(),
@@ -1016,6 +1160,18 @@ unsafe fn hide_taskbar_if_shown() {
     }
 }
 
+/// The strip the work area keeps for the bar above it, 0 when nothing stands in the way of a maximized window: the dock and
+/// a bar that hides itself both leave the whole screen to the window.
+fn strip_of() -> i32 {
+    if dock() || i18n::style::autohide() {
+        0
+    } else {
+        bar_h()
+    }
+}
+
+thread_local! { static STRIP: Cell<i32> = const { Cell::new(-1) }; } // the strip the work area was last cut with
+
 /// Reserves a strip on the bar's screen edge so maximized windows stay clear of it.
 unsafe fn place(hwnd: HWND) {
     apply_opacity(hwnd);
@@ -1024,8 +1180,9 @@ unsafe fn place(hwnd: HWND) {
     ab.cbSize = size_of::<APPBARDATA>() as u32;
     ab.hWnd = hwnd;
     // the reserved strip: the bar itself plus the dock's gap under it
-    // the dock reserves nothing: maximized windows take the whole screen and the dock slides away over them
-    let strip = if dock() || i18n::style::autohide() { 0 } else { bar_h() };
+    // the dock reserves nothing: maximized windows take the whole screen and the dock slides away over them; so does a bar
+    // that hides itself — with "auto-hide" on, a maximized window reaches the screen's top edge and the bar slides away over it
+    let strip = strip_of();
     if vert() {
         let left = i18n::style::side() == i18n::style::Side::Left;
         ab.uEdge = if left { ABE_LEFT } else { ABE_RIGHT };
@@ -1054,6 +1211,8 @@ unsafe fn place(hwnd: HWND) {
     BAR_WORK.set((work.left, work.top, work.right, work.bottom));
     set_work_area(work);
     let (x, w) = bar_x_w();
+    BAR_WANT.store(if style().mac_like() && !vert() && !dock() { want_w(sc(36)) as isize } else { 0 }, Relaxed);
+    STRIP.set(strip);
     let bh = bar_h(); // the window's own height: it fills its strip, its top flush with the screen's own top edge
     // the dock is a pill; so are the macOS bar's two ends, but only while the glass is off — with the glass on, the bar's alpha
     // channel shapes them (see `glass::submit`), which keeps the curve antialiased; the other styles are a plain strip
@@ -2223,6 +2382,14 @@ fn refresh() {
 fn refresh_windows() {
     refresh_buttons();
     BTNS.with_borrow(|b| b.iter().flat_map(|b| &b.wins).for_each(|&w| unsafe { hide_stub(w); fit_normal(w); fit_restored(w); fit_screen_sized(w) }));
+    // the macOS bar is exactly as wide as its row: a window opening or closing, a pin, a tray icon or a wider menu title
+    // changes how much the row needs, so the strip takes its new width at once instead of after the next display change
+    unsafe {
+        let bar = BAR.load(Relaxed) as HWND;
+        if !bar.is_null() && style().mac_like() && !vert() && !dock() && want_w(sc(36)) as isize != BAR_WANT.load(Relaxed) {
+            place(bar);
+        }
+    }
 }
 
 /// Everything polled once a second: battery, volume, wifi, explorer, dead tray icons.
@@ -2667,7 +2834,7 @@ unsafe fn drag_target(hwnd: HWND, x: i32, y: i32) -> Option<DragButton> {
     GetClientRect(hwnd, &mut rect);
     let (axis, length) = if vert() { (y, rect.bottom) } else { (x, rect.right) };
     let layout = layout(length);
-    let count = if dockbar::wanted() { 1 } else { BTNS.with_borrow(|b| b.len()) as i32 };
+    let count = if dockbar::wanted() { 1 } else { shown_n().max(0) };
     let lead = if i18n::style::start_left() { LEAD - 1 } else { LEAD }; // the same slots as Layout::btn_pos
     drag_slot(axis, layout.x0, layout.bw, layout.gap, count, layout.apps.0, lead).and_then(button_key)
 }
@@ -2688,17 +2855,39 @@ fn layout(w: i32) -> Layout {
     let margin = (w - apps.0) + sc(8); // keep the button group centered and clear of both sides
     let sl = i18n::style::start_left();
     // the macOS dock below carries the app buttons: the bar keeps Start, search and Task View
-    let btns_len = if dockbar::wanted() { 1 } else { BTNS.with_borrow(|b| b.len()) as i32 };
+    let shown = if dockbar::wanted() { 1 } else { shown_n() };
+    // when the row cannot hold every button, one of its places becomes the "more" chip (see `shown_n`)
+    let chip = i32::from(!dockbar::wanted() && shown < BTNS.with_borrow(|b| b.len()) as i32);
+    let btns_len = shown + chip;
     let total_n = btns_len + LEAD; // + the search and Task View slots
-    let bw = (((w - 2 * margin + gap) / total_n.max(1)) - gap).clamp(sc(16), sc(44 + BAR_D[bar_class()]));
+    // a macOS bar hands the group the room it really has — from the left end to the tray icons, less the menu titles and a
+    // margin each side — so its buttons grow with the strip instead of staying thumbnail-sized in a wide bar. (The other styles
+    // keep the older, deliberately conservative estimate they were tuned with.)
+    let menu_w = if menubar::wanted() && !appmenu::anchored() { menubar::width() } else { 0 };
+    // A window that handed its title bar over stands its title and its own three buttons in the middle of the bar (see
+    // `appmenu`): the app button group keeps to the room left of that block, so nothing it holds can ever land on the
+    // window's buttons. `band` is where that room ends — the tray side itself when there is no such window.
+    let head = head_need();
+    // the rule between the window's menus and its title stands inside that block's left end, so the buttons stop short of it
+    let band = if head > 0 { ((w - head) / 2 - appmenu::head_lead() - sc(8)).max(sc(8)) } else { apps.0 };
+    let bw = if style().mac_like() && !vert() {
+        let avail = (band - sc(8) - menu_w - end_pad()).max(0);
+        (((avail + gap) / total_n.max(1)) - gap).clamp(sc(16), sc(44 + BAR_D[bar_class()]))
+    } else {
+        let span = if head > 0 { (band - end_pad()).max(0) } else { w - 2 * margin };
+        (((span + gap) / total_n.max(1)) - gap).clamp(sc(16), sc(44 + BAR_D[bar_class()]))
+    };
     let group_n = total_n - i32::from(sl);
     // centred in what the bar actually has to offer: everything left of the tray icons. Centring on the full width put the
     // group a tray-width too far right, with a wide gap on the left and none before the clock; and the row is measured with
     // every button it holds (open windows included), or the extra ones hang out to the right and it still looks off-centre.
     let free_l = if sl { end_pad() + bw + gap } else { 0 };
-    let free_w = (apps.0 - free_l).max(0);
-    let gw = group_n * (bw + gap) - gap;
-    let right_limit = w - margin - gw; // never so far right that the windows' buttons run into the tray
+    let free_w = (band - free_l).max(0);
+    // with Start in the corner the menu titles stand inside the run, between Task View and the first app button (see
+    // Layout::btn_pos), so they take up room the centring has to allow for — or the last buttons run into the tray
+    let menu_run = if sl && menu_w > 0 { menu_w + gap } else { 0 };
+    let gw = group_n * (bw + gap) - gap + menu_run;
+    let right_limit = if head > 0 { band - gw } else { w - margin - gw }; // never so far right that the buttons run into the tray
     let centered = free_l + (free_w - gw).max(0) / 2;
     let (start_left_x, left_min) = if sl {
         let sx = end_pad();
@@ -2747,7 +2936,7 @@ unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
     if x >= l.sys.0 {
         let d = x - l.sys.0;
         let (lw, ww) = (sc(SYS_LANG), sc(SYS_WIFI));
-        let n = btbat::count().max(0);
+        let n = bt_shown();
         let stride = sc(SYS_BT + SYS_BT_SEP);
         let bt = if n > 0 { n * stride + if BAT.get().0 >= 0 { sc(SYS_BT_SEP) } else { 0 } } else { 0 };
         if d < lw {
@@ -2791,11 +2980,16 @@ unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
         return id;
     }
     // search, Task View, then the buttons (Start first unless it is pinned left): each one where it is painted
-    let btns = if dockbar::wanted() { 1 } else { BTNS.with_borrow(|b| b.len()) as i32 };
+    let btns = if dockbar::wanted() { 1 } else { shown_n().max(0) };
     for i in 0..btns.max(0) {
         let bx = l.btn_pos(i);
         if x >= bx && x < bx + l.bw {
             return i;
+        }
+    }
+    if let Some(cx0) = more_x(&l) {
+        if x >= cx0 && x < cx0 + l.bw {
+            return MORE; // the chip standing in for the buttons that did not fit
         }
     }
     let search = l.x0;
@@ -2927,6 +3121,14 @@ unsafe fn bar_step(hwnd: HWND) {
             ShowWindow(hwnd, SW_HIDE); // not just moved away: a hidden bar cannot cover a game
         }
     }
+    // the shade under the bar and the pane that blurs what is behind it are windows of their own, and they kept the place they
+    // were last painted at: driven from here, they slide out with the bar and go when it does, instead of leaving a frame of
+    // shadow standing at the screen's edge with nothing above it
+    // the blur first, the shade last: each pane puts itself right under the bar, so the shade ends up above the blur. The blur
+    // pane is a rectangle and DWM frosts the whole of it, pill or no pill — left above the shade, it smeared the shade's ring
+    // into a pale band hugging the bar's rounded ends, which is the light seam that read as the shade standing off the bar.
+    blur::follow(hwnd);
+    shadow::follow(hwnd);
 }
 
 /// True when the foreground window covers the whole primary monitor (game, F11 video, presentation).
@@ -3467,7 +3669,7 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     let grp = cell(l.sys.0 + sc(SYS_LANG + 2), l.sys.1 - l.sys.0 - sc(SYS_LANG + 2));
     let (tg, pg) = (
         hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I) || is_bt(hot) || fly::is_open(fly::Kind::Quick)),
-        (0..btbat::count().max(0)).map(|i| press_t(BT_I - i)).fold(press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)), f32::max),
+        (0..bt_shown()).map(|i| press_t(BT_I - i)).fold(press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)), f32::max),
     );
     if tg > 0.01 || pg > 0.0 {
         fill(dc, grp, mix(mix(pal().bg, pal().hover, tg), pal().accent, 0.5 * pg), lozenge(grp));
@@ -3484,7 +3686,7 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     // one cell per paired device that reports a level, right above the machine's own battery: the glyph says what the device
     // is (mouse, keyboard, headset) in the level's own colour, the number stays white so it reads as a number, the order is
     // lowest level first so the one that needs charging sits closest to the top, and a hairline opens each cell
-    for d in btbat::list().into_iter().take(btbat::count().max(0) as usize) {
+    for d in btbat::list().into_iter().take(bt_shown() as usize) {
         hair_h(dc, yb + sc(SYS_BT_SEP / 2), (lft + rgt) / 2);
         yb += sc(SYS_BT_SEP);
         SelectObject(dc, f_glyph);
@@ -3663,8 +3865,9 @@ unsafe fn paint(hwnd: HWND) {
     text(dc, "\u{E7C4}", tb, if hot == TASKVIEW { pal().text } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
 
     // Start, pinned apps, open windows (center)
+    let shown = if dockbar::wanted() { 1 } else { shown_n().max(0) as usize };
     BTNS.with_borrow(|btns| {
-        for (i, b) in btns.iter().enumerate().take(if dockbar::wanted() { 1 } else { usize::MAX }) {
+        for (i, b) in btns.iter().enumerate().take(shown) {
             let x = l.btn_pos(i as i32);
             let r = RECT { left: x, top, right: x + l.bw, bottom: bot };
             let act = b.wins.contains(&fg);
@@ -3712,6 +3915,17 @@ unsafe fn paint(hwnd: HWND) {
         }
     });
 
+    // the "more" chip: the buttons the row had no place for, listed on a click (see `shown_n`)
+    if let Some(cx0) = more_x(&l) {
+        let r = RECT { left: cx0, top, right: cx0 + l.bw, bottom: bot };
+        let th = hv(MORE, hot == MORE);
+        if th > 0.01 || press_t(MORE) > 0.0 {
+            fill(dc, r, mix(mix(pal().bg, pal().hover, th), pal().accent, 0.5 * press_t(MORE)), lozenge(r));
+        }
+        SelectObject(dc, f_glyph);
+        text(dc, "\u{E712}", r, mix(pal().dim, pal().text, 0.3 + 0.5 * th), DT_CENTER);
+    }
+
     // a hairline between the app buttons and the tray side
     fill(dc, RECT { left: l.apps.0 - sc(5), top: mid - sc(9), right: l.apps.0 - sc(5) + 1, bottom: mid + sc(9) }, pal().line, 0);
 
@@ -3749,7 +3963,7 @@ unsafe fn paint(hwnd: HWND) {
     let grp = RECT { left: tb.left + sc(SYS_LANG + 2), top, right: tb.right, bottom: bot };
     let (tg, pg) = (
         hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I) || is_bt(hot) || fly::is_open(fly::Kind::Quick)),
-        (0..btbat::count().max(0)).map(|i| press_t(BT_I - i)).fold(press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)), f32::max),
+        (0..bt_shown()).map(|i| press_t(BT_I - i)).fold(press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)), f32::max),
     );
     if tg > 0.01 || pg > 0.0 {
         fill(dc, grp, mix(mix(pal().bg, pal().hover, tg), pal().accent, 0.5 * pg), lozenge(grp));
@@ -3766,7 +3980,7 @@ unsafe fn paint(hwnd: HWND) {
     // one cell per paired device that reports a level, before the machine's own battery: the glyph says what the device is and
     // carries the level's colour (green, amber under 30%, red under 15%), while the number stays white, lowest first, and a
     // hairline opens each cell so the run is bracketed like the other groups of the pill
-    for d in btbat::list().into_iter().take(btbat::count().max(0) as usize) {
+    for d in btbat::list().into_iter().take(bt_shown() as usize) {
         hair_v(dc, xb + sc(SYS_BT_SEP / 2), mid);
         xb += sc(SYS_BT_SEP);
         SelectObject(dc, f_glyph);
@@ -3795,14 +4009,18 @@ unsafe fn paint(hwnd: HWND) {
         text(dc, &format!("{pct}%"), cell(x + bw + sc(8), sc(SYS_BAT_PCT)), pal().text, DT_LEFT);
     }
 
-    // time (semibold) over the date (dimmed); the cell is as wide as the wider line, so both get the same air
+    // the clock: the time in the semibold face, the date right after it in the small dimmed one, the pair centred in a cell as
+    // wide as both together. One row instead of two is what lets the macOS strip stay thin.
     let cb = cell(l.clock.0, l.clock.1 - l.clock.0);
     glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal), cb, pal().bg, pal().hover, sc(8));
     let (tm, dt) = clock_texts();
+    let tw = text_size(dc, f_bold, &tm).0;
+    let dw = text_size(dc, f_small, &dt).0;
+    let x0 = cb.left + ((cb.right - cb.left) - (tw + sc(CLOCK_GAP) + dw)).max(0) / 2;
     SelectObject(dc, f_bold);
-    text(dc, &tm, RECT { left: cb.left, top: cb.top, right: cb.right, bottom: mid + sc(1) }, pal().text, DT_CENTER);
+    text(dc, &tm, RECT { left: x0, top: cb.top, right: x0 + tw + sc(1), bottom: cb.bottom }, pal().text, DT_LEFT);
     SelectObject(dc, f_small);
-    text(dc, &dt, RECT { left: cb.left, top: mid - sc(1), right: cb.right, bottom: cb.bottom }, mix(pal().dim, pal().text, 0.35), DT_CENTER);
+    text(dc, &dt, RECT { left: x0 + tw + sc(CLOCK_GAP), top: cb.top, right: cb.right, bottom: cb.bottom }, mix(pal().dim, pal().text, 0.35), DT_LEFT);
     }
 
     if f.is_null() {
@@ -3943,6 +4161,64 @@ fn windows_ru(n: usize) -> String {
         },
     };
     format!("{n} {w}")
+}
+
+/// The list behind the "more" chip: every button the row had no place for. A running app contributes a line per window, a
+/// pinned one that is not running a line that starts it; the menu hangs under the chip like the app menus do.
+/// The folded Bluetooth cell: the devices the bar has no room for a cell each, lowest level first, with the level and what the
+/// device is in every line. A click on a line opens the page the levels come from — the same page a device cell opens when
+/// they are not folded.
+unsafe fn bt_menu(hwnd: HWND) {
+    let items: Vec<fly::MItem> = (0..btbat::list().len()).map(|i| fly::MItem::new(btbat::tip_of(i))).collect();
+    if items.is_empty() {
+        open(&wide("ms-settings:bluetooth"));
+        return;
+    }
+    let cx = tip_cx(&bar_layout(hwnd), BT_I);
+    fly::menu(cx, None, items, |_| open(&wide("ms-settings:bluetooth")));
+}
+
+unsafe fn more_menu(hwnd: HWND) {
+    #[derive(Clone)]
+    enum A {
+        Win(HWND),
+        Open(Vec<u16>),
+    }
+    let shown = shown_n().max(1) as usize;
+    let mut rows: Vec<(fly::MItem, A)> = Vec::new();
+    BTNS.with_borrow(|b| {
+        for btn in b.iter().skip(shown) {
+            if btn.wins.is_empty() {
+                // pinned but closed: the line is the way back to it, like a taskbar button that is a launcher
+                if let Some(p) = btn.pin {
+                    if let Some((lnk, icon)) = PINS.with_borrow(|p2| p2.get(p).map(|x| (wstr_of(&x.lnk), x.icon))) {
+                        if !lnk.is_empty() {
+                            let stem = std::path::Path::new(&lnk).file_stem().unwrap_or_default().to_string_lossy().to_string();
+                            let name: String = stem.chars().take(1).flat_map(char::to_uppercase).chain(stem.chars().skip(1)).collect();
+                            rows.push((fly::MItem { icon, ..fly::MItem::new(name) }, A::Open(wide(&lnk))));
+                        }
+                    }
+                }
+                continue;
+            }
+            for &w in &btn.wins {
+                let mut b = [0u16; 256];
+                let n = GetWindowTextW(w, b.as_mut_ptr(), 256).max(0) as usize;
+                rows.push((fly::MItem { icon: icon_of(w), ..fly::MItem::new(String::from_utf16_lossy(&b[..n])) }, A::Win(w)));
+            }
+        }
+    });
+    if rows.is_empty() {
+        return;
+    }
+    let acts: Vec<A> = rows.iter().map(|x| x.1.clone()).collect();
+    let items: Vec<fly::MItem> = rows.into_iter().map(|x| x.0).collect();
+    let cx = tip_cx(&bar_layout(hwnd), MORE);
+    fly::menu(cx, None, items, move |i| match acts.get(i) {
+        Some(A::Win(w)) => bring(*w),
+        Some(A::Open(l)) => open(l),
+        None => {}
+    });
 }
 
 /// Right-click menu of an app button, like the Windows 11 jump list: the app on top, its windows (when there are several),
@@ -4546,6 +4822,8 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
         VOL_I | BAT_I => fly::toggle_click(fly::Kind::Quick),
         // the level comes from the system's Bluetooth page and that page is where it is explained: click opens it
         // any device cell opens the page the levels come from: the tooltip already says which device it was
+        // ...except when the bar had no room for a cell per device and folded them into one: then the click lists them
+        i if is_bt(i) && bt_shown() < btbat::count().max(0) => bt_menu(BAR.load(Relaxed) as HWND),
         i if is_bt(i) => open(&wide("ms-settings:bluetooth")),
         CLOCK if left => fly::toggle_click(fly::Kind::Cal),
         CLOCK => {
@@ -4582,6 +4860,7 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
         }
         0 if left => fly::toggle_click(fly::Kind::Start),
         0 => start_menu(),
+        MORE if left => more_menu(BAR.load(Relaxed) as HWND),
         h if menubar::owns(h) => menubar::activate(BAR.load(Relaxed) as HWND, h),
         1.. => {
             let (wins, lnk) = BTNS.with_borrow(|b| b.get(h as usize).map(|b| (b.wins.clone(), b.pin.and_then(|p| PINS.with_borrow(|p2| p2.get(p).map(|x| x.lnk.clone()))))).unwrap_or_default());
@@ -4630,8 +4909,9 @@ unsafe fn min_rect(info: *mut ShellHookInfo, bar: HWND) {
     let exe = exe_of(w);
     let i = BTNS.with_borrow(|b| b.iter().position(|b| b.wins.contains(&w)).or_else(|| b.iter().position(|b| !exe.is_empty() && b.wins.first().is_some_and(|&x| exe_of(x) == exe))));
     let x = match i {
-        Some(i) => l.btn_pos(i as i32),
-        None => (l.x0 + l.apps.0) / 2, // no button (yet): the middle of the bar
+        Some(i) if (i as i32) < shown_n() => l.btn_pos(i as i32),
+        // its button is not on the row (it sits in the "more" chip): the middle of the bar is the closest thing to a place
+        _ => (l.x0 + l.apps.0) / 2,
     };
     if vert() {
         let left = bar_x() + sc(4);
@@ -4658,6 +4938,7 @@ unsafe fn tip_cx(l: &Layout, h: i32) -> i32 {
         // the middle of the cell under the pointer, so the tip sits over the device it describes
         i if is_bt(i) => l.sys.0 + sc(SYS_LANG + SYS_WIFI + SYS_VOL) + sc(SYS_BT) * ((BT_I - i) * 2 + 1) / 2,
         BAT_I => l.sys.0 + sc(130),
+        MORE => more_x(l).map_or(l.apps.0 - sc(12), |x| x + l.bw / 2),
         t if (TAPP..TAPP + 100).contains(&t) => l.apps.0 + (t - TAPP) * sc(24) + sc(12),
         i => l.btn_pos(i) + l.bw / 2,
     }
@@ -4834,7 +5115,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_TIMER => {
             hide_taskbar_if_shown();
-            if work_area_drifted() { place(hwnd); }
+            // "auto-hide" turned on or off: the work area has to give the strip back (or take it again) at once, or a window
+            // maximized before the switch keeps a band of screen it cannot use
+            if work_area_drifted() || strip_of() != STRIP.get() { place(hwnd); }
             refresh_status();
             btbat::watch(); // a device that connected or went away is read at once, within the second
             btbat::tick(15_000); // a level every 15 s on a worker thread, which repaints when the list changed
@@ -5304,7 +5587,7 @@ mod tests {
     }
 
     /// The clock cell is measured from the time and the date in the bar's own fonts, so the air around the block is the
-    /// same in every language, and the date of a locale still fits (no ellipsis, no clipped slash).
+    /// same in every language, and both still fit in the one row they share (no ellipsis, no clipped slash).
     #[test]
     fn clock_cell_fits_every_locale() {
         use super::*;
@@ -5317,8 +5600,7 @@ mod tests {
                 let (tm, dt) = clock_texts_of(locale);
                 let (tw, dw) = (text_size(dc, f_time, &tm).0, text_size(dc, f_date, &dt).0);
                 let w = clock_cell_w(tw, dw);
-                assert!(tw <= w - 2 * sc(CLOCK_PAD), "{name}: the time {tm} does not fit its cell");
-                assert!(dw <= w - 2 * sc(CLOCK_PAD), "{name}: the date {dt} does not fit its cell");
+                assert!(tw + dw + sc(CLOCK_GAP) <= w - 2 * sc(CLOCK_PAD), "{name}: the time {tm} and the date {dt} do not fit their cell");
                 assert!(w >= sc(CLOCK_MIN), "{name}: the cell is narrower than the minimum");
             }
             DeleteDC(dc);

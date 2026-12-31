@@ -110,6 +110,7 @@ enum Op {
     HotPass, // asks for the hotspot's password
     UiLang, // the language of every RustShell program
     Autohide, // the RustShell bar: hidden until the pointer reaches its edge
+    MaxHide, // with auto-hide on: a maximized window takes the whole screen and the bar steps aside for it
     BarSize,  // small, normal, large
     IconSize, // the icons of the bar, as a percentage
     BarSide,  // which edge of the screen the bar sits on
@@ -1285,6 +1286,18 @@ fn pages() -> Vec<Page> {
                     || Some(rustshell_common::style::autohide()),
                     Op::Autohide,
                 ),
+                Row::Switch(
+                    t!(
+                        "Развёрнутое окно на весь экран",
+                        "A maximized window takes the whole screen",
+                        ja: "最大化したウィンドウを全画面に",
+                        pt: "Uma janela maximizada ocupa a tela toda",
+                        zh: "应用最大化时顶栏让位（窗口占满全屏）"
+                    )
+                    .into(),
+                    || Some(rustshell_common::style::max_hide()),
+                    Op::MaxHide,
+                ),
                 Row::Cycle(t!("Размер панели", "Bar size", ja: "バーのサイズ", pt: "Tamanho da barra", zh: "任务栏大小").into(), bar_size_text, Op::BarSize),
                 Row::Cycle(t!("Размер значков", "Icon size", ja: "アイコンのサイズ", pt: "Tamanho dos ícones", zh: "图标大小").into(), icon_size_text, Op::IconSize),
                 Row::Cycle(t!("Где панель", "Where the bar is", ja: "バーの位置", pt: "Onde fica a barra", zh: "任务栏位置").into(), bar_side_text, Op::BarSide),
@@ -2150,6 +2163,11 @@ unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
         Op::Autohide => {
             // the bar hides itself until the pointer reaches its edge
             rustshell_common::style::set_autohide(!rustshell_common::style::autohide());
+            ping();
+        }
+        Op::MaxHide => {
+            // with auto-hide on, a maximized window keeps the whole screen and the bar steps out of its way
+            rustshell_common::style::set_max_hide(!rustshell_common::style::max_hide());
             ping();
         }
         Op::ModsElev => {

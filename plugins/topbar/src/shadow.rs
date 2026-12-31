@@ -8,10 +8,11 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
 
-const SIDE: i32 = 9; // how far the shade reaches either side of the bar, logical px
-const BELOW: i32 = 12; // and how far below it
-const DROP: f32 = 2.5; // the shade sits this much lower than the plate, as light comes from above
-const FADE: f32 = 8.0; // how far out the shade fades, logical px
+const SIDE: i32 = 6; // how far the shade reaches either side of the bar, logical px
+const BELOW: i32 = 10; // and how far below it
+const DROP: f32 = 1.0; // the shade sits this much lower than the plate, as light comes from above
+const FADE: f32 = 7.0; // how far out the shade fades, logical px
+const TUCK: f32 = 2.0; // and how far it runs back under the plate, so no hairline of background shows between the two
 const DARK: f32 = 0.42; // how dark it is at the plate's rim, at the depth Settings gives 100 %
 
 /// One bar's shade pane, with the geometry and the sheet it was last painted with (both are re-made only when the size or the
@@ -82,16 +83,15 @@ fn dist(x: f32, y: f32, px: f32, py: f32, w: f32, h: f32) -> f32 {
     (qx.max(0.0).hypot(qy) + qx.max(qy).min(0.0)) - r
 }
 
-/// The shade's alpha at a pixel of the pane: nothing under the plate (it covers the shade itself), and a squared falloff just
-/// outside it. The strength is measured against the plate dropped by `DROP`, so more of the shade ends up below the bar.
+/// The shade's alpha at a pixel of the pane: full at the plate's rim and a squared falloff just outside it. The strength is
+/// measured against the plate dropped by `DROP`, so more of the shade ends up below the bar. It also runs a couple of pixels
+/// under the plate (`TUCK`): cut off exactly at the rim, the plate's own anti-aliased edge left a hairline of background
+/// between the pill and its shade, and over a light window that hairline read as the shade standing off the bar.
 fn alpha_at(x: i32, y: i32, plate: (f32, f32, f32, f32), dark: f32) -> u32 {
     let (px, py, pw, ph) = plate;
     let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-    if dist(fx, fy, px, py, pw, ph) <= 0.0 {
-        return 0;
-    }
     let d = dist(fx, fy, px, py + DROP, pw, ph);
-    let t = (1.0 - d / FADE).clamp(0.0, 1.0);
+    let t = if d >= 0.0 { (1.0 - d / FADE).max(0.0) } else { (1.0 + d / TUCK).max(0.0) };
     (255.0 * dark * t * t) as u32
 }
 
@@ -192,6 +192,10 @@ pub(crate) unsafe fn follow(bar: HWND) {
             s.at = (i32::MIN, i32::MIN); // the new sheet has to be handed over
         }
         if s.shown && s.at == at {
+            // nothing moved, but the z-order still has to be claimed again: the blur pane re-inserts itself under the bar on
+            // its own every step, and a shade that only sits there until it moves ends up underneath it — smeared by DWM's
+            // frost into the pale band that read as the shade standing off the bar
+            SetWindowPos(s.pane, bar, at.0, at.1, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             return;
         }
         let screen = GetDC(null_mut());

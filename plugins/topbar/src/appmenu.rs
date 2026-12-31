@@ -70,7 +70,18 @@ fn gap() -> i32 {
     sc(8)
 }
 fn pad() -> i32 {
-    sc(7)
+    sc(5)
+}
+/// The air between the last menu title and the rule that keeps it away from the window's title.
+const SEP_AIR: i32 = 5;
+/// The air between that rule and the window's title: the title is a name of its own, not another label of the row before it.
+const TITLE_AIR: i32 = 8;
+
+/// How much room the rule and its two sides take between the menu row and the window's title. The layout keeps the bar's own
+/// buttons clear of all three (see `main::layout`), and `head_need` counts it, so a wide title gets a wider bar instead of a
+/// title squeezed up against the menu row.
+pub(crate) fn head_lead() -> i32 {
+    sc(SEP_AIR) + sc(1).max(1) + sc(TITLE_AIR)
 }
 
 /// The window the row belongs to: the one in front, if it is one that handed its bar over.
@@ -132,20 +143,36 @@ unsafe fn bar_w() -> i32 {
     r.right
 }
 
-/// Where the window's title starts: in the middle of the bar.
-unsafe fn title_x(h: &Held) -> i32 {
-    ((bar_w() - h.title_w) / 2).max(pad())
+/// The three window buttons and the air between them, end to end.
+fn dots_w() -> i32 {
+    3 * dot() + 2 * gap()
+}
+
+/// How far the block a handed-over window stands in the middle of the bar reaches *left* from that middle: its three buttons
+/// reach half their width past it, and the title runs from there towards the bar's own menus, behind the rule that keeps the
+/// two apart. 0 while no window is handed over. The bar's layout reads this, so its own buttons keep clear of that block (see
+/// `main::layout`), and the bar grows for it instead of letting anything stand on the window's buttons or its title (see
+/// `main::want_w`).
+pub(crate) fn head_need() -> i32 {
+    cur().map_or(0, |h| dots_w() / 2 + sc(12) + sc(1) + sc(12) + head_lead() + h.title_w)
+}
+
+/// Where its three buttons start: in the middle of the bar, so nothing else on the row can ever land on them — the title
+/// then stands to their left, between them and the bar's own menus.
+unsafe fn dots_x(_h: &Held) -> i32 {
+    ((bar_w() - dots_w()) / 2).max(pad())
 }
 
 /// The thin rule between the title and its buttons: a title standing at a window's own corners would otherwise read as one
 /// more label of the buttons that follow it.
 unsafe fn rule_x(h: &Held) -> i32 {
-    title_x(h) + h.title_w + sc(12)
+    dots_x(h) - sc(12)
 }
 
-/// Where its three buttons start: right beside the rule, on the far side of the title.
-unsafe fn dots_x(h: &Held) -> i32 {
-    rule_x(h) + sc(12)
+/// Where the window's title starts: its last letter ends at the rule, so a long title grows away from the buttons, towards
+/// the bar's own menus, instead of pushing the buttons off the middle.
+unsafe fn title_x(h: &Held) -> i32 {
+    (rule_x(h) - sc(12) - h.title_w).max(pad())
 }
 
 /// The middle of the button at position `k` (0 = minimize, 1 = zoom, 2 = close) across the bar, for a tip under it.
@@ -198,10 +225,21 @@ pub(crate) unsafe fn paint(dc: HDC, left: i32, top: i32, bot: i32, hot: i32) -> 
         }
         text(dc, t, r, if on { pal().text } else { mix(pal().text, pal().dim, 0.12) }, DT_CENTER);
     }
-    // the title, in the middle of the bar
+    // the title, right up against its rule: it ends where the buttons begin, and a title too long for the room left of them
+    // is cut with an ellipsis rather than run over them. The room it has begins after the rule that follows the menu row, so
+    // the menus, however wide they are, never reach it and never cover it.
+    let menus_end = items.last().map_or(0, |(_, ix, w)| left + ix + w);
+    let mut title_floor = 0;
+    if menus_end > 0 && tw > 0 {
+        let sx = menus_end + sc(SEP_AIR);
+        let one = sc(1).max(1);
+        fill(dc, RECT { left: sx, top: mid - sc(7), right: sx + one, bottom: mid + sc(7) }, mix(pal().text, pal().bg, 0.62), 0);
+        title_floor = sx + one + sc(TITLE_AIR);
+    }
     if tw > 0 {
-        let tx = title_x(&h);
-        text(dc, &title, RECT { left: tx, top, right: tx + tw, bottom: bot }, mix(pal().text, pal().dim, 0.45), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        let tx = title_x(&h).max(title_floor);
+        let right = (rule_x(&h) - sc(12)).max(tx + sc(2));
+        text(dc, &title, RECT { left: tx, top, right, bottom: bot }, mix(pal().text, pal().dim, 0.45), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
     // the rule that keeps the title apart from its buttons
     let rx = rule_x(&h);
@@ -574,6 +612,12 @@ unsafe fn follow_front() {
         give_all_back();
         return;
     }
+    // a maximized window may keep the screen whole, with its own caption where Windows put it: then nothing is taken over at
+    // all, and the bar steps aside for it while it is in front (see `Style::max_hide`)
+    if i18n::style::max_hide_now() {
+        give_all_back();
+        return;
+    }
     // a window that moved itself -- it was restored, dragged or laid out anew -- takes its bar back and is left alone
     let mut lost = Vec::new();
     let mut moved = Vec::new();
@@ -697,8 +741,8 @@ unsafe fn follow_front() {
 /// Whether the window in front has just been maximized and has not handed its bar over yet: the bar then looks again at
 /// once instead of waiting for its next tick, so the app is not left sitting there with two title bars for a moment.
 pub(crate) unsafe fn waiting() -> bool {
-    if !menubar::wanted() {
-        return false;
+    if !menubar::wanted() || i18n::style::max_hide_now() {
+        return false; // a maximized window keeps its own caption (see `Style::max_hide`): there is nothing to take over
     }
     let fg = GetForegroundWindow();
     if fg.is_null() || fg == BAR.load(Relaxed) as HWND || own_window(fg) || holds(fg) || !ours(fg) {
@@ -723,7 +767,7 @@ pub(crate) unsafe fn growing(win: HWND) -> bool {
     // `ours` first: the caller locks the window on a true answer, and a window on another screen is never taken over. Locking
     // it stops it drawing until the lock is lifted, and an app that lays itself out again on every move (an IDE with a dozen
     // forms, say) then spends the whole relayout with its painting suppressed: it flickers and stops answering the eye.
-    if win.is_null() || !menubar::wanted() || GetForegroundWindow() != win || holds(win) || !ours(win) {
+    if win.is_null() || !menubar::wanted() || i18n::style::max_hide_now() || GetForegroundWindow() != win || holds(win) || !ours(win) {
         return false;
     }
     grown(win)
@@ -999,7 +1043,7 @@ unsafe fn take(win: HWND) -> Option<Held> {
             if s.is_empty() {
                 continue;
             }
-            let w = text_size(dc, f, &s).0 + 2 * sc(9);
+            let w = text_size(dc, f, &s).0 + 2 * sc(menubar::PAD);
             items.push((s, x, w));
             x += w;
         }

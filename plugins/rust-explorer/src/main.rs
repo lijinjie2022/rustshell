@@ -1199,7 +1199,9 @@ fn desktop_row_spacing(height: i32, desired: i32) -> i32 {
 }
 fn set_desktop_spacing(list: HWND) -> bool {
     let scale = desktop_scale() as i32;
-    let (cx, desired_cy) = ((88 * scale + 50) / 100, (96 * scale + 50) / 100);
+    // 98 rather than 96: the name sits 2 px lower than the control would put it (DESK_TEXT_DROP), so the cell has to be two
+    // pixels taller or a two-line name runs into the next row's icon
+    let (cx, desired_cy) = ((88 * scale + 50) / 100, (98 * scale + 50) / 100);
     // the list spans every monitor (#125): rows are fitted to the primary monitor's free height, where desk::Grid starts
     let height = (unsafe { GetSystemMetrics(SM_CYSCREEN) }) - desk_top() - desk_bottom();
     let cy = desktop_row_spacing(height, ui::sc(desired_cy));
@@ -6223,6 +6225,10 @@ unsafe extern "system" fn edit_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
 /// light wallpaper (and Windows' own "shadow under icon labels" setting has no say over it), so the shadow is ours: every
 /// line is drawn twice, black one pixel down and right, then white. The rectangles come from the control itself, so the
 /// cells, the hover copy, the drop targets and renaming stay exactly as they were.
+/// How far below the control's own label rect the desktop's names are painted: the two pixels of air between an icon and the
+/// name under it that the boxes were short of.
+const DESK_TEXT_DROP: i32 = 2;
+
 unsafe fn desk_item(cd: &NMLVCUSTOMDRAW) -> LRESULT {
     let list = cd.nmcd.hdr.hwndFrom;
     let i = cd.nmcd.dwItemSpec;
@@ -6254,16 +6260,19 @@ unsafe fn desk_item(cd: &NMLVCUSTOMDRAW) -> LRESULT {
     let lines = desk_lines(dc, &text, lr.right - lr.left - ui::sc(2));
     let sel = put(list, LVM_GETITEMSTATE, i, (LVIS_SELECTED | LVIS_DROPHILITED) as isize) as u32
         & (LVIS_SELECTED | LVIS_DROPHILITED) as u32 != 0;
+    // the name stands DESK_TEXT_DROP below where the control puts it: the icons of a box (and of the desktop) were hugging
+    // their names, and the cell grew by the same two pixels (see set_desktop_spacing) so nothing moves into the next row
+    let ty0 = lr.top + ui::sc(DESK_TEXT_DROP);
     if sel {
         // the plate under a chosen name: how deep it is set in Settings › Personalization (off, pale, the default, deep)
         let a = rustshell_common::style::desk_plate();
         if a > 0 {
-            let plate = RECT { left: lr.left - ui::sc(1), top: lr.top, right: lr.right + ui::sc(1), bottom: lr.top + lh * lines.len() as i32 + ui::sc(2) };
+            let plate = RECT { left: lr.left - ui::sc(1), top: ty0, right: lr.right + ui::sc(1), bottom: ty0 + lh * lines.len() as i32 + ui::sc(2) };
             ui::fill_alpha(dc, plate, ui::pal().accent, a, ui::sc(4));
         }
     }
     for (k, line) in lines.iter().enumerate() {
-        let ty = lr.top + k as i32 * lh;
+        let ty = ty0 + k as i32 * lh;
         let tr = RECT { left: lr.left, top: ty, right: lr.right, bottom: ty + lh };
         ui::name_text(dc, line, tr, 0x00FF_FFFF);
     }
@@ -6372,7 +6381,7 @@ unsafe fn desk_rename(list: HWND, i: usize) {
         let h = (tm.tmHeight + tm.tmExternalLeading).max(ui::sc(14)) + ui::sc(6);
         let e = CreateWindowExW(WS_EX_CLIENTEDGE, w("EDIT").as_ptr(), w(&name).as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_BORDER | ES_CENTER as u32 | ES_AUTOHSCROLL as u32,
-            lr.left - ui::sc(2), lr.top - ui::sc(1), (lr.right - lr.left) + ui::sc(4), h, list, 0 as _, GetModuleHandleW(ptr::null()), ptr::null());
+            lr.left - ui::sc(2), lr.top + ui::sc(DESK_TEXT_DROP) - ui::sc(1), (lr.right - lr.left) + ui::sc(4), h, list, 0 as _, GetModuleHandleW(ptr::null()), ptr::null());
         if e.is_null() {
             return;
         }

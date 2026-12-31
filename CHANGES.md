@@ -4,6 +4,124 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-31 — v0.13.8: the bar's shade sits on its plate, and a maximized window can have the whole screen
+
+**A hidden bar no longer leaves a frame of shadow at the screen's edge.** The shade under the bar and the pane that blurs
+what is behind it are layered windows of their own, and they were only re-placed when the bar painted: an auto-hidden bar
+slides out by moving and then hiding its window, which paints nothing, so both stayed exactly where they were last drawn —
+a lit grey frame hanging over the top of a maximized window. `bar_step` now re-places them on every step of the slide
+(`shadow::follow`, `blur::follow` — both already hide themselves when their bar is not visible), so they travel out with
+the bar and go when it does, and come back with it.
+
+**And the shade is drawn tighter around the plate.** Over a wallpaper a shade nine pixels wider than the bar and sitting
+2.5 px lower read as lift; over a window's white caption it read as a second, grey capsule poking out at both ends, with an
+extra edge along the bar. The pane now reaches 6 px to either side and 10 px below, the fade is 7 px, and the drop is down
+to 1 px (`SIDE`, `BELOW`, `FADE`, `DROP`), so the shade hugs the plate's own outline instead of trailing it.
+
+**And the pale band that made the ends look detached is gone.** Tighter numbers did not settle it: over a light caption the
+ends still showed a bright seam between the plate and its shade, so the shade seemed to stand off the bar rather than leave
+it. The seam was the blur pane, not the shade. That pane is a plain rectangle and DWM frosts all of it, stadium-shaped region
+or not, and it was painting *over* the shade — its frost blurred the shade's darkest ring into the background right where the
+ring should meet the plate. Two things put the order right: `bar_step` now runs `blur::follow` before `shadow::follow`, and
+the shade claims its place in the z-order on every call rather than only when it moves (it used to return early once it had
+settled, so the blur, which re-inserts itself under the bar every step, quietly stayed on top). The shade also runs 2 px
+back under the plate (`TUCK`) so the plate's own anti-aliased edge cannot leave a hairline of background between the two.
+
+## 2026-12-31 — a maximized window that keeps the whole screen
+
+**A switch for it, next to "hide it until needed".** With auto-hide on, a maximized window now reaches the screen's top edge
+and keeps its own caption, and the bar slides out of its way instead of taking the window's title bar over: the screen's work
+area keeps no strip at all (`strip_of`, already true with auto-hide) and nothing is lifted or captioned for the bar
+(`appmenu::follow_front`/`waiting`/`growing`). The bar comes back the way any auto-hidden bar does — the pointer at the top
+edge — and then draws over the window it sits on. "应用最大化时顶栏让位（窗口占满全屏）" in Settings › Taskbar
+(`Style::max_hide`, `max-hide.txt`, on unless the file says 0) owns the choice, and it means nothing while auto-hide is off: a
+bar that is always on screen still needs its strip.
+
+**And the strip is given back the moment the switch flips.** The work area used to be cut once, at start and on display
+changes, so turning auto-hide on left a maximized window with a band of screen it could not use until something else moved.
+`place` now writes down the strip it reserved and the one-second tick compares it: a different strip re-places the bar and the
+work area at once, and the maximized windows already on the screen are fitted to it.
+
+## 2026-12-31 — the window's own buttons in the middle, and a bar with room for them
+
+**A handed-over window's three buttons stand in the middle of the bar.** They used to follow the title, whose middle was the
+bar's middle, so the buttons landed half a title to the right of it — right where the app buttons, the tray icons and the
+clock live, and one of them could be covered. Now the buttons are centred on the bar itself and the title ends at the rule in
+front of them, running left towards the bar's own menus (and cut with an ellipsis if the room there is short), so nothing else
+on the row can ever reach them (`plugins/topbar/src/appmenu.rs`: `dots_x`/`rule_x`/`title_x`, `head_need`).
+
+**Its title keeps a lane of its own, and the menu row no longer crowds it.** The titles of a bar's menus stood with nine pixels
+of air on each side; seven now, and the window's own menu row in the same tightness, so the row ends some twenty pixels
+earlier and the whole block of menus sits where a Mac puts it. Behind it stands a hairline — the same rule the title has before
+its buttons — and the title may not start until eight pixels past it: a title that used to run into the last menu now begins
+after a gap, and the air is counted in `head_need`, so a wide title widens the strip instead of squeezing up against the menus
+(`appmenu::SEP_AIR`/`TITLE_AIR`/`head_lead`, `menubar::PAD`). The room `want_w` leaves for the row is measured with the widest
+button slot a macOS bar hands out, so the model never promises more room than the layout then takes, and neither the window's
+buttons nor its title can end up under anything else on the row.
+
+**And the row keeps that block free — the strip grows instead.** `head_need` reports how far the block reaches left from the
+middle, `want_w` grows the bar until the app button group fits beside it, `shown_n` folds buttons into the “more” chip on the
+same account, and `layout` ends the button group at the block's left edge instead of centring it under it
+(`plugins/topbar/src/main.rs`). Measured on this machine: the three discs of a maximised Notepad sit at 569/588/607 px in a
+1187 px bar, i.e. exactly centred, with the tray side clear.
+
+**The restart and shut-down buttons are gone from the bar.** The pill between the system group and the clock was the last
+thing to appear on a strip that has to hold the clock, the system group and the tray; the Start menu has had both commands all
+along. The default in `common/src/style.rs` flipped to *off* (`topbar-power.txt` now says so, where `topbar-no-power.txt`
+used to say the opposite), Settings still shows the switch (“重启和关机按钮”), and the bar's `power_keys`, the pill's hit
+area and the tooltip follow it, so turning it back on is all it takes to get them.
+
+**Bluetooth devices fold into one cell when the bar is as wide as the screen.** A cell per device (glyph, level and a hairline
+each) is what finally pushes a full row past the screen; `bt_folded` then gives the run one cell, and a click on it lists the
+devices — name, level and kind — instead of opening the old page directly, while the tooltip says how many it stands for. The
+fold is decided with every device counted and let go only when the room is back for all of them, so the strip cannot grow,
+fold, shrink and unfold on consecutive frames (`plugins/topbar/src/main.rs`: `bt_shown`/`bt_folded`, `sys_w_of`,
+`right_w_of`, `want_w_of`, `bt_menu`).
+
+## 2026-12-31 — a bar that is as wide as what it holds, and names with room to breathe
+
+**The macOS pill grows with its row.** The golden-ratio width is now a floor, not a fixed size: the bar measures what its row
+needs — the right block (clock, power, the system group, the mods' widgets, the tray icons) plus the left one (menu titles,
+Search, Task View, Start and the app buttons) with the air at both ends — and takes that width, still centred, so both ends
+grow away from the middle as pins, windows, tray icons or a wider menu arrive, and never past the screen itself
+(`bar_w`/`want_w`/`right_w` in `plugins/topbar/src/main.rs`, shared with `second.rs::bar_rect`, so second-monitor bars do the
+same). Growth is triggered from `refresh_windows`, which re-places the bar when the row's need changes, so opening or closing
+an app resizes the strip at once rather than after a display change.
+
+**Its buttons grow with it, too.** On a macOS bar the button slot is now measured from the room the group really has (left end
+to the tray icons, less the menu titles and a margin), instead of the older estimate that reserved a whole right block on both
+sides — that estimate is why a 1187 px bar still drew 16 px buttons. The other styles keep the estimate they were tuned with.
+
+**And when even the screen is not enough, the extra buttons fold into one chip.** At the widest the bar can ever be — the
+screen itself, less its two pixels of air — a row holds only so many buttons at the smallest slot it ever uses; anything past
+that would have to sit on the tray. `shown_n` counts that room, and the row keeps `Start` plus the buttons that fit, giving one
+of its places to a “more” chip (`MORE`, drawn as `…` after the last visible button) that lists the rest on a click: a line per
+window of every folded button, and a line that starts a pinned app which is not running. A short row never grows a chip — at
+least two buttons have to be hidden for one to pay — and the dock bar, which carries the apps below and shows only Start, has
+none at all. Hit-testing, the drag-to-reorder slots and the minimise animation all count only the buttons that are really on
+the row, and a window whose button is folded flies to the middle of the bar instead of to a place that is not there. The
+centring also learned to allow for the menu titles standing inside the run when Start is pinned in the corner, which used to
+push the last buttons over the tray once a row was full.
+
+**The desktop's names sit two pixels lower.** The icons of the boxes (and of the desktop) were hugging their names; the name is
+painted `DESK_TEXT_DROP` below the control's own label rect and the cell grew by the same two pixels
+(`plugins/rust-explorer/src/main.rs`), so a two-line name still has room inside its cell and the next row's icon still starts
+where it did.
+
+## 2026-12-31 — the macOS bar becomes a floating strip at the golden ratio
+
+**The macOS bar is a pill, not a shelf.** In the macOS-style looks the bar no longer runs from edge to edge: it takes
+`MAC_W = 0.618` of the screen's width — the golden proportion — and sits centred, its own 2 px of air on either side kept as a
+floor for very narrow screens and a 360 px minimum so the groups inside never collide (`plugins/topbar/src/main.rs`, `mac_w`;
+`bar_x_w` and `second.rs::bar_rect` share it, so second-monitor bars are cut the same way). It also keeps its top flush with
+the monitor's top edge, so the strip still meets the screen the way the Windows bars do.
+
+**One row of clock, so the strip can be thinner.** The clock used to stack the time over the date; the band had to hold two
+lines. The two now stand in one row — the time in the semibold face, the date after it in the small dimmed one, the pair
+centred in a cell as wide as both together (`CLOCK_GAP`, `CLOCK_PAD`) — and the macOS bar's height drops by 12 px from the
+Windows one (28 px at 100 %, floor 24), its ends keeping a third of that as their radius. The side bar keeps the two lines: it
+is tall, not thin. The unit test that guards the cell now checks that both fit the one row in every locale at 200 %.
+
 ## 2026-12-31 — v0.13.7: an eighth colour for icons, palettes that come with the release, a look you can hand over in one line, frosted glass behind the bar, and a bar that floats with a shadow
 
 **Icons get a colour of their own.** The look had seven colours; upstream's palette has eight, and the eighth is `icon` — the

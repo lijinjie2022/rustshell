@@ -9,7 +9,8 @@ use super::*;
 /// The title ids on the bar: `MENU0 + index`, between the power buttons' ids and the tray block.
 pub(crate) const MENU0: i32 = -60;
 pub(crate) const COUNT: usize = 6;
-const PAD: i32 = 9; // air on each side of a title, logical px
+pub(crate) const PAD: i32 = 7; // air on each side of a title, logical px: the titles of a Mac's bar stand close together, and the
+                              // row is the widest thing on a narrow bar, so it is taken as tight as it still reads
 
 /// The row belongs to the macOS looks, on the top edge, in the horizontal bar only.
 pub(crate) fn wanted() -> bool {
