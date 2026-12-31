@@ -38,8 +38,8 @@ mod clash; // "already there: replace, or keep both?" before a copy or a move ov
 static DESKTOP: AtomicBool = AtomicBool::new(false);
 fn desk() -> bool { DESKTOP.load(Relaxed) }
 /// The style the desktop was last painted in. The "style changed" broadcast can be dropped while a nested dispatch
-/// holds the state, so the two-second tick compares against this and repaints what it missed. u8::MAX: never painted.
-thread_local! { static PAINTED_STYLE: std::cell::Cell<u16> = const { std::cell::Cell::new(u16::MAX) }; } // style and bar opacity the boxes were last painted with
+/// holds the state, so the two-second tick compares against this and repaints what it missed. u32::MAX: never painted.
+thread_local! { static PAINTED_STYLE: std::cell::Cell<u32> = const { std::cell::Cell::new(u32::MAX) }; } // style, bar opacity and shade depth the boxes were last painted with
 /// `--pane`: the second window of the side-by-side view. It is the file area only -- the navigation pane, its ~330 ms of
 /// shell icons and the ribbon belong to the window it was paired from -- and it takes its place from that window
 /// (RX_PAIR_RECT) instead of from window.txt, so pairing never rewrites where the user keeps this window.
@@ -3387,8 +3387,9 @@ pub fn ns_items(addr: &str) -> (String, Vec<(String, String, i32, bool, Vec<u8>)
 
     impl DropT {
         /// The folder a drop at screen point `pt` goes into, lighting what the pointer is over (#187): a folder of the
-        /// left pane, a folder row (or desktop icon), else the folder shown.
-        fn target(&self, pt: &POINTL) -> Option<PathBuf> {
+        /// left pane, a folder row (or desktop icon), else the folder shown. A ZIP row is a target as well — the second flag
+        /// says the drop is added to that archive instead of being filed into a folder.
+        fn target(&self, pt: &POINTL) -> Option<(PathBuf, bool)> {
             use windows_sys::Win32::{Foundation::POINT, Graphics::Gdi::ScreenToClient};
             let mut p = POINT { x: pt.x, y: pt.y };
             let nav = super::ui::nav_window();
@@ -3396,19 +3397,28 @@ pub fn ns_items(addr: &str) -> (String, Vec<(String, String, i32, bool, Vec<u8>)
                 unsafe { ScreenToClient(nav as _, &mut p) };
                 let hit = super::ui::nav_at(p.y);
                 super::ui::nav_hot(hit.as_ref().map_or(-1, |h| h.0 as i32));
-                return hit.map(|h| h.1);
+                return hit.map(|h| (h.1, false));
             }
             let list = super::ST.with_borrow(|st| st.list);
             unsafe { ScreenToClient(list, &mut p) };
             let mut ht: super::LVHITTESTINFO = unsafe { std::mem::zeroed() };
             ht.pt = p;
             let i = super::put(list, super::LVM_HITTEST, 0, &mut ht as *mut _ as isize);
-            let row = super::ST.with_borrow(|st| usize::try_from(i).ok().and_then(|i| st.rows.get(i)).filter(|r| (r.dir || r.name == super::BIN) && !r.hdr).map(|r| st.dir.join(&r.name)));
+            let row = super::ST.with_borrow(|st| usize::try_from(i).ok().and_then(|i| st.rows.get(i)).filter(|r| !r.hdr).map(|r| (st.dir.join(&r.name), r.dir)));
+            // a folder takes the drop, and so does a ZIP: what is dropped on it goes inside the archive. Any other file is no
+            // target of its own — the folder shown is.
+            let row = row.and_then(|(p, dir)| {
+                if dir || super::is_bin(&p) {
+                    Some((p, false))
+                } else {
+                    super::jobs::into_zip(&p).then_some((p, true))
+                }
+            });
             // a folder that is being dragged is no target for itself
-            let row = row.filter(|t| !self.dragged.borrow().contains(t));
+            let row = row.filter(|(t, _)| !self.dragged.borrow().contains(t));
             self.light(if row.is_some() { i } else { -1 });
-            if super::in_zip() { return None; } // nothing can be dropped into an archive
-            Some(row.unwrap_or_else(super::cur_dir))
+            if super::in_zip() { return None; } // nothing can be dropped into an archive this view is inside
+            Some(row.unwrap_or((super::cur_dir(), false)))
         }
 
         fn light(&self, i: isize) {
@@ -3434,8 +3444,9 @@ pub fn ns_items(addr: &str) -> (String, Vec<(String, String, i32, bool, Vec<u8>)
             unsafe {
                 *e = match to {
                     None => DROPEFFECT_NONE,
-                    Some(to) if super::is_bin(&to) => DROPEFFECT_MOVE,
-                    Some(to) if copies(k, self.dragged.borrow().first(), &to) => DROPEFFECT_COPY,
+                    Some((to, true)) => DROPEFFECT_COPY, // into the archive: a copy, the file stays where it is
+                    Some((to, false)) if super::is_bin(&to) => DROPEFFECT_MOVE,
+                    Some((to, false)) if copies(k, self.dragged.borrow().first(), &to) => DROPEFFECT_COPY,
                     Some(_) => DROPEFFECT_MOVE,
                 }
             };
@@ -3469,10 +3480,22 @@ pub fn ns_items(addr: &str) -> (String, Vec<(String, String, i32, bool, Vec<u8>)
                 unsafe { *e = DROPEFFECT_NONE };
                 return Ok(());
             }
-            let Some(to) = to else {
+            let Some((to, zip)) = to else {
                 unsafe { *e = DROPEFFECT_NONE };
                 return Ok(());
             };
+            if zip {
+                // onto a ZIP: what was dropped becomes entries in it (our own packer, so no shell verb is asked for), and the
+                // file it came from is left alone — the effect is a copy
+                let paths = hdrop_paths(o.ok()?)?;
+                unsafe { *e = DROPEFFECT_COPY };
+                // a busy packer refuses the second one rather than queueing it: the status line already shows the running job
+                let started = super::jobs::add_to_zip(self.main, to, paths);
+                if !started {
+                    unsafe { *e = DROPEFFECT_NONE };
+                }
+                return Ok(());
+            }
             let paths = hdrop_paths(o.ok()?)?;
             if super::is_bin(&to) {
                 // onto the Recycle Bin icon: into the bin, undoable, like Explorer
@@ -3900,11 +3923,19 @@ mod desk {
         // whatever part is asked for, so a slot drawn there made every box on the desk blink on each cell crossed; this
         // one is a cell, and moving it is nothing.
         static FSLOT: Cell<isize> = const { Cell::new(0) };
+        // the dashed outline a box shows while its title is carried: a window of its own, the size of the box. The frame
+        // layer is painted whole however small a part of it is asked for, and its first step is to set all of itself back
+        // to the colour key — so an outline drawn there made every box on the desk blink on every mouse move. This one is
+        // moved and never repainted (its dashes are fixed by its size), so a drag costs nothing but the move.
+        static FDASH: Cell<isize> = const { Cell::new(0) };
         static FOFF: Cell<(i32, i32)> = const { Cell::new((0, 0)) }; // where the icons really ended up, against their cells
         static FSEL: Cell<usize> = const { Cell::new(usize::MAX) }; // the box the last click landed in (MAX = none)
         // the box under the mouse: (index, dx, dy, dw, dh, mode) — 1 = dragged, 2 = resized, 0 = no drag.
         // While a box moves only it is repainted; its icons take their new cells when the button comes up.
         static FDRAG: Cell<(usize, i32, i32, i32, i32, u8)> = const { Cell::new((usize::MAX, 0, 0, 0, 0, 0)) };
+        // a box being moved by its title keeps its place until the button comes up; what travels with the pointer is this
+        // dashed outline, standing where the box would settle (already snapped, so the landing is visible before it lands)
+        static FDRAG_RECT: Cell<Option<RECT>> = const { Cell::new(None) };
         static FGAP: Cell<i32> = const { Cell::new(3) }; // the air two boxes keep between them, and from the screen's edges
         static FSET_WIN: Cell<isize> = const { Cell::new(0) }; // the settings window, while it is up
         static FSET_AT: Cell<usize> = const { Cell::new(usize::MAX) }; // the box it belongs to
@@ -3927,6 +3958,46 @@ mod desk {
     fn mixc(a: u32, b: u32, t: f32) -> u32 {
         let m = |sh: u32| (((a >> sh) & 0xFF) as f32 * (1.0 - t) + ((b >> sh) & 0xFF) as f32 * t).round() as u32 & 0xFF;
         m(0) | (m(8) << 8) | (m(16) << 16)
+    }
+
+    /// The hairline a box's frame is drawn with: the palette's divider, softened into the plate. On a dark plate that same mix
+    /// stood out as the heaviest edge on the desktop — 1 px of near black against a bright wallpaper reads harder than the
+    /// plate it belongs to — so there it is lifted toward the palette's dim ink. A light plate keeps the old hairline: on it
+    /// the dark line *is* the shape rather than a weight.
+    fn fence_line() -> u32 {
+        let pal = ui::pal();
+        let line = mixc(pal.bg, pal.line, 0.55);
+        if rustshell_common::style::palette_dark() { mixc(line, pal.dim, 0.34) } else { line }
+    }
+
+    /// How much 炫彩 underlay a box's title bar takes: the macOS shape with a dark plate, at whatever strength Settings gives
+    /// the top bar (0 = none). Any other look leaves the band flat, so a box never wears a rainbow the bar above it lacks.
+    fn fence_aurora() -> u8 {
+        if rustshell_common::style::dark_macos() { rustshell_common::style::aurora() } else { 0 }
+    }
+
+    /// The ramp a box's title bar wears at `under` (see `fence_aurora`), sampled where the rainbow actually stands: the top
+    /// bar and the boxes both ask `aurora_at` with their own x over the primary screen's width, so a band shows the slice of
+    /// the rainbow hanging over that box. Two boxes side by side then read as two pieces of one rainbow, and a narrow box
+    /// gets a quiet stretch of it instead of a whole rainbow squeezed into 40 px.
+    ///
+    /// Two conversions are needed on the way: the boxes are painted in the desk's own pixels, which run from the virtual
+    /// screen's corner rather than the primary one, so the primary's left edge has to come off before the x means anything;
+    /// and the shared rainbow works in packed `0xRRGGBB` while the plates are filled from a COLORREF, so its byte order is
+    /// turned round again on the way out.
+    fn fence_ramp(head: RECT, band: i32, under: u8) -> [(f32, u32); 5] {
+        let pal = ui::pal();
+        let sw = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1);
+        let lift = -unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+        let (w, y) = ((head.right - head.left).max(1), band / 2);
+        let swap = |c: u32| (c & 0xFF) << 16 | (c & 0xFF00) | (c >> 16 & 0xFF);
+        std::array::from_fn(|k| {
+            let t = k as f32 / 4.0;
+            let x = head.left + (w as f32 * t) as i32 - lift;
+            // the depth is taken over the band's own height, so every box's title bar carries the same top-to-bottom shade
+            let u = rustshell_common::style::aurora_mix(swap(pal.bg), rustshell_common::style::aurora_at(x, y, sw, band), under, true);
+            (t, swap(u))
+        })
     }
 
     fn fence_file() -> PathBuf {
@@ -4167,20 +4238,6 @@ mod desk {
         placed
     }
 
-    /// Puts the visible members of one box at (x, y) — what a drag needs on every mouse move, so the icons travel with
-    /// the frame instead of jumping into place when the button comes up.
-    unsafe fn fence_place_at(list: HWND, i: usize, x: i32, y: i32) {
-        let g = Grid::of(list);
-        let Some(f) = FENCES.with(|v| v.borrow().get(i).cloned()) else { return };
-        let f = Fence { x, y, ..f };
-        ST.with_borrow(|st| {
-            for (k, n) in f.items.iter().enumerate() {
-                let Some(p) = member_pos(&f, k, &g) else { continue };
-                if let Some(j) = st.rows.iter().position(|r| r.name == *n) { set_pos(list, j, p); }
-            }
-        });
-    }
-
     /// A box's top-left corner in the list's client pixels: the box lives in the primary monitor's icon area, the
     /// list starts at the virtual screen's corner.
     fn fence_xy(list: HWND, g: &Grid, f: &Fence) -> (i32, i32) {
@@ -4358,6 +4415,63 @@ mod desk {
         }
     }
 
+    // ---------- the outline a box is carried under ----------
+    //
+    // The drop slot above is a window of its own for the same reason: the frame layer repaints every box it carries
+    // however small a part of it is asked for, and it starts by setting all of itself back to the colour key, so anything
+    // that moves and lives there blinks the whole desk. The outline never changes while a box is carried — the box keeps
+    // its size — so this window is painted once per size and only moved after that, and the boxes cost nothing.
+
+    unsafe fn dash_paint(dc: HDC) {
+        let dw = FDASH.get() as HWND;
+        if dw.is_null() { return; }
+        let mut cr: RECT = std::mem::zeroed();
+        GetClientRect(dw, &mut cr);
+        let bg = CreateSolidBrush(KEY);
+        FillRect(dc, &cr, bg);
+        DeleteObject(bg as _);
+        // the window is exactly the rectangle it stands on, so the dashes run along its own edges
+        fence_dash(dc, RECT { left: 0, top: 0, right: cr.right, bottom: cr.bottom });
+    }
+
+    /// Stands the outline on `r` — the icon area's own pixels, the place the box would settle — or takes it off screen.
+    fn dash_show(r: RECT) {
+        let dw = FDASH.get() as HWND;
+        if dw.is_null() { return; }
+        let (w, h) = ((r.right - r.left).max(1), (r.bottom - r.top).max(1));
+        let mut cr: RECT = unsafe { std::mem::zeroed() };
+        let same = unsafe { GetClientRect(dw, &mut cr) } != 0 && (cr.right, cr.bottom) == (w, h);
+        unsafe {
+            if same {
+                // the common case by far: the box kept its size, so the dashes stay as they were and the window just goes
+                SetWindowPos(dw, HWND_TOP, r.left, r.top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            } else {
+                SetWindowPos(dw, HWND_TOP, r.left, r.top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                InvalidateRect(dw, ptr::null(), 1);
+            }
+        }
+    }
+
+    fn dash_hide() {
+        let dw = FDASH.get() as HWND;
+        if dw.is_null() { return; }
+        unsafe { ShowWindow(dw, SW_HIDE); }
+    }
+
+    pub extern "system" fn dash_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        match m {
+            WM_ERASEBKGND => { unsafe { dash_paint(wp as _) }; 1 }
+            WM_PAINT => {
+                let mut ps: PAINTSTRUCT = unsafe { std::mem::zeroed() };
+                let dc = unsafe { BeginPaint(h, &mut ps) };
+                unsafe { dash_paint(dc) };
+                unsafe { EndPaint(h, &ps) };
+                0
+            }
+            _ => unsafe { DefWindowProcW(h, m, wp, lp) },
+        }
+    }
+
     fn fence_bar(list: HWND, p: (i32, i32)) -> Option<(usize, i32, i32)> {
         let g = Grid::of(list);
         let (bw, inset) = (ui::sc(3).max(3) + ui::sc(4), ui::sc(5));
@@ -4520,6 +4634,14 @@ mod desk {
                 FSLOT.set(sw as isize);
                 ShowWindow(sw, SW_HIDE);
             }
+            // the outline a carried box stands under: a window of its own too, or the drag would repaint the boxes
+            let dwh = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE, w("rs-dash").as_ptr(),
+                ptr::null(), WS_CHILD, 0, 0, 1, 1, h, 0 as _, GetModuleHandleW(ptr::null()), ptr::null());
+            if !dwh.is_null() {
+                SetLayeredWindowAttributes(dwh, KEY, 0, LWA_COLORKEY);
+                FDASH.set(dwh as isize);
+                ShowWindow(dwh, SW_HIDE);
+            }
         }
     }
 
@@ -4546,8 +4668,9 @@ mod desk {
             });
         });
         let Some(u) = u else { return };
-        // the layer carries the boxes and one cell of air around them, no more; its own corner is the origin the paint
-        // works from (a viewport shift), so the boxes keep their pixels and the window only covers what they occupy
+        // the outline of a carried box is a window of its own (`rs-dash`), so the layer no longer has to reach past the
+        // boxes to hold it; it carries the boxes and one cell of air around them, no more, because its own corner is the
+        // origin the paint works from (a viewport shift) and the window only covers what they occupy
         let m = g.cx.max(g.cy);
         let r = RECT {
             left: (u.left - m).clamp(0, vw), top: (u.top - m).clamp(0, vh),
@@ -4580,6 +4703,10 @@ mod desk {
         let fw = FENW.get() as HWND;
         if fw.is_null() { return; }
         let (ox, oy) = FORGIN.get();
+        // every box paints its own shade, so a repaint of the box has to carry the shade too: a stale ring outside the
+        // frame would otherwise stay on the desk after the box moved or the selection changed colour
+        let s = FSHADOW + ui::sc(1);
+        let r = RECT { left: r.left - s, top: r.top - s, right: r.right + s, bottom: r.bottom + s };
         let t = RECT { left: r.left - ox, top: r.top - oy, right: r.right - ox, bottom: r.bottom - oy };
         unsafe { InvalidateRect(fw, &t, 0) };
     }
@@ -4720,6 +4847,78 @@ mod desk {
         }
         DeleteObject(f_txt as _);
         DeleteObject(f_dim as _);
+        // the outline of a box being carried by its title: its own window normally (`rs-dash`), and only the way out if
+        // that window could not be made — drawn there, over the boxes it passes across, so it never disappears behind one
+        if FDASH.get() == 0 {
+            if let Some(d) = FDRAG_RECT.get() {
+                if d.right > cb.left && d.bottom > cb.top && d.left < cb.right && d.top < cb.bottom { fence_dash(dc, d); }
+            }
+        }
+    }
+
+    /// How far a box's shade reaches past its frame, and how dark it is where the frame begins. The shade is a rim: one
+    /// band a pixel wide per step, each filled on its own (`ui::Layer::fill_ring_a`) so nothing of it lands under the plate —
+    /// which is see-through and would otherwise take the tint over its whole face. The bands follow a quadratic ramp, so the
+    /// rim fades out of the wallpaper over the width of the shade instead of ending on a line; ten steps of at most 120/255
+    /// are far apart enough not to band, and GDI+ antialiases the arcs like it does for the plates themselves.
+    const FSHADOW: i32 = 10;
+    const FSHADOW_A: f32 = 120.0;
+
+    /// The dashes of the outline a box shows while it is carried by its title: the classic drag rectangle, drawn edge by
+    /// edge in the palette's accent, so it reads on a light wallpaper and a dark one alike. Square corners on purpose — it
+    /// marks where the box will land, it does not pretend to be the box.
+    unsafe fn fence_dash(dc: HDC, r: RECT) {
+        if r.right - r.left < 2 || r.bottom - r.top < 2 { return; }
+        let t = ui::sc(1).max(1);
+        let (dash, gap) = (ui::sc(6).max(3), ui::sc(5).max(2));
+        let c = ui::pal().accent;
+        // the two horizontal edges, each run starting at the left so the corners are always painted
+        for (y, e) in [(r.top, r.top + t), (r.bottom - t, r.bottom)] {
+            let mut x = r.left;
+            while x < r.right {
+                let x1 = (x + dash).min(r.right);
+                ui::fill(dc, RECT { left: x, top: y, right: x1, bottom: e }, c, 0);
+                x = x1 + gap;
+            }
+        }
+        // the two vertical ones, clear of the corners the rows above already took
+        for (x, e) in [(r.left, r.left + t), (r.right - t, r.right)] {
+            let mut y = r.top + t;
+            while y < r.bottom - t {
+                let y1 = (y + dash).min(r.bottom - t);
+                ui::fill(dc, RECT { left: x, top: y, right: e, bottom: y1 }, c, 0);
+                y = y1 + gap;
+            }
+        }
+    }
+
+    /// Draws one box's shade, at the depth Settings gives it (`style::plate_shadow`, percent of the tuned darkness — the same
+    /// setting the floating bar's shade takes, so the boxes and the bar stay the same material), and only while the boxes' own
+    /// switch is on (`style::fence_shadow`, off unless asked for). It sits a pixel lower than the frame, the way light comes from
+    /// above: the bands grow only downwards and sideways, and the inner edge starts that same pixel inside the top of the frame —
+    /// so the rim is thinner above than below and no bright pixel is left between the frame and its shade on any side.
+    unsafe fn fence_shade(l: &ui::Layer, r: RECT, rad: i32) {
+        if !rustshell_common::style::fence_shadow() {
+            return; // the boxes sit flat on the wallpaper: switch off, or never asked for
+        }
+        let n = FSHADOW.max(1) as f32;
+        let drop = ui::sc(1);
+        let dark = FSHADOW_A * rustshell_common::style::plate_shadow() as f32 / 100.0;
+        if dark < 0.5 {
+            return; // Settings turned the depth to none
+        }
+        let at = |d: i32| RECT { left: r.left - d, top: r.top - d + drop, right: r.right + d, bottom: r.bottom + d };
+        for d in 0..FSHADOW {
+            let a = (dark * (1.0 - d as f32 / n).powi(2)).clamp(1.0, 255.0) as u8;
+            l.fill_ring_a(
+                at(d),
+                at(d + 1),
+                0, // black: mixed with the wallpaper on the way out it is a shade, whatever the palette
+                a,
+                rad + d,
+                rad + d + 1,
+            );
+        }
     }
 
     /// The shapes into a layer and out to `dc` with their edges mixed against the wallpaper; false when no layer could
@@ -4728,7 +4927,8 @@ mod desk {
         use windows_sys::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC, GetPixel};
         let Some(l) = ui::Layer::new(cb.left, cb.top, cb.right - cb.left, cb.bottom - cb.top) else { return false };
         let pal = ui::pal();
-        let line = mixc(pal.bg, pal.line, 0.55);
+        let line = fence_line();
+        let aur = fence_aurora();
         let rad = ui::sc(12);
         let gs = ui::sc(13);
         // the picture the boxes are laid on, read once: the edge pixels are mixed with it, and so is the bar of every box
@@ -4744,9 +4944,18 @@ mod desk {
             if b.r.right <= cb.left || b.r.bottom <= cb.top || b.r.left >= cb.right || b.r.top >= cb.bottom { continue; }
             let (on, rr, rb) = (b.on, b.r.right, b.r.bottom);
             let head = RECT { left: b.r.left, top: b.r.top, right: rr, bottom: b.r.top + b.band };
+            // the shade the plate casts first, so the plate itself covers its middle: the rim is all that shows
+            if !live {
+                fence_shade(&l, b.r, rad);
+            }
             // the title bar first, then the frame on top of its edges; a selected box takes the theme accent, so it is
-            // obvious which one a menu or a drag is about
-            l.fill_round_a(head, if on { mixc(pal.bg, pal.accent, 0.42) } else { pal.bg }, glass, rad);
+            // obvious which one a menu or a drag is about. An unselected box on a 炫彩 look wears the rainbow the top bar
+            // wears instead of the flat plate: the same underlay, at the same strength, cut to the slice that stands over it.
+            if aur > 0 && !on {
+                l.fill_round_ramp(head, &fence_ramp(head, b.band, aur), glass, rad);
+            } else {
+                l.fill_round_a(head, if on { mixc(pal.bg, pal.accent, 0.42) } else { pal.bg }, glass, rad);
+            }
             // the corner that resizes the box: a small patch with three dots, so it is also a pixel to click (a rolled-up
             // box has no corner to pull, so it keeps just the frame). The corner it sits in is round now, so the patch
             // is round too: a square one would look like it was stuck on from outside. It goes under the frame, which is
@@ -4826,14 +5035,23 @@ mod desk {
     /// out no bitmap, and the boxes then simply keep their hard corners instead of vanishing.
     unsafe fn flat_paint(dc: HDC, boxes: &[FBox]) {
         let pal = ui::pal();
-        let line = mixc(pal.bg, pal.line, 0.55);
+        let line = fence_line();
+        let aur = fence_aurora();
         let rad = ui::sc(12);
         let gs = ui::sc(13);
         for b in boxes {
             let (on, rr, rb) = (b.on, b.r.right, b.r.bottom);
             let head = RECT { left: b.r.left, top: b.r.top, right: rr, bottom: b.r.top + b.band };
+            // the band is filled flat here: GDI has no ramp, so a 炫彩 band takes the middle of the rainbow it would have worn
+            let hc = if on {
+                mixc(pal.bg, pal.accent, 0.42)
+            } else if aur > 0 {
+                fence_ramp(head, b.band, aur)[2].1
+            } else {
+                pal.bg
+            };
             let hr = CreateRoundRectRgn(head.left, head.top, head.right + 1, head.bottom + 1, rad * 2, rad * 2);
-            let hb = CreateSolidBrush(if on { mixc(pal.bg, pal.accent, 0.42) } else { pal.bg });
+            let hb = CreateSolidBrush(hc);
             FillRgn(dc, hr, hb);
             DeleteObject(hb as _);
             DeleteObject(hr as _);
@@ -5019,6 +5237,7 @@ mod desk {
         let g = Grid::of(list);
         let Some((x0, y0)) = FENCES.with(|v| v.borrow().get(i).map(|x| (x.x, x.y))) else { return };
         let Some(f0) = FENCES.with(|v| v.borrow().get(i).cloned()) else { return };
+        let fw = FENW.get() as HWND;
         let base = fence_rect(list, &g, i, &f0);
         let mut off = (0, 0);
         SetCapture(h);
@@ -5029,16 +5248,36 @@ mod desk {
                     let mut p = POINT { x: 0, y: 0 };
                     GetCursorPos(&mut p);
                     ScreenToClient(list, &mut p);
-                    // the box follows the pointer pixel by pixel, but what it is drawn at is where it would settle:
-                    // that way the snap to a neighbour is already visible before the button comes up
+                    // the outline stands where the box would settle, so the snap to a neighbour is already visible before
+                    // the button comes up; the box itself — and its icons — do not move until it is let go. Moving it live
+                    // repainted the layer and re-seated every icon under the pointer on each cell crossed, which is what
+                    // made a long drag stutter and the desk flicker
                     let (sx, sy) = fence_settle(&g, i, x0 + p.x - from.0, y0 + p.y - from.1);
                     let d = (sx - x0, sy - y0);
-                    if d == off { continue; }
-                    FDRAG.set((i, d.0, d.1, 0, 0, 1));
-                    // the icons ride along with the frame, every move, so nothing is left behind when the box lands
-                    fence_place_at(list, i, x0 + d.0, y0 + d.1);
-                    // only this box is repainted while it moves: a full relayout per mouse move was why it crawled
-                    fence_redraw(i, base, RECT { left: base.left + d.0, top: base.top + d.1, right: base.right + d.0, bottom: base.bottom + d.1 }, true);
+                    let now = RECT { left: base.left + d.0, top: base.top + d.1, right: base.right + d.0, bottom: base.bottom + d.1 };
+                    let was = FDRAG_RECT.get();
+                    // (RECT has no `==`: the four edges are compared by hand, so a mouse move inside the same cell — by
+                    // far the common case — costs nothing)
+                    if let Some(w) = was {
+                        if w.left == now.left && w.top == now.top && w.right == now.right && w.bottom == now.bottom { continue; }
+                    }
+                    FDRAG_RECT.set(Some(now));
+                    // the outline stands in a window of its own, so a move costs a move: the boxes' layer is not asked to
+                    // paint, and the desk does not blink the way it did when the outline was drawn in it
+                    if FDASH.get() != 0 {
+                        dash_show(now);
+                    } else {
+                        // no outline window: fall back to the layer, which repaints all of itself
+                        let u = match was {
+                            None => now,
+                            Some(w) => RECT {
+                                left: w.left.min(now.left), top: w.top.min(now.top),
+                                right: w.right.max(now.right), bottom: w.bottom.max(now.bottom),
+                            },
+                        };
+                        fence_inv(u);
+                        if !fw.is_null() { RedrawWindow(fw, ptr::null(), 0 as _, RDW_INVALIDATE | RDW_UPDATENOW); }
+                    }
                     off = d;
                 }
                 WM_LBUTTONUP => break,
@@ -5046,16 +5285,28 @@ mod desk {
             }
         }
         ReleaseCapture();
-        FDRAG.set((usize::MAX, 0, 0, 0, 0, 0));
+        // the outline goes with the button, and it takes nothing of the desk with it: it was never part of the layer
+        let out = FDRAG_RECT.take();
+        if FDASH.get() != 0 { dash_hide(); }
+        else if let Some(r) = out {
+            fence_inv(r);
+            if !fw.is_null() { RedrawWindow(fw, ptr::null(), 0 as _, RDW_INVALIDATE | RDW_UPDATENOW); }
+        }
         // a press on the title that let go in the same cell moved nothing: the icons and every other box are still
         // where they were, so the full relayout and the two whole-window repaints at the end of a drag are skipped.
         // A plain click used to cost that, and the other boxes blinked while the desk was painted again
         if off == (0, 0) { return; }
+        // the box lands: only the two places it stood in change, so only those are painted — the rest of the desk keeps
+        // the pixels it had (asking for the whole layer repainted every box for a box that moved)
         FENCES.with(|v| if let Some(x) = v.borrow_mut().get_mut(i) { x.x = (x0 + off.0).max(0); x.y = (y0 + off.1).max(0); });
         fence_save();
+        fences_fit(list); // the layer may now have to reach a part of the desk it did not cover
+        // `now` (which is where the box lands) was worked out per mouse move; a press that never moved was skipped above
+        let land = RECT { left: base.left + off.0, top: base.top + off.1, right: base.right + off.0, bottom: base.bottom + off.1 };
+        fence_inv(base);
+        fence_inv(land);
         relayout(list);
         InvalidateRect(list, ptr::null(), 1);
-        fence_invalidate();
     }
 
     /// The bottom-right corner: drag it to make the box wider or taller, a cell at a time.
@@ -6843,8 +7094,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 follow_wallpaper(h);
                 // the style may have moved on without the broadcast reaching this window: the boxes and the icons
                 // wear the new colours from here, two seconds at most after the switch. The bar's opacity is part of what
-                // the boxes are painted with, since their bar is as see-through as the topbar's.
-                let st = (rustshell_common::style::style() as u16) | ((rustshell_common::style::bar_opacity() as u16) << 8);
+                // the boxes are painted with, since their bar is as see-through as the topbar's — and so is the depth of
+                // their shade, which Settings cycles (the broadcast carries colours, not that number).
+                let st = (rustshell_common::style::style() as u32)
+                    | ((rustshell_common::style::bar_opacity() as u32) << 8)
+                    | ((rustshell_common::style::plate_shadow() as u32) << 16);
                 if PAINTED_STYLE.with(|c| c.replace(st)) != st {
                     desk::fences_restyle();
                     InvalidateRect(h, ptr::null(), 1);
@@ -7015,6 +7269,7 @@ fn main() {
             // CS_DBLCLKS: a double click on a box's title rolls it up (without it the window never gets WM_LBUTTONDBLCLK)
             RegisterClassW(&WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(desk::fences_proc), hInstance: inst, lpszClassName: w("rs-fences").as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), ..std::mem::zeroed() });
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(desk::slot_proc), hInstance: inst, lpszClassName: w("rs-slot").as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), ..std::mem::zeroed() });
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(desk::dash_proc), hInstance: inst, lpszClassName: w("rs-dash").as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), ..std::mem::zeroed() });
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(desk::fset_proc), hInstance: inst, lpszClassName: w("rs-fset").as_ptr(), hCursor: LoadCursorW(0 as _, IDC_ARROW), ..std::mem::zeroed() });
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: inst, lpszClassName: w("SHELLDLL_DefView").as_ptr(), ..std::mem::zeroed() });
             let (vx, vy, vw, vh) = virt(); // every monitor: the wallpaper reaches the secondary ones too (#67)

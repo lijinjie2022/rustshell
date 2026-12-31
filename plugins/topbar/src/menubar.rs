@@ -131,7 +131,7 @@ pub(crate) unsafe fn paint(dc: HDC, left: i32, top: i32, bot: i32, hot: i32) {
         let on = hot == MENU0 + i as i32;
         let th = hv(MENU0 + i as i32, on);
         if th > 0.01 {
-            fill(dc, r, mix(pal().bg, pal().text, 0.10 * th), sc(6));
+            fill(dc, r, mix(pal().bg, pal().text, 0.10 * th), lozenge(r));
         }
         text(dc, titles()[i], r, if on { pal().text } else { mix(pal().text, pal().dim, 0.12) }, DT_CENTER);
         x += w;
@@ -228,7 +228,10 @@ unsafe fn view_menu(x: i32) {
     fly::menu_at(x, None, items, move |i| unsafe {
         match i {
             0 => {
-                st::set_style(if dark { Style::Macos } else { Style::MacosDark });
+                let to_dark = !dark;
+                st::set_style(if to_dark { Style::MacosDark } else { Style::Macos });
+                st::carry_palette(to_dark); // a look's colours follow the switch: 炫彩 becomes 炫彩 浅色 and back
+                st::follow_aurora(); // and the rainbow belongs to the dark one
                 relook(false);
             }
             1 => rustshell_common::desktop::toggle(),

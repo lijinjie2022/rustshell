@@ -55,9 +55,11 @@ fn height() -> i32 {
     if vert() { sc(BAR_H) } else { bar_h() }
 }
 
-/// The bar's rectangle on a monitor.
+/// The bar's rectangle on a monitor. The macOS bar keeps two pixels in from the left and right edge, but its top sits flush with
+/// the monitor's own top edge, and it fills its strip to the last row.
 fn bar_rect(m: [i32; 4], h: i32, top: bool) -> [i32; 4] {
-    if top { [m[0], m[1], m[2], m[1] + h] } else { [m[0], m[3] - h, m[2], m[3]] }
+    let a = if style().mac_like() && !vert() { sc(2) } else { 0 };
+    if top { [m[0] + a, m[1], m[2] - a, m[1] + h] } else { [m[0], m[3] - h, m[2], m[3]] }
 }
 
 /// What stays for maximized windows when the bar takes `strip` pixels.
@@ -133,6 +135,8 @@ pub(crate) unsafe fn release() {
         ShowWindow(t, SW_SHOWNA); // our bars go: explorer's own come back on those monitors
     }
     for (w, _) in BARS.take() {
+        crate::blur::drop_bar(w);
+        crate::shadow::drop_bar(w);
         DestroyWindow(w);
     }
     restore_work_areas();
@@ -232,11 +236,11 @@ unsafe fn paint(hwnd: HWND) {
             let act = b.wins.contains(&fg);
             let att = !act && FLASH.with_borrow(|f| b.wins.iter().any(|w| f.contains(w)));
             if att {
-                fill(dc, r, mix(pal().bg, pal().accent, 0.4), sc(8));
+                fill(dc, r, mix(pal().bg, pal().accent, 0.4), lozenge(r));
             } else if act {
-                fill(dc, r, mix(pal().active, pal().accent, 0.12), sc(8));
+                fill(dc, r, mix(pal().active, pal().accent, 0.12), lozenge(r));
             } else if hot == i as i32 {
-                fill(dc, r, pal().hover, sc(8));
+                fill(dc, r, pal().hover, lozenge(r));
             }
             if i == 0 {
                 let (t, g, cx) = (sc(8), sc(1).max(1), (r.left + r.right) / 2);
@@ -264,7 +268,7 @@ unsafe fn paint(hwnd: HWND) {
 
     let cb = RECT { left: cr.right - clock_w(), top, right: cr.right - sc(6), bottom: bot };
     if hot == CLOCK {
-        fill(dc, cb, pal().hover, sc(8));
+        fill(dc, cb, pal().hover, lozenge(cb));
     }
     let (tm, dt) = clock_texts();
     SelectObject(dc, f_bold);
@@ -277,6 +281,7 @@ unsafe fn paint(hwnd: HWND) {
     } else {
         glass::submit(hwnd, &*f);
     }
+    crate::shadow::follow(hwnd); // the shade under this bar too, when the shape is the macOS one
     SelectObject(dc, of);
     if !own.1.is_null() {
         DeleteObject(own.1 as HGDIOBJ);

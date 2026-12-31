@@ -34,6 +34,8 @@ mod settings;
 mod second; // a bar on every other monitor
 mod dockbar; // the macOS dock: the app buttons, floating at the bottom
 mod glass; // a bar frame composed with its own alpha: see-through background, opaque icons
+mod blur; // the frosted glass under a bar, so the plate reads as blurred and not merely see-through
+mod shadow; // the shade a floating bar casts on what is under it, on a pane of its own: see-through to the mouse
 mod menubar; // the macOS menu bar: File / Edit / View / Go / Window / Help right of Start
 mod appmenu; // a maximized window's title bar and menus, taken over by the bar above it
 mod notif; // notifications under the calendar
@@ -81,6 +83,25 @@ const TAKE_NOW: u32 = WM_APP + 41;
 fn rr(v: i32) -> i32 {
     if style().square() { 0 } else { sc(v) }
 }
+/// The corner size a highlight or a group pill is drawn with, in the units `RoundRect` wants (the width and height of the corner
+/// ellipse, i.e. twice the radius): the box's short side in the macOS shape, which rounds it into a lozenge the way the Mac's own
+/// bar draws a hovered title or icon, and the small tile everywhere else.
+pub(crate) fn lozenge(r: RECT) -> i32 {
+    if style().mac_like() { (r.bottom - r.top).min(r.right - r.left).max(2) } else { sc(8) }
+}
+/// How far the bar's contents keep from its two ends. The macOS bar ends in a semicircle, so a cell at the plain 6 px would have
+/// its outermost corner cut by the curve: 12 px keeps every icon, title and the clock's date clear of it.
+fn end_pad() -> i32 {
+    if style().mac_like() { sc(12) } else { sc(6) }
+}
+/// The air the macOS bar keeps off the screen's left and right edge. With its ends rounded it reads as a lozenge floating a
+/// couple of pixels in from the sides instead of a strip glued to them. Its top is flush with the screen's own top edge (`top =
+/// 0`) — the 2 px of air it once kept up there left a sliver of wallpaper above the plate, which read as a gap — and its bottom
+/// edge stays on the last row of the strip it reserves, so a maximized window below is untouched. The dock has its own air
+/// (`dock_gap`), and a side bar has none.
+fn bar_air() -> i32 {
+    if style().mac_like() && !vert() && !dock() { sc(2) } else { 0 }
+}
 /// The bar sits at the top of the screen (by position setting or tiling theme).
 fn at_top() -> bool {
     !vert() && (i18n::style::side() == i18n::style::Side::Top || style() == Style::Tiling)
@@ -120,12 +141,13 @@ unsafe fn bar_x_w() -> (i32, i32) {
         let w = (cx * 3 / 5).max(sc(720)).min(cx);
         ((cx - w) / 2, w)
     } else {
-        (0, cx)
+        let a = bar_air();
+        (a, cx - 2 * a)
     }
 }
 /// Screen y of the bar's current top edge, slid away by the show/hide animation.
 unsafe fn bar_y() -> i32 {
-    if at_top() { -bar_off() } else { bar_top() + bar_off() }
+    if at_top() { -bar_off() } else { bar_top() + bar_off() } // flush with the top edge, no air above it
 }
 /// Screen y of a popup of height `h` next to the bar: above it, or below it when the bar is at the top.
 unsafe fn pop_y(h: i32) -> i32 {
@@ -348,7 +370,13 @@ const BAR_D: [i32; 3] = [-6, 0, 16];
 const ICON_D: [i32; 3] = [-4, 0, 6];
 fn bar_h() -> i32 {
     let d = BAR_D[bar_class()]; // small / normal / large
-    if vert() { sc(60 + d) } else { sc(BAR_H + d) }
+    if vert() {
+        sc(60 + d)
+    } else if style().mac_like() && !dock() {
+        sc(BAR_H + d - 4) // the macOS bar sits a little thinner than the Windows ones
+    } else {
+        sc(BAR_H + d)
+    }
 }
 /// The width of the right group: exactly what paint() draws at those offsets. A wider slot was a hole between the
 /// volume icon and the clock (and a click on empty space opened the battery panel).
@@ -1026,14 +1054,17 @@ unsafe fn place(hwnd: HWND) {
     BAR_WORK.set((work.left, work.top, work.right, work.bottom));
     set_work_area(work);
     let (x, w) = bar_x_w();
-    // the dock is a pill; the other styles a plain strip
-    SetWindowRgn(hwnd, if dock() { CreateRoundRectRgn(0, 0, w + 1, bar_h() + 1, bar_h(), bar_h()) } else { null_mut() }, 1);
+    let bh = bar_h(); // the window's own height: it fills its strip, its top flush with the screen's own top edge
+    // the dock is a pill; so are the macOS bar's two ends, but only while the glass is off — with the glass on, the bar's alpha
+    // channel shapes them (see `glass::submit`), which keeps the curve antialiased; the other styles are a plain strip
+    let round = dock() || (style().mac_like() && !vert() && !i18n::style::glass());
+    SetWindowRgn(hwnd, if round { CreateRoundRectRgn(0, 0, w + 1, bh + 1, bh, bh) } else { null_mut() }, 1);
     if vert() {
         SetWindowPos(hwnd, HWND_TOPMOST, bar_x(), 0, bar_h(), cy, SWP_NOACTIVATE | SWP_NOZORDER);
     } else {
         // SWP_NOZORDER: the bar is topmost from its creation on. Raising it again here (this runs on every display change, which
         // a game switching into fullscreen causes) put it over the game and knocked that out of fullscreen, in a loop.
-        SetWindowPos(hwnd, HWND_TOPMOST, x, bar_y(), w, bar_h(), SWP_NOACTIVATE | SWP_NOZORDER);
+        SetWindowPos(hwnd, HWND_TOPMOST, x, bar_y(), w, bh, SWP_NOACTIVATE | SWP_NOZORDER);
     }
     InvalidateRect(hwnd, null(), 0);
     second::sync();
@@ -2544,7 +2575,7 @@ unsafe fn power_confirm(title: &str, body: &str, glyph: &'static str, ok: &str) 
 /// Draws the power buttons; `cell(start, len)` is the button's rectangle along the bar.
 unsafe fn paint_power(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, cell: impl Fn(i32, i32) -> RECT) {
     let pill = cell(l.power.0, l.power.1 - l.power.0);
-    fill(dc, pill, mix(pal().bg, pal().hover, 0.6), sc(8));
+    fill(dc, pill, mix(pal().bg, pal().hover, 0.6), lozenge(pill));
     SelectObject(dc, f_glyph);
     for (i, &k) in power_keys().iter().enumerate() {
         let rc = cell(l.power.0 + i as i32 * sc(32), sc(32));
@@ -2649,7 +2680,7 @@ fn drag_slot(axis: i32, x0: i32, bw: i32, gap: i32, count: i32, apps_left: i32, 
 
 fn layout(w: i32) -> Layout {
     let gap = sc(4);
-    let clock = (w - sc(6) - clock_w(), w - sc(6));
+    let clock = (w - end_pad() - clock_w(), w - end_pad());
     let power = (clock.0 - sc(4) - sc(32) * power_keys().len() as i32, clock.0 - sc(4));
     let sys = (power.0 - sc(4) - sys_w(), power.0 - sc(4));
     let wid = (sys.0 - widgets::width(), sys.0);
@@ -2664,16 +2695,16 @@ fn layout(w: i32) -> Layout {
     // centred in what the bar actually has to offer: everything left of the tray icons. Centring on the full width put the
     // group a tray-width too far right, with a wide gap on the left and none before the clock; and the row is measured with
     // every button it holds (open windows included), or the extra ones hang out to the right and it still looks off-centre.
-    let free_l = if sl { sc(EDGE) + bw + gap } else { 0 };
+    let free_l = if sl { end_pad() + bw + gap } else { 0 };
     let free_w = (apps.0 - free_l).max(0);
     let gw = group_n * (bw + gap) - gap;
     let right_limit = w - margin - gw; // never so far right that the windows' buttons run into the tray
     let centered = free_l + (free_w - gw).max(0) / 2;
     let (start_left_x, left_min) = if sl {
-        let sx = sc(EDGE);
+        let sx = end_pad();
         (sx, sx + bw + gap)
     } else {
-        (0, sc(EDGE))
+        (0, end_pad())
     };
     let x0 = if i18n::style::align_left() || dockbar::wanted() { 0 } else { centered }.min(right_limit).max(left_min); // clear of Start when it is pinned left
     let start_x = if sl { start_left_x } else { x0 + LEAD * (bw + gap) };
@@ -2815,10 +2846,13 @@ unsafe fn hv(key: i32, on: bool) -> f32 {
 }
 
 /// Rounded highlight that fades in and out; `from` is the colour it sits on. A click also flashes it in the accent colour.
+/// The macOS shape overrides the caller's tile radius with the lozenge its bar uses, so every highlight — a title, an icon, a
+/// group of cells, a row in a flyout — is rounded the same way without each call site saying so.
 unsafe fn glow(dc: HDC, key: i32, on: bool, r: RECT, from: u32, to: u32, rad: i32) {
     let t = hv(key, on);
     let p = press_t(key);
     if t > 0.01 || p > 0.0 {
+        let rad = if style().mac_like() { lozenge(r) } else { rad };
         fill(dc, r, mix(mix(from, to, t), pal().accent, 0.5 * p), rad);
     }
 }
@@ -3183,6 +3217,13 @@ unsafe fn fill(dc: HDC, r: RECT, c: u32, rad: i32) {
 
 unsafe fn text(dc: HDC, s: &str, mut r: RECT, c: u32, flags: u32) {
     let w = wide(s);
+    // An icon is a single glyph from the private use area. Drawn in one of the neutral inks — the text colour, or the two
+    // shades of the secondary one an idle icon is given — it takes the icon colour instead (外观 → 图标与符号), so a look can
+    // tint its icons apart from its labels. A caller that asks for an accent, a warning red or a hover tint still gets it:
+    // the state of an icon stays readable.
+    let g = w.first().copied().unwrap_or(0);
+    let idle = c == pal().text || c == pal().dim || c == mix(pal().dim, pal().text, 0.5);
+    let c = if idle && (0xE000..=0xF8FF).contains(&g) && w.get(1).copied().unwrap_or(0) == 0 { i18n::style::icon_ink() } else { c };
     // On the bar's own sheet a letter is noted so it can ride on what it sits on: on the plate it fades with the plate rather
     // than being pinned opaque, which would ring its strokes with a pale rim. Any other DC is left to the old behaviour.
     let f = glass::current();
@@ -3366,10 +3407,10 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             let att = attention_of(b, fg); // its window is flashing, or its tray icon wears a badge
             let (th, ta, tp) = (hv(i as i32, hot == i as i32), hv(2000 + i as i32, act), press_t(i as i32));
             if th > 0.01 || ta > 0.01 || tp > 0.0 {
-                fill(dc, r, mix(mix(mix(pal().bg, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), sc(8));
+                fill(dc, r, mix(mix(mix(pal().bg, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), lozenge(r));
             }
             if att {
-                fill(dc, r, mix(pal().bg, pal().accent, 0.4), sc(8));
+                fill(dc, r, mix(pal().bg, pal().accent, 0.4), lozenge(r));
             }
             if i == 0 {
                 let t = ((icon_sc(8) as f32) * (1.0 + 0.12 * th) * (1.0 - 0.2 * tp)) as i32;
@@ -3429,7 +3470,7 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
         (0..btbat::count().max(0)).map(|i| press_t(BT_I - i)).fold(press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)), f32::max),
     );
     if tg > 0.01 || pg > 0.0 {
-        fill(dc, grp, mix(mix(pal().bg, pal().hover, tg), pal().accent, 0.5 * pg), sc(8));
+        fill(dc, grp, mix(mix(pal().bg, pal().hover, tg), pal().accent, 0.5 * pg), lozenge(grp));
     }
     text(dc, &lang_name(), cell(l.sys.0, sc(SYS_LANG)), pal().text, DT_CENTER);
     let y0 = l.sys.0 + sc(SYS_LANG);
@@ -3630,10 +3671,10 @@ unsafe fn paint(hwnd: HWND) {
             let att = attention_of(b, fg); // its window is flashing, or its tray icon wears a badge
             let (th, ta, tp) = (hv(i as i32, hot == i as i32), hv(2000 + i as i32, act), press_t(i as i32));
             if th > 0.01 || ta > 0.01 || tp > 0.0 {
-                fill(dc, r, mix(mix(mix(pal().bg, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), sc(8));
+                fill(dc, r, mix(mix(mix(pal().bg, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), lozenge(r));
             }
             if att {
-                fill(dc, r, mix(pal().bg, pal().accent, 0.4), sc(8));
+                fill(dc, r, mix(pal().bg, pal().accent, 0.4), lozenge(r));
             }
             if i == 0 {
                 // Windows logo in four tiles, lit from the top left; grows a little on hover, squeezes on click
@@ -3711,7 +3752,7 @@ unsafe fn paint(hwnd: HWND) {
         (0..btbat::count().max(0)).map(|i| press_t(BT_I - i)).fold(press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)), f32::max),
     );
     if tg > 0.01 || pg > 0.0 {
-        fill(dc, grp, mix(mix(pal().bg, pal().hover, tg), pal().accent, 0.5 * pg), sc(8));
+        fill(dc, grp, mix(mix(pal().bg, pal().hover, tg), pal().accent, 0.5 * pg), lozenge(grp));
     }
     let x = tb.left + sc(SYS_LANG);
     text(dc, &lang_name(), cell(tb.left, sc(SYS_LANG)), pal().text, DT_CENTER);
@@ -3769,6 +3810,7 @@ unsafe fn paint(hwnd: HWND) {
     } else {
         glass::submit(hwnd, &*f);
     }
+    shadow::follow(hwnd); // the shade under a floating plate (see `shadow`): kept in step with every paint
     SelectObject(dc, of);
     if !own.1.is_null() {
         DeleteObject(own.1 as HGDIOBJ);

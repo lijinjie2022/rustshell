@@ -131,6 +131,10 @@ enum Op {
     AltTabMon, // Alt+Tab lists only the windows of this monitor
     Power,    // the restart and shut-down buttons of the bar
     Opacity,  // the bar's transparency
+    Glass,    // frosted glass behind the bar (DWM blur)
+    Aurora,   // the 炫彩 rainbow mixed into the bar's plate
+    Shade,    // how deep the shade under the bar and the desktop boxes is
+    FenceShadow, // whether the desktop boxes cast that shade at all (off unless asked for)
     Look,     // a saved look (theme + colours + transparency), applied on a pick
     Every,    // how often the About page's update check runs on its own
     Source,   // where an update is looked for and downloaded from (GitHub, GitCode, a proxy, or an address of one's own)
@@ -172,6 +176,9 @@ enum Cmd {
     ResetColors,
     /// Saves the look on screen as a look of the user's own, or deletes the saved ones, or resets everything.
     SaveLook,
+    /// The look on screen as one line of text (to paste into a chat), or a line from somebody else applied here.
+    CopyLook,
+    PasteLook,
     DelLook,
     ResetAll,
 }
@@ -206,6 +213,7 @@ struct App {
     arr: Option<ArrDrag>,   // a display of the arrangement picture is being dragged
     layout: Vec<display::Mon>, // the displays as the picture shows them
     armed: Option<String>,  // the row (by label) whose destructive action waits for a second click
+    nc_hover: Option<u8>,   // the caption button under the pointer: 0 minimise, 1 maximise, 2 close (see nc_paint)
 }
 
 /// A display being dragged in the arrangement picture (desktop pixels).
@@ -422,6 +430,22 @@ fn shadow_names() -> [&'static str; 4] {
     ]
 }
 
+/// How deep the shade under the plates is (the floating bar and the desktop boxes): the value the cycle stands for.
+fn shade_text() -> String {
+    let v = rustshell_common::style::plate_shadow();
+    let i = rustshell_common::style::PLATE_SHADOW_STEPS.iter().position(|&s| s == v).unwrap_or(2);
+    shade_names()[i].to_string()
+}
+
+fn shade_names() -> [&'static str; 4] {
+    [
+        t!("Нет", "None", ja: "なし", pt: "Nenhuma", zh: "关闭"),
+        t!("Лёгкая", "Faint", ja: "薄い", pt: "Leve", zh: "浅"),
+        t!("Обычная", "Normal", ja: "標準", pt: "Normal", zh: "标准"),
+        t!("Глубокая", "Deep", ja: "深い", pt: "Densa", zh: "深"),
+    ]
+}
+
 fn plate_text() -> String {
     let v = rustshell_common::style::desk_plate();
     let i = rustshell_common::style::PLATE_STEPS.iter().position(|&s| s == v).unwrap_or(2);
@@ -490,24 +514,42 @@ fn opacity_text() -> String {    let v = rustshell_common::style::bar_opacity();
     if v == 100 { t!("100 %, без прозрачности", "100 %, solid", ja: "100 %、不透明", pt: "100 %, sólida", zh: "100 %，不透明").to_string() } else { format!("{v} %") }
 }
 
-/// The look that is on screen now, named as the saved looks page names it.
+/// The look that is on screen now, named, beside how many looks the list offers (the palettes that ship and the ones the
+/// user saved).
 fn look_text() -> String {
-    let list = rustshell_common::style::themes();
+    let list = rustshell_common::style::all_themes();
     if list.is_empty() {
         return t!("Пока пусто", "None yet", ja: "まだありません", pt: "Nenhum ainda", zh: "暂无").to_string();
     }
-    format!("{} · {}", list[0].name, fs_count(list.len()))
+    let cur = rend_cur_name(&list);
+    // The list is the shipped palettes plus the user's own, and saying "21 saved" when 14 of those came with the release
+    // would be a lie: the two are counted apart.
+    let ship = rustshell_common::style::shipped_themes().len();
+    let mine = list.len().saturating_sub(ship);
+    format!(
+        "{} · {}",
+        cur,
+        tf!("{} в поставке, {} своих", "{} shipped, {} of yours", ja: "{} 同梱、{} 自作", pt: "{} incluídos, {} seus", zh: "内置 {} · 已存 {}", ship, mine)
+    )
 }
 
-fn fs_count(n: usize) -> String {
-    tf!("{} сохранено", "{} saved", ja: "{} 件保存済み", pt: "{} salvos", zh: "已保存 {} 个", n)
+/// The name of the palette the screen's colours match, or "свои цвета" when they match none of them.
+fn rend_cur_name(list: &[rustshell_common::style::Theme]) -> String {
+    use rustshell_common::style::{bar_opacity, style, Theme};
+    let now = Theme { name: String::new(), style: style(), colors: rustshell_common::style::custom_colors().unwrap_or([u32::MAX; 8]), opacity: bar_opacity(), aurora: rustshell_common::style::aurora() };
+    list.iter().find(|t| t.style == now.style && t.colors == now.colors && t.opacity.abs_diff(now.opacity) <= 5).map(|t| t.name.clone()).unwrap_or_else(|| t!("Свои цвета", "Own colours", ja: "独自の色", pt: "Cores próprias", zh: "自定义配色").to_string())
 }
 
-/// A colour as `#RRGGBB` (the seven of the shared look, read in the order the old colours page listed them).
+/// A colour as `#RRGGBB` (the eight of the shared look, read in the order the colours page lists them).
 fn color_text(i: usize) -> String {
-    let p = rustshell_common::style::pal();
-    let c = [p.bg, p.line, p.hover, p.active, p.accent, p.text, p.dim][i.min(6)];
+    let c = color_at(i);
     format!("#{:02X}{:02X}{:02X}", c & 255, c >> 8 & 255, c >> 16 & 255)
+}
+
+/// One of the eight colours the bar uses, in the order the colours page lists them.
+fn color_at(i: usize) -> u32 {
+    let p = rustshell_common::style::pal();
+    [p.bg, p.line, p.hover, p.active, p.accent, p.text, p.dim, p.icon][i.min(7)]
 }
 
 fn orient_text() -> String {
@@ -523,7 +565,7 @@ const SMOOTH_KEY: &str = r"Control Panel\Desktop";
 
 /// Rows whose value is picked from a list (the others act on a click). Screen modes need a second screen.
 fn listed(op: Op) -> bool {
-    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::BarSize | Op::IconSize | Op::BarSide | Op::ShadowStr | Op::DeskPlate | Op::DeskFace | Op::DeskPt | Op::MenuPt | Op::SmoothType)
+    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::BarSize | Op::IconSize | Op::BarSide | Op::ShadowStr | Op::Shade | Op::DeskPlate | Op::DeskFace | Op::DeskPt | Op::MenuPt | Op::SmoothType)
         || matches!(op, Op::Theme | Op::Align | Op::StartPos | Op::Opacity | Op::Look | Op::Every | Op::Source)
         || (matches!(op, Op::Topology) && display::connected() > 1)
 }
@@ -597,6 +639,11 @@ fn choices(op: Op) -> Option<(Vec<String>, Option<usize>)> {
             let cur = rustshell_common::style::icon_shadow_strength();
             (shadow_names().iter().map(|s| s.to_string()).collect(), SHADOW_STR_STEPS.iter().position(|&s| s == cur))
         }
+        Op::Shade => {
+            use rustshell_common::style::PLATE_SHADOW_STEPS;
+            let cur = rustshell_common::style::plate_shadow();
+            (shade_names().iter().map(|s| s.to_string()).collect(), PLATE_SHADOW_STEPS.iter().position(|&s| s == cur))
+        }
         Op::DeskPlate => {
             use rustshell_common::style::PLATE_STEPS;
             let cur = rustshell_common::style::desk_plate();
@@ -649,7 +696,9 @@ fn choices_of(op: Op) -> Option<(Vec<String>, Option<usize>)> {
             (v.iter().map(|p| format!("{p} %")).collect(), v.iter().position(|&p| p == cur))
         }
         Op::Look => {
-            let list = rustshell_common::style::themes();
+            // the palettes that ship first, then the looks saved on this machine (a saved look of the same name replaces
+            // the shipped one, so a palette can be tuned and still be found here)
+            let list = rustshell_common::style::all_themes();
             (list.iter().map(|th| th.name.clone()).collect(), None)
         }
         Op::Every => (every_names().iter().map(|s| s.to_string()).collect(), Some(rustshell_common::updatecheck::interval())),
@@ -736,17 +785,21 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
                 if matches!(s, rustshell_common::style::Style::Macos | rustshell_common::style::Style::MacosDark | rustshell_common::style::Style::Auto) {
                     rustshell_common::style::set_side(rustshell_common::style::Side::Top);
                 }
+                // the 炫彩 underlay belongs to the macOS dark looks: picked with one, it comes on, picked with any other, it goes
+                rustshell_common::style::follow_aurora();
                 rustshell_common::style::reload(); // this window at once; the bar, the desktop and the dock on their watch tick
                 refresh_fonts(); // a terminal look is monospace
                 sync_system(Some(s), None); // Windows wears the same day or night the new look does
-                unsafe { SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED) };            }
+                unsafe { SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED) };
+            }
         }
         (Op::Align, _) => rustshell_common::style::set_align_left(i == 1),
         (Op::StartPos, _) => rustshell_common::style::set_start_left(i == 1),
         (Op::Opacity, _) => rustshell_common::style::set_bar_opacity([100, 85, 70, 55, 40][i.min(4)]),
         (Op::Look, _) => {
-            if let Some(th) = rustshell_common::style::themes().get(i) {
+            if let Some(th) = rustshell_common::style::all_themes().get(i) {
                 th.apply();
+                settle_aurora(); // the rainbow belongs to the dark macOS looks: on there, off everywhere else
                 rustshell_common::style::reload();
                 refresh_fonts();
                 sync_system(Some(th.style), th.colors.get(4).copied()); // a saved look carries Windows along too
@@ -765,6 +818,8 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
             }
         }
         (Op::ShadowStr, _) => rustshell_common::style::set_icon_shadow_strength(*rustshell_common::style::SHADOW_STR_STEPS.get(i).unwrap_or(&rustshell_common::style::SHADOW_STR_DEFAULT)),
+        // a depth change is picked up by the bar and by the desktop's boxes on their next paint: nothing to restart
+        (Op::Shade, _) => rustshell_common::style::set_plate_shadow(*rustshell_common::style::PLATE_SHADOW_STEPS.get(i).unwrap_or(&rustshell_common::style::PLATE_SHADOW_DEFAULT)),
         (Op::DeskPlate, _) => rustshell_common::style::set_desk_plate(*rustshell_common::style::PLATE_STEPS.get(i).unwrap_or(&rustshell_common::style::PLATE_DEFAULT)),
         (Op::DeskFace, _) => rustshell_common::style::set_desk_face(rustshell_common::style::FACES.get(i).copied().unwrap_or("")),
         (Op::DeskPt, _) => rustshell_common::style::set_desk_pt(*rustshell_common::style::PT_STEPS.get(i).unwrap_or(&rustshell_common::style::PT_DEFAULT)),
@@ -1253,6 +1308,26 @@ fn pages() -> Vec<Page> {
                 Row::Header(t!("Внешний вид", "Look", ja: "外観", pt: "Aparência", zh: "外观").into()),
                 Row::Cycle(t!("Тема", "Theme", ja: "テーマ", pt: "Tema", zh: "主题").into(), theme_text, Op::Theme),
                 Row::Cycle(t!("Прозрачность панели", "Bar opacity", ja: "バーの不透明度", pt: "Opacidade da barra", zh: "任务栏不透明度").into(), opacity_text, Op::Opacity),
+                Row::Switch(
+                    t!("Матовое стекло за панелью", "Frosted glass behind the bar", ja: "バーの後ろをぼかす", pt: "Vidro fosco atrás da barra", zh: "任务栏毛玻璃（模糊背景）").into(),
+                    || Some(rustshell_common::style::glass()),
+                    Op::Glass,
+                ),
+                Row::Switch(
+                    t!("Радужная подложка", "Rainbow underlay", ja: "虹の下地", pt: "Fundo arco-íris", zh: "炫彩打底（彩虹渐变）").into(),
+                    || Some(rustshell_common::style::aurora() > 0),
+                    Op::Aurora,
+                ),
+                Row::Switch(
+                    t!("Тень под рамками на рабочем столе", "Shade under the desktop boxes", ja: "デスクトップ枠の影", pt: "Sombra sob as caixas da área de trabalho", zh: "分类框阴影").into(),
+                    || Some(rustshell_common::style::fence_shadow()),
+                    Op::FenceShadow,
+                ),
+                Row::Cycle(
+                    t!("Глубина тени под панелью и рамками", "Shadow depth under the bar and boxes", ja: "バーと枠の影の深さ", pt: "Profundidade da sombra", zh: "阴影深度（任务栏与分类框）").into(),
+                    shade_text,
+                    Op::Shade,
+                ),
                 Row::Cycle(t!("Размер шрифта меню", "Menu font size", ja: "メニューの文字サイズ", pt: "Tamanho da fonte do menu", zh: "菜单字号").into(), menu_pt_text, Op::MenuPt),
                 Row::Header(t!("Цвета (справа: сейчас)", "Colors (right: what is shown)", ja: "色 (右: 現在)", pt: "Cores (direita: o que aparece)", zh: "颜色（右侧为当前值）").into()),
                 Row::Item(t!("Фон", "Background", ja: "背景", pt: "Fundo", zh: "背景").into(), color_text(0), Cmd::Color(0)),
@@ -1262,10 +1337,13 @@ fn pages() -> Vec<Page> {
                 Row::Item(t!("Акцент", "Accent", ja: "アクセント", pt: "Destaque", zh: "强调色").into(), color_text(4), Cmd::Color(4)),
                 Row::Item(t!("Текст", "Text", ja: "テキスト", pt: "Texto", zh: "文本").into(), color_text(5), Cmd::Color(5)),
                 Row::Item(t!("Второстепенный текст", "Secondary text", ja: "補助テキスト", pt: "Texto secundário", zh: "次要文本").into(), color_text(6), Cmd::Color(6)),
+                Row::Item(t!("Значки и символы", "Icons and glyphs", ja: "アイコンと記号", pt: "Ícones e símbolos", zh: "图标与符号").into(), color_text(7), Cmd::Color(7)),
                 Row::Item(t!("Вернуть цвета темы", "Back to the theme's colors", ja: "テーマの色に戻す", pt: "Voltar às cores do tema", zh: "恢复主题颜色").into(), String::new(), Cmd::ResetColors),
                 Row::Header(t!("Сохранённые виды", "Saved looks", ja: "保存した外観", pt: "Aparências salvas", zh: "已保存的外观").into()),
                 Row::Cycle(t!("Мои виды", "My looks", ja: "マイ外観", pt: "Minhas aparências", zh: "我的外观").into(), look_text, Op::Look),
                 Row::Item(t!("Запомнить то, что сейчас на экране", "Save what is on screen now", ja: "今の外観を保存", pt: "Salvar o que está na tela agora", zh: "保存当前外观").into(), String::new(), Cmd::SaveLook),
+                Row::Item(t!("Скопировать код этого вида", "Copy this look's code", ja: "この外観のコードをコピー", pt: "Copiar o código desta aparência", zh: "复制当前外观的分享码").into(), String::new(), Cmd::CopyLook),
+                Row::Item(t!("Вставить код вида…", "Paste a look's code…", ja: "外観のコードを貼り付け…", pt: "Colar o código de uma aparência…", zh: "从分享码导入外观…").into(), String::new(), Cmd::PasteLook),
                 Row::Item(t!("Удалить сохранённые виды", "Delete the saved looks", ja: "保存した外観を削除", pt: "Excluir as aparências salvas", zh: "删除已保存的外观").into(), String::new(), Cmd::DelLook),
                 Row::Header(t!("Окна", "Windows", ja: "ウィンドウ", pt: "Janelas", zh: "窗口").into()),
                 Row::Switch(
@@ -1519,11 +1597,112 @@ fn sbar_geom(a: &App, cw: i32, ch: i32) -> Option<(RECT, RECT)> {
 unsafe fn frame(hwnd: HWND) {
     let t = theme();
     let set = |attr: u32, v: u32| unsafe { windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(hwnd, attr, &v as *const u32 as _, 4) };
-    set(20, !rustshell_common::style::style().light() as u32); // dark caption buttons, except on the light style
+    set(20, rustshell_common::style::palette_dark() as u32); // dark caption buttons whenever the palette is a dark one
     set(35, t.side); // caption colour: one surface with the sidebar
     set(36, t.fg); // caption text
     set(34, t.sep); // border
     set(33, if t.square { 1 } else { 2 }); // corners: square / round
+}
+
+/// One caption button at 96 dpi, the width Windows gives them.
+const NC_BTN: i32 = 46;
+
+/// The caption is drawn here, not by Windows. On Windows 10 the title bar will not take a colour of its own —
+/// `DwmSetWindowAttribute` answers success and changes nothing, for Notepad too — and with composition on the system does not
+/// even ask the window to paint its non-client area (`WM_NCPAINT` is never sent), so a dark window would keep a white strip
+/// above it. The caption is therefore part of the client: `WM_NCCALCSIZE` hands the whole window to the client and the top
+/// `nc_size().0` pixels of it are the caption, drawn first and the body painted under it. The height is exactly what the
+/// system caption and the resize frame above it used to take, so the body keeps the place it always had. Returns that height
+/// and the width of one caption button.
+///
+/// The height is read from the metrics, so it must be the same on every call and on every window of the same DPI. Once the
+/// client has been handed the whole window the frame has to be worked out again (`SetWindowPos(… SWP_FRAMECHANGED)`), which is
+/// what makes the window manager drop the caption strip it had already laid out — otherwise the client keeps its old size.
+unsafe fn nc_size(_hwnd: HWND) -> (i32, i32) {
+    unsafe {
+        let h = GetSystemMetrics(SM_CYCAPTION).max(1) + GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+        let dpi = APP.with_borrow(|a| a.dpi.max(96));
+        (h.min(64), NC_BTN * dpi / 96)
+    }
+}
+
+/// The caption button at a client point, if any: 0 minimise, 1 maximise/restore, 2 close.
+fn nc_button(x: i32, y: i32, cw: i32, cap: i32, bw: i32) -> Option<u8> {
+    if y < 0 || y >= cap || x < cw - bw * 3 {
+        return None;
+    }
+    Some(((x - (cw - bw * 3)) / bw).clamp(0, 2) as u8)
+}
+
+/// Paints the caption into `dc`: the plate the sidebar shares, a hairline under it, the program's own icon and window name,
+/// and three buttons — the middle one shows "restore" while the window is maximised, as Windows does.
+unsafe fn nc_paint(dc: HDC, hwnd: HWND, cw: i32, cap: i32) {
+    unsafe {
+        refresh_fonts(); // the first paint can come before anything else has asked for the fonts
+        let t = theme();
+        let dpi = APP.with_borrow(|a| a.dpi);
+        let p = |v: i32| (v as f64 * (dpi as f64 / 96.0)) as i32;
+        let (body, icon_s) = APP.with_borrow(|a| (a.fonts[0], a.fonts[5]));
+        let hover = APP.with_borrow(|a| a.nc_hover);
+        let (_, bw) = nc_size(hwnd);
+        let band = RECT { left: 0, top: 0, right: cw, bottom: cap };
+        shape(dc, band, t.side, 0);
+        shape(dc, RECT { left: 0, top: cap - 1, right: cw, bottom: cap }, t.sep, 0);
+        let x0 = cw - bw * 3;
+        let zoomed = IsZoomed(hwnd) != 0;
+        let buttons = [(0u8, "\u{E921}"), (1, if zoomed { "\u{E923}" } else { "\u{E922}" }), (2, "\u{E8BB}")];
+        for (i, glyph) in buttons {
+            let r = RECT { left: x0 + bw * i as i32, top: 0, right: x0 + bw * (i as i32 + 1), bottom: cap - 1 };
+            // the close button is red under the pointer in every look, the way Windows draws it
+            let (bg, ink) = if i == 2 { (rgb(232, 17, 35), rgb(255, 255, 255)) } else { (t.hover, t.fg) };
+            if hover == Some(i) {
+                shape(dc, r, bg, 0);
+                text(dc, icon_s, glyph, r, ink, DT_CENTER);
+            } else {
+                text(dc, icon_s, glyph, r, t.dim, DT_CENTER);
+            }
+        }
+        // the program's icon (the class icon, 16 px at 96 dpi) and the window's name, left of the buttons
+        let s = p(16);
+        let mut ic = SendMessageW(hwnd, WM_GETICON, ICON_SMALL2 as usize, 0);
+        if ic == 0 {
+            ic = SendMessageW(hwnd, WM_GETICON, ICON_SMALL as usize, 0);
+        }
+        if ic == 0 {
+            ic = GetClassLongPtrW(hwnd, GCLP_HICONSM) as isize;
+        }
+        let l = p(11);
+        if ic != 0 {
+            DrawIconEx(dc, l, (cap - 1 - s) / 2, ic as _, s, s, 0, null_mut::<std::ffi::c_void>(), DI_NORMAL);
+        }
+        let mut buf = [0u16; 160];
+        let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32).max(0) as usize;
+        let name = String::from_utf16_lossy(&buf[..n.min(buf.len())]);
+        let tr = RECT { left: l + s + p(9), top: 0, right: x0 - p(6), bottom: cap - 1 };
+        text(dc, body, &name, tr, t.fg, DT_LEFT);
+    }
+}
+
+/// The height the window keeps for its own caption: the caption strip while the look is a dark macOS one, and 0 while it is any
+/// other look, which keeps the system's caption (see `nc_size`). Everything that lays the body out measures from this.
+fn cap_of(hwnd: HWND) -> i32 {
+    if rustshell_common::style::dark_macos() {
+        unsafe { nc_size(hwnd).0 }
+    } else {
+        0
+    }
+}
+
+/// Repaints only the caption strip after a hover, a zoom or a colour change.
+unsafe fn nc_repaint(hwnd: HWND) {
+    unsafe {
+        let (mut rc, cap): (RECT, i32) = (std::mem::zeroed(), cap_of(hwnd));
+        if cap <= 0 {
+            return; // the system owns the caption in this look
+        }
+        GetClientRect(hwnd, &mut rc);
+        InvalidateRect(hwnd, &RECT { left: 0, top: 0, right: rc.right, bottom: cap }, 0);
+    }
 }
 
 /// (Re)creates the fonts when the style's face (Segoe UI Variable / Consolas) differs from the one in use.
@@ -1551,7 +1730,11 @@ unsafe fn paint(hwnd: HWND) {
         let dc = BeginPaint(hwnd, &mut ps);
         let mut rc: RECT = std::mem::zeroed();
         GetClientRect(hwnd, &mut rc);
-        let (cw, ch) = (rc.right, rc.bottom);
+        // the caption strip is the top of the client (see nc_paint): the body gets the rest, in its own surface
+        let cap = cap_of(hwnd);
+        let cw = rc.right;
+        let ch = (rc.bottom - cap).max(1);
+        rc.bottom = ch;
         let (mem, bmp) = (CreateCompatibleDC(dc), CreateCompatibleBitmap(dc, cw, ch));
         let old = SelectObject(mem, bmp);
         let t = theme();
@@ -1711,7 +1894,21 @@ unsafe fn paint(hwnd: HWND) {
                         text(mem, body, label, RECT { right: inner.left + lw, ..inner }, if armed { rustshell_common::style::BAD } else { t.fg }, DT_LEFT);
                         let value = if armed { t!("Нажмите ещё раз", "Click again", ja: "もう一度クリック", pt: "Clique de novo", zh: "再次点击").to_string() } else { value.clone() };
                         let ink = if armed { rustshell_common::style::BAD } else if matches!(cmd, Cmd::Vpn(v) if v.on) || value == t!("Подключено", "Connected", ja: "接続済み", pt: "Conectado", zh: "已连接") { t.accent } else { t.dim };
-                        text(mem, body, &value, RECT { left: inner.left + lw + p(16), right: inner.right - p(22), ..inner }, ink, DT_RIGHT);
+                        // a colour row shows its colour as a small square right of the number, outlined so that a colour
+                        // close to the card (a background near its own grey) still has an edge
+                        let mut vr = RECT { left: inner.left + lw + p(16), right: inner.right - p(22), ..inner };
+                        if let Cmd::Color(k) = cmd {
+                            if !armed {
+                                let s = p(13);
+                                let cy = (r.top + r.bottom) / 2;
+                                let sr = RECT { left: vr.right - s, top: cy - s / 2, right: vr.right, bottom: cy - s / 2 + s };
+                                let c = color_at(*k as usize);
+                                shape(mem, sr, t.sep, rd(3) * 2); // hairline edge
+                                shape(mem, inset(sr, 1), c, rd(3) * 2);
+                                vr.right = sr.left - p(8);
+                            }
+                        }
+                        text(mem, body, &value, vr, ink, DT_RIGHT);
                         text(mem, icon_s, "\u{E76C}", inner, t.dim, DT_RIGHT);
                     }
                     Row::Now(label, value, _) => {
@@ -1815,7 +2012,7 @@ unsafe fn paint(hwnd: HWND) {
                 let hh = ((pr.bottom - pr.top) as f32 * (0.35 + 0.65 * k)) as i32;
                 let r = if down { RECT { bottom: pr.top + hh, ..pr } } else { RECT { top: pr.bottom - hh, ..pr } };
                 let rad = rd(12) * 2;
-                let light = rustshell_common::style::style().light();
+                let light = !rustshell_common::style::palette_dark();
                 shape(mem, RECT { left: r.left - p(2), top: r.top + p(4), right: r.right + p(2), bottom: r.bottom + p(10) }, mix(t.bg, 0, if light { 0.08 } else { 0.35 }), rad + p(8));
                 shape(mem, r, t.sep, rad);
                 shape(mem, inset(r, 1), t.card, rad);
@@ -1845,7 +2042,12 @@ unsafe fn paint(hwnd: HWND) {
                 RestoreDC(mem, saved);
             }
         });
-        BitBlt(dc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
+        let (mut rc2, cap2): (RECT, i32) = (std::mem::zeroed(), cap_of(hwnd));
+        GetClientRect(hwnd, &mut rc2);
+        if cap2 > 0 {
+            nc_paint(dc, hwnd, rc2.right, cap2); // the caption strip, in the look's colours
+        }
+        BitBlt(dc, 0, cap2, cw, ch, mem, 0, 0, SRCCOPY);
         SelectObject(mem, old);
         DeleteObject(bmp as _);
         DeleteDC(mem);
@@ -1992,6 +2194,19 @@ unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
         }
         Op::Power => {
             rustshell_common::style::set_power_buttons(!rustshell_common::style::power_buttons());
+            ping();
+        }
+        Op::Glass => {
+            rustshell_common::style::set_glass(!rustshell_common::style::glass());
+            ping();
+        }
+        Op::Aurora => {
+            let on = rustshell_common::style::aurora() > 0;
+            rustshell_common::style::set_aurora(if on { 0 } else { 100 });
+            ping();
+        }
+        Op::FenceShadow => {
+            rustshell_common::style::set_fence_shadow(!rustshell_common::style::fence_shadow());
             ping();
         }
         Op::HotName => unsafe { open_prompt(_hwnd, Prompt::HotName) },
@@ -2347,7 +2562,7 @@ fn open_url(url: &str) {
 unsafe fn pick_color(hwnd: HWND, i: usize) -> Option<u32> {
     use windows_sys::Win32::UI::Controls::Dialogs::{CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
     let p = rustshell_common::style::pal();
-    let now = [p.bg, p.line, p.hover, p.active, p.accent, p.text, p.dim][i.min(6)];
+    let now = [p.bg, p.line, p.hover, p.active, p.accent, p.text, p.dim, p.icon][i.min(7)];
     static CUST: Mutex<[u32; 16]> = Mutex::new([0xFFFFFF; 16]);
     let mut cust = CUST.lock().unwrap();
     unsafe {
@@ -2358,6 +2573,101 @@ unsafe fn pick_color(hwnd: HWND, i: usize) -> Option<u32> {
         cc.lpCustColors = cust.as_mut_ptr();
         cc.Flags = CC_RGBINIT | CC_FULLOPEN;
         (ChooseColorW(&mut cc) != 0).then_some(cc.rgbResult)
+    }
+}
+
+/// Puts the rainbow underlay where the look that was just applied says it belongs: on for the macOS shape with a dark palette
+/// (a look written before the rainbow existed still gets it), off for every other look, so picking 浅色 turns the tint off
+/// rather than leaving a value nobody can see behind the switch.
+fn settle_aurora() {
+    use rustshell_common::style;
+    if style::dark_macos() {
+        if style::aurora() == 0 {
+            style::set_aurora(100);
+        }
+    } else if style::aurora() > 0 {
+        style::set_aurora(0);
+    }
+}
+
+/// Puts the look on screen on the clipboard as one line of text, for a chat message or a post.
+unsafe fn copy_look(say: impl Fn(String)) {
+    use rustshell_common::style::Theme;
+    let name = t!("Мой вид", "My look", ja: "マイ外観", pt: "Minha aparência", zh: "我的外观").to_string();
+    string_to_clip(Theme::current(&name).share_code());
+    say(t!("Код вида скопирован в буфер обмена", "The look's code is on the clipboard", ja: "外観のコードをコピーしました", pt: "O código da aparência está na área de transferência", zh: "已复制当前外观的分享码").into());
+}
+
+/// Reads a code from the clipboard, applies it and keeps it under its own name among the saved looks.
+unsafe fn paste_look(say: impl Fn(String), hwnd: HWND) {
+    use rustshell_common::style::{self, Theme};
+    let text = string_from_clip().unwrap_or_default();
+    let Some(th) = Theme::from_share_code(&text) else {
+        say(t!("В буфере обмена нет кода вида (RUSTSHELL-LOOK-1:…)", "The clipboard holds no look code (RUSTSHELL-LOOK-1:…)", ja: "クリップボードに外観コードがありません (RUSTSHELL-LOOK-1:…)", pt: "A área de transferência não tem um código de aparência (RUSTSHELL-LOOK-1:…)", zh: "剪贴板里没有外观分享码（RUSTSHELL-LOOK-1:…）").into());
+        return;
+    };
+    let mut list = style::themes();
+    match list.iter().position(|t| t.name == th.name) {
+        Some(i) => list[i] = th.clone(),
+        None => list.push(th.clone()),
+    }
+    style::save_themes(&list);
+    th.apply();
+    settle_aurora();
+    style::reload();
+    refresh_fonts();
+    sync_system(Some(th.style), th.colors.get(4).copied());
+    unsafe { SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED) };
+    say(tf!("Вид «{}» добавлен и включён", "The look \"{}\" is added and on", ja: "外観「{}」を追加して適用しました", pt: "A aparência \"{}\" foi adicionada e aplicada", zh: "已添加并启用外观“{}”", th.name));
+}
+
+const CF_UNICODETEXT_FORMAT: u32 = 13; // not in the windows-sys modules this crate enables
+
+fn string_to_clip(s: String) {
+    use windows_sys::Win32::System::{DataExchange::*, Memory::*};
+    let wide: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
+    let bytes = wide.len() * 2;
+    unsafe {
+        if OpenClipboard(null_mut()) == 0 {
+            return;
+        }
+        EmptyClipboard();
+        let h = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if !h.is_null() {
+            let p = GlobalLock(h);
+            if !p.is_null() {
+                std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, p as *mut u8, bytes);
+                GlobalUnlock(h);
+                SetClipboardData(CF_UNICODETEXT_FORMAT, h);
+            }
+        }
+        CloseClipboard();
+    }
+}
+
+fn string_from_clip() -> Option<String> {
+    use windows_sys::Win32::System::{DataExchange::*, Memory::*};
+    unsafe {
+        if OpenClipboard(null_mut()) == 0 {
+            return None;
+        }
+        let h = GetClipboardData(CF_UNICODETEXT_FORMAT);
+        let mut out = None;
+        if !h.is_null() {
+            let p = GlobalLock(h);
+            if !p.is_null() {
+                // the block is UTF-16: read it as wide characters up to its terminator
+                let mut n = 0usize;
+                let w = p as *const u16;
+                while *w.add(n) != 0 {
+                    n += 1;
+                }
+                out = Some(String::from_utf16_lossy(std::slice::from_raw_parts(w, n)));
+                GlobalUnlock(h);
+            }
+        }
+        CloseClipboard();
+        out
     }
 }
 
@@ -2411,6 +2721,8 @@ fn sync_shell(dark: bool) {
     };
     if want != cur {
         set_style(want);
+        rustshell_common::style::carry_palette(dark); // the colours belong to the side they were mixed for
+        rustshell_common::style::follow_aurora();
         rustshell_common::style::reload(); // this window repaints at once; the bar and the desktop on their watch tick
     }
 }
@@ -2545,6 +2857,8 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                     }
                     Cmd::ResetColors => rustshell_common::style::reset_custom(),
                     Cmd::SaveLook => save_look(),
+                    Cmd::CopyLook => copy_look(say),
+                    Cmd::PasteLook => paste_look(say, hwnd),
                     Cmd::Uninstall(_) | Cmd::BtUnpair(_) | Cmd::DelLook | Cmd::ResetAll => {}
                 }
             }
@@ -2558,9 +2872,10 @@ unsafe fn clamp_scroll(hwnd: HWND, by: i32) {
     unsafe {
         let mut rc: RECT = std::mem::zeroed();
         GetClientRect(hwnd, &mut rc);
+        let cap = cap_of(hwnd); // the rows live under the caption strip
         APP.with_borrow_mut(|a| {
             let n = a.pages.get(a.page).map_or(0, |p| p.rows.len());
-            a.scroll = (a.scroll + by).clamp(0, max_scroll(n, rc.bottom * 96 / a.dpi.max(1)));
+            a.scroll = (a.scroll + by).clamp(0, max_scroll(n, (rc.bottom - cap) * 96 / a.dpi.max(1)));
         });
     }
 }
@@ -2812,13 +3127,97 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     unsafe {
         if msg == rustshell_common::style::msg() {
             rustshell_common::style::reload(); // the style changed in the topbar menu: repaint in it
+            rustshell_common::style::reload_colors(); // and measure the frame by the colours on disk, not the cached ones
             frame(hwnd);
-            InvalidateRect(hwnd, null(), 0);
+            // whether this look draws its own caption can have changed with it: the frame has to be measured again, which is
+            // what either gives the client the whole window or hands the caption back to the system
+            SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            InvalidateRect(hwnd, null(), 0); // the caption is part of the client, so this repaints it too
+            UpdateWindow(hwnd); // at once, with the client this look just measured: a painted-elsewhere frame would leave seams
             return 0;
         }
+        // client points count from the top of the window, the body's from below the caption strip: shift the vertical half of
+        // the packed point so every hit test below finds the row it always found (wheel messages carry screen points)
+        let lp = if matches!(msg, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_RBUTTONDBLCLK) {
+            let (x, y) = (((lp as usize & 0xffff) as i16 as i32), ((((lp as usize) >> 16) & 0xffff) as i16 as i32));
+            let cap = cap_of(hwnd);
+            if cap == 0 {
+                lp // the system's caption is above the body: its points already count from the top of the body
+            } else {
+                ((((y - cap) as u16) as usize) << 16 | ((x as u16) as usize)) as LPARAM
+            }
+        } else {
+            lp
+        };
         match msg {
             WM_PAINT => {
                 paint(hwnd);
+                0
+            }
+            // the whole window is client (see nc_paint): the caption strip is painted with the body, the borders and the
+            // caption buttons answer as Windows' own do, so dragging, double-click-to-maximise, snapping stay the system's
+            WM_NCCALCSIZE if wp != 0 && rustshell_common::style::dark_macos() => {
+                if IsZoomed(hwnd) != 0 {
+                    // maximised, the window rectangle hangs over the edges of the monitor by the resize frame: the client is
+                    // the work area itself, so the caption sits under the top of the screen and nothing hides behind the taskbar
+                    let p = lp as *mut NCCALCSIZE_PARAMS;
+                    let m = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    let mut mi: MONITORINFO = std::mem::zeroed();
+                    mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                    if !m.is_null() && GetMonitorInfoW(m, &mut mi) != 0 {
+                        (*p).rgrc[0] = mi.rcWork;
+                    }
+                }
+                0
+            }
+            WM_NCHITTEST if rustshell_common::style::dark_macos() => {
+                let (mut rc, mut pt): (RECT, POINT) = (std::mem::zeroed(), POINT { x: (lp as usize & 0xffff) as i16 as i32, y: (((lp as usize) >> 16) & 0xffff) as i16 as i32 });
+                GetClientRect(hwnd, &mut rc);
+                ScreenToClient(hwnd, &mut pt);
+                let (cap, bw) = nc_size(hwnd);
+                let (w, h) = (rc.right, rc.bottom);
+                if IsZoomed(hwnd) == 0 {
+                    // the resize edges, as wide as the frame the system hides around the client
+                    let f = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                    let (l, r, t, b) = (pt.x < f, pt.x >= w - f, pt.y < f, pt.y >= h - f);
+                    let edge = match (l, r, t, b) {
+                        (true, _, true, _) => Some(HTTOPLEFT),
+                        (_, true, true, _) => Some(HTTOPRIGHT),
+                        (true, _, _, true) => Some(HTBOTTOMLEFT),
+                        (_, true, _, true) => Some(HTBOTTOMRIGHT),
+                        (true, ..) => Some(HTLEFT),
+                        (_, true, ..) => Some(HTRIGHT),
+                        (_, _, true, _) => Some(HTTOP),
+                        (_, _, _, true) => Some(HTBOTTOM),
+                        _ => None,
+                    };
+                    if let Some(e) = edge {
+                        return e as LRESULT;
+                    }
+                }
+                match nc_button(pt.x, pt.y, w, cap, bw) {
+                    Some(0) => HTMINBUTTON as LRESULT,
+                    Some(1) => HTMAXBUTTON as LRESULT,
+                    Some(2) => HTCLOSE as LRESULT,
+                    _ if pt.y < cap => HTCAPTION as LRESULT,
+                    _ => HTCLIENT as LRESULT,
+                }
+            }
+            // the caption is client area, so its hover arrives as NC movement (the hit test above says HTCAPTION there)
+            WM_NCMOUSEMOVE | WM_NCMOUSELEAVE if rustshell_common::style::dark_macos() => {
+                let under = if msg == WM_NCMOUSEMOVE {
+                    let mut pt = POINT { x: (lp as usize & 0xffff) as i16 as i32, y: (((lp as usize) >> 16) & 0xffff) as i16 as i32 };
+                    ScreenToClient(hwnd, &mut pt);
+                    let (mut rc, (cap, bw)) = (std::mem::zeroed::<RECT>(), nc_size(hwnd));
+                    GetClientRect(hwnd, &mut rc);
+                    nc_button(pt.x, pt.y, rc.right, cap, bw)
+                } else {
+                    None
+                };
+                let changed = APP.with_borrow_mut(|a| std::mem::replace(&mut a.nc_hover, under) != under);
+                if changed {
+                    nc_repaint(hwnd);
+                }
                 0
             }
             WM_ERASEBKGND => 1,
@@ -2828,10 +3227,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 if ed != 0 {
                     let mut rc: RECT = std::mem::zeroed();
                     GetClientRect(hwnd, &mut rc);
-                    let (_, e) = bar(rc.right, rc.bottom, dpi);
+                    let (_, e) = bar(rc.right, rc.bottom - cap_of(hwnd), dpi);
                     MoveWindow(ed as HWND, e.left, e.top, e.right - e.left, e.bottom - e.top, 1);
                 }
-                InvalidateRect(hwnd, null(), 0); // a changed theme repaints in it
+                InvalidateRect(hwnd, null(), 0); // a changed theme repaints in it, and the caption follows
                 0
             }
             WM_CTLCOLOREDIT => {
@@ -3262,6 +3661,9 @@ fn main() {
         RegisterClassW(&wc);
         let hwnd = CreateWindowExW(0, class.as_ptr(), wide(t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置")).as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 940 * dpi / 96, 620 * dpi / 96, null_mut(), null_mut(), inst, null());
         frame(hwnd);
+        // the client was measured by the system before WM_NCCALCSIZE had a say (see proc): ask for the frame to be worked
+        // out again, which is what makes the window manager give up the caption strip the client now covers
+        SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         MAIN.store(hwnd as isize, std::sync::atomic::Ordering::Relaxed);
         wifi::watch(hwnd);
         goto(hwnd, start); // reads the page fresh and starts what it needs (a Wi-Fi scan, the Bluetooth lists)

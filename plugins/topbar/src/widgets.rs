@@ -59,9 +59,10 @@ pub(crate) unsafe fn paint(dc: HDC, x0: i32, top: i32, bot: i32) {
     let (pt, pb) = (top + sc(4), bot - sc(4));
     for s in &t {
         let w = text_size(dc, f_small, s).0 + 2 * sc(PAD);
-        fill(dc, RECT { left: x, top: pt, right: x + w, bottom: pb }, mix(pal().bg, pal().hover, 0.8), sc(8));
+        let rc = RECT { left: x, top: pt, right: x + w, bottom: pb };
+        fill(dc, rc, mix(pal().bg, pal().hover, 0.8), lozenge(rc)); // a lozenge in the macOS shape, the usual tile elsewhere
         SelectObject(dc, f_small);
-        text(dc, s, RECT { left: x, top: pt, right: x + w, bottom: pb }, pal().text, DT_CENTER);
+        text(dc, s, rc, pal().text, DT_CENTER);
         x += w + sc(GAP);
     }
 }

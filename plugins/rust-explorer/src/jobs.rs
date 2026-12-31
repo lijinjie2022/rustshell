@@ -251,19 +251,28 @@ fn zip_name(rel: &Path) -> String {
 }
 
 fn zip_now(from: &[PathBuf], dest: &Path, p: &Progress) -> Result<(), String> {
-    use crate::zipx::{self, Prepared, Writer};
+    use crate::zipx::{self, Writer};
     let mut entries = vec![];
     for src in from {
         let name = src.file_name().ok_or_else(|| format!("{}: no name", src.display()))?;
         walk(src, PathBuf::from(name), &mut entries).map_err(|e| format!("{}: {e}", src.display()))?;
     }
     entries.retain(|e| e.0 != dest); // packing the folder the archive is written into
-    p.total_files.store(entries.iter().filter(|e| e.2.is_some()).count() as u64, Relaxed);
-    p.total_bytes.store(entries.iter().filter_map(|e| e.2).sum(), Relaxed);
     let file = fs::File::create(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
     let mut w = Writer::new(std::io::BufWriter::with_capacity(1 << 20, file));
+    pump(&mut w, &entries, p)?;
+    w.finish().map_err(|e| format!("{}: {e}", dest.display()))?;
+    Ok(())
+}
+
+/// Puts every entry that was walked into `w`: the folders first, then the files — the small ones compressed in memory on all
+/// cores, the big ones streamed through the writer.
+fn pump<W: std::io::Write>(w: &mut crate::zipx::Writer<W>, entries: &[Entry], p: &Progress) -> Result<(), String> {
+    use crate::zipx::{self, Prepared};
+    p.total_files.store(entries.iter().filter(|e| e.2.is_some()).count() as u64, Relaxed);
+    p.total_bytes.store(entries.iter().filter_map(|e| e.2).sum(), Relaxed);
     let err = |e: &dyn std::fmt::Display, path: &Path| format!("{}: {e}", path.display());
-    for (src, rel, size) in &entries {
+    for (src, rel, size) in entries {
         if size.is_none() {
             w.add_dir(&zip_name(rel), zipx::dos_time(src)).map_err(|e| err(&e, src))?;
         }
@@ -303,8 +312,51 @@ fn zip_now(from: &[PathBuf], dest: &Path, p: &Progress) -> Result<(), String> {
         w.add_stream(zip_name(rel), src, |n| { p.bytes.fetch_add(n, Relaxed); !p.cancelled() }).map_err(|e| err(&e, src))?;
         p.files.fetch_add(1, Relaxed);
     }
-    w.finish().map_err(|e| err(&e, dest))?;
     Ok(())
+}
+
+/// A ZIP this explorer can write into: a file with a .zip name. Files dropped on it are added to it (see `add_to_zip`).
+pub fn into_zip(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) && fs::metadata(p).is_ok_and(|m| m.is_file())
+}
+
+/// Files dropped onto a ZIP are added to it: the archive is rebuilt beside itself — every entry it holds copied over as it
+/// stands, the dropped ones packed after them — and then put in its place, so a half-written file never becomes the archive.
+/// A name the archive already holds is replaced, the way Explorer offers to.
+pub fn add_to_zip(h: isize, archive: PathBuf, from: Vec<PathBuf>) -> bool {
+    let what = tf!("Добавление в {}", "Adding to {}", ja: "{} に追加中", pt: "Adicionando a {}", zh: "正在添加到 {}", archive.file_name().unwrap_or_default().to_string_lossy());
+    spawn(h, what, move |p| add_now(&archive, &from, p))
+}
+
+fn add_now(archive: &Path, from: &[PathBuf], p: &Progress) -> Result<(), String> {
+    use crate::zipx::Writer;
+    let mut entries = vec![];
+    for src in from {
+        let name = src.file_name().ok_or_else(|| format!("{}: no name", src.display()))?;
+        walk(src, PathBuf::from(name), &mut entries).map_err(|e| format!("{}: {e}", src.display()))?;
+    }
+    entries.retain(|e| e.0 != archive && fs::symlink_metadata(&e.0).is_ok()); // what is gone already is not packed
+    if entries.is_empty() {
+        return Ok(());
+    }
+    // the archive being written is not one of its own entries, and a name that is dropped in again replaces the copy there
+    let names: std::collections::HashSet<String> = entries.iter().map(|e| zip_name(&e.1).to_lowercase()).collect();
+    let tmp = archive.with_file_name(format!("{}.rs-add", archive.file_name().unwrap_or_default().to_string_lossy()));
+    let _ = fs::remove_file(&tmp);
+    let built = (|| -> Result<(), String> {
+        let file = fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        let mut w = Writer::new(std::io::BufWriter::with_capacity(1 << 20, file));
+        crate::zipx::copy_entries(archive, &mut w, |name| names.contains(&name.trim_end_matches('/').to_lowercase()))
+            .map_err(|e| format!("{}: {e}", archive.display()))?;
+        pump(&mut w, &entries, p)?;
+        w.finish().map_err(|e| format!("{}: {e}", tmp.display()))?;
+        Ok(())
+    })();
+    if let Err(e) = built {
+        let _ = fs::remove_file(&tmp); // the archive it started from is untouched
+        return Err(e);
+    }
+    fs::rename(&tmp, archive).map_err(|e| format!("{}: {e}", archive.display()))
 }
 
 pub fn is_archive(p: &Path) -> bool {

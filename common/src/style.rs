@@ -57,7 +57,7 @@ impl Style {
         ALL.into_iter().find(|v| v.name().eq_ignore_ascii_case(s.trim())).unwrap_or(Style::Normal)
     }
     /// The style a machine without a style.txt starts in: macOS, the look RustShell ships as its own.
-    pub const DEFAULT: Style = Style::Macos;
+    pub const DEFAULT: Style = Style::MacosDark;
     /// Square corners everywhere.
     // only the terminal keeps the monospace, square look; tiling uses the same sans and rounded shapes as the rest
     pub fn square(self) -> bool {
@@ -120,9 +120,9 @@ fn system_light() -> bool {
 /// the user's own, so a RustShell window and a Windows window carry the same highlight.
 fn system_pal_of(light: bool, accent: u32) -> Pal {
     if light {
-        Pal { bg: rgb(243, 243, 243), line: rgb(224, 224, 224), hover: rgb(234, 234, 234), active: rgb(221, 221, 221), accent, text: rgb(26, 26, 26), dim: rgb(118, 118, 118) }
+        Pal { bg: rgb(243, 243, 243), line: rgb(224, 224, 224), hover: rgb(234, 234, 234), active: rgb(221, 221, 221), accent, text: rgb(26, 26, 26), dim: rgb(118, 118, 118), icon: rgb(26, 26, 26) }
     } else {
-        Pal { bg: rgb(32, 32, 32), line: rgb(58, 58, 58), hover: rgb(44, 44, 44), active: rgb(54, 54, 54), accent, text: rgb(245, 245, 245), dim: rgb(148, 148, 148) }
+        Pal { bg: rgb(32, 32, 32), line: rgb(58, 58, 58), hover: rgb(44, 44, 44), active: rgb(54, 54, 54), accent, text: rgb(245, 245, 245), dim: rgb(148, 148, 148), icon: rgb(245, 245, 245) }
     }
 }
 
@@ -211,13 +211,14 @@ fn left_file() -> Option<PathBuf> {
     std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("RustShell").join("align-left.txt"))
 }
 
-static LEFT: AtomicU8 = AtomicU8::new(1);
+static LEFT: AtomicU8 = AtomicU8::new(0);
 static LEFT_AT: AtomicU64 = AtomicU64::new(0);
 
-/// Start and the pinned apps sit at the bar's left end, like Windows 10 (on unless the file says 0). Re-read once a second.
+/// Start and the pinned apps sit at the bar's left end, like Windows 10 (off unless the file says 1: the shipped look centers
+/// the app buttons, the way the Mac it copies does). Re-read once a second.
 pub fn align_left() -> bool {
     if now_ms().saturating_sub(LEFT_AT.load(Relaxed)) > 1000 {
-        LEFT.store(on_unless_zero(left_file()) as u8, Relaxed);
+        LEFT.store(left_file().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|s| s.trim() == "1") as u8, Relaxed);
         LEFT_AT.store(now_ms(), Relaxed);
     }
     LEFT.load(Relaxed) == 1
@@ -381,6 +382,14 @@ pub struct Pal {
     pub accent: u32,
     pub text: u32,
     pub dim: u32,
+    /// The glyphs and icons drawn with the text face (the private-use characters the bar draws icons from). Text colour
+    /// itself, until the user sets a colour of its own.
+    pub icon: u32,
+}
+
+/// The glyph colour: the user's own icon colour, else the style's text colour.
+pub fn icon_ink() -> u32 {
+    pal().icon
 }
 
 pub const fn rgb(r: u8, g: u8, b: u8) -> u32 {
@@ -390,39 +399,40 @@ pub const fn rgb(r: u8, g: u8, b: u8) -> u32 {
 /// In the order of `ALL`. Neutral, low-contrast surfaces and one restrained accent (the look of macOS / modern fintech apps).
 pub const PALS: [Pal; 17] = [
     // normal: graphite with the Apple system blue
-    Pal { bg: rgb(22, 22, 24), line: rgb(46, 46, 50), hover: rgb(36, 36, 40), active: rgb(44, 44, 49), accent: rgb(10, 132, 255), text: rgb(245, 245, 247), dim: rgb(142, 142, 147) },
+    Pal { bg: rgb(22, 22, 24), line: rgb(46, 46, 50), hover: rgb(36, 36, 40), active: rgb(44, 44, 49), accent: rgb(10, 132, 255), text: rgb(245, 245, 247), dim: rgb(142, 142, 147), icon: rgb(245, 245, 247) },
     // terminal: green on black
-    Pal { bg: rgb(8, 11, 9), line: rgb(30, 48, 35), hover: rgb(16, 28, 20), active: rgb(22, 38, 27), accent: rgb(74, 222, 128), text: rgb(204, 232, 212), dim: rgb(98, 132, 108) },
+    Pal { bg: rgb(8, 11, 9), line: rgb(30, 48, 35), hover: rgb(16, 28, 20), active: rgb(22, 38, 27), accent: rgb(74, 222, 128), text: rgb(204, 232, 212), dim: rgb(98, 132, 108), icon: rgb(204, 232, 212) },
     // dock: midnight ink with indigo
-    Pal { bg: rgb(17, 18, 25), line: rgb(40, 42, 56), hover: rgb(29, 31, 42), active: rgb(37, 40, 54), accent: rgb(124, 134, 255), text: rgb(240, 241, 246), dim: rgb(138, 142, 160) },
+    Pal { bg: rgb(17, 18, 25), line: rgb(40, 42, 56), hover: rgb(29, 31, 42), active: rgb(37, 40, 54), accent: rgb(124, 134, 255), text: rgb(240, 241, 246), dim: rgb(138, 142, 160), icon: rgb(240, 241, 246) },
     // tiling: dark with amber
-    Pal { bg: rgb(16, 17, 20), line: rgb(38, 40, 46), hover: rgb(27, 29, 34), active: rgb(35, 37, 43), accent: rgb(245, 182, 82), text: rgb(224, 226, 231), dim: rgb(120, 125, 138) },
+    Pal { bg: rgb(16, 17, 20), line: rgb(38, 40, 46), hover: rgb(27, 29, 34), active: rgb(35, 37, 43), accent: rgb(245, 182, 82), text: rgb(224, 226, 231), dim: rgb(120, 125, 138), icon: rgb(224, 226, 231) },
     // white road: warm ivory with gold
-    Pal { bg: rgb(247, 245, 240), line: rgb(226, 220, 207), hover: rgb(238, 233, 222), active: rgb(232, 225, 210), accent: rgb(176, 134, 52), text: rgb(28, 26, 22), dim: rgb(124, 117, 104) },
+    Pal { bg: rgb(247, 245, 240), line: rgb(226, 220, 207), hover: rgb(238, 233, 222), active: rgb(232, 225, 210), accent: rgb(176, 134, 52), text: rgb(28, 26, 22), dim: rgb(124, 117, 104), icon: rgb(28, 26, 22) },
     // ruby: deep garnet surfaces, a bright ruby accent, warm rose-white text
-    Pal { bg: rgb(26, 7, 13), line: rgb(72, 22, 36), hover: rgb(46, 13, 24), active: rgb(60, 17, 31), accent: rgb(232, 52, 84), text: rgb(252, 238, 241), dim: rgb(178, 126, 139) },
+    Pal { bg: rgb(26, 7, 13), line: rgb(72, 22, 36), hover: rgb(46, 13, 24), active: rgb(60, 17, 31), accent: rgb(232, 52, 84), text: rgb(252, 238, 241), dim: rgb(178, 126, 139), icon: rgb(252, 238, 241) },
     // aurora: polar night navy, a cold mint accent, ice-white text
-    Pal { bg: rgb(11, 22, 34), line: rgb(30, 50, 71), hover: rgb(20, 38, 58), active: rgb(26, 48, 73), accent: rgb(94, 234, 212), text: rgb(236, 246, 248), dim: rgb(122, 147, 166) },
+    Pal { bg: rgb(11, 22, 34), line: rgb(30, 50, 71), hover: rgb(20, 38, 58), active: rgb(26, 48, 73), accent: rgb(94, 234, 212), text: rgb(236, 246, 248), dim: rgb(122, 147, 166), icon: rgb(236, 246, 248) },
     // mist: cool paper grey, slate text, one calm blue accent
-    Pal { bg: rgb(247, 249, 252), line: rgb(216, 224, 234), hover: rgb(233, 238, 244), active: rgb(221, 229, 239), accent: rgb(37, 99, 235), text: rgb(31, 41, 55), dim: rgb(107, 114, 128) },
+    Pal { bg: rgb(247, 249, 252), line: rgb(216, 224, 234), hover: rgb(233, 238, 244), active: rgb(221, 229, 239), accent: rgb(37, 99, 235), text: rgb(31, 41, 55), dim: rgb(107, 114, 128), icon: rgb(31, 41, 55) },
     // win98: button-face grey, navy title colour
-    Pal { bg: rgb(192, 192, 192), line: rgb(128, 128, 128), hover: rgb(212, 208, 200), active: rgb(160, 160, 160), accent: rgb(0, 0, 128), text: rgb(0, 0, 0), dim: rgb(64, 64, 64) },
+    Pal { bg: rgb(192, 192, 192), line: rgb(128, 128, 128), hover: rgb(212, 208, 200), active: rgb(160, 160, 160), accent: rgb(0, 0, 128), text: rgb(0, 0, 0), dim: rgb(64, 64, 64), icon: rgb(0, 0, 0) },
     // win7: Aero glass blue
-    Pal { bg: rgb(31, 58, 96), line: rgb(72, 108, 154), hover: rgb(58, 92, 138), active: rgb(74, 112, 160), accent: rgb(120, 190, 255), text: rgb(255, 255, 255), dim: rgb(176, 198, 226) },
+    Pal { bg: rgb(31, 58, 96), line: rgb(72, 108, 154), hover: rgb(58, 92, 138), active: rgb(74, 112, 160), accent: rgb(120, 190, 255), text: rgb(255, 255, 255), dim: rgb(176, 198, 226), icon: rgb(255, 255, 255) },
     // gnome: Adwaita dark graphite, GNOME blue, white text
-    Pal { bg: rgb(36, 36, 36), line: rgb(59, 59, 59), hover: rgb(58, 58, 58), active: rgb(69, 69, 69), accent: rgb(53, 132, 228), text: rgb(255, 255, 255), dim: rgb(184, 184, 184) },
+    Pal { bg: rgb(36, 36, 36), line: rgb(59, 59, 59), hover: rgb(58, 58, 58), active: rgb(69, 69, 69), accent: rgb(53, 132, 228), text: rgb(255, 255, 255), dim: rgb(184, 184, 184), icon: rgb(255, 255, 255) },
     // ubuntu: Yaru aubergine panel, Ubuntu orange, white text
-    Pal { bg: rgb(44, 0, 30), line: rgb(74, 36, 56), hover: rgb(61, 27, 46), active: rgb(76, 36, 56), accent: rgb(233, 84, 32), text: rgb(255, 255, 255), dim: rgb(201, 174, 190) },
+    Pal { bg: rgb(44, 0, 30), line: rgb(74, 36, 56), hover: rgb(61, 27, 46), active: rgb(76, 36, 56), accent: rgb(233, 84, 32), text: rgb(255, 255, 255), dim: rgb(201, 174, 190), icon: rgb(255, 255, 255) },
     // kde: Breeze dark slate (view background #2a2e32), Breeze blue #3daee9, light grey text
-    Pal { bg: rgb(42, 46, 50), line: rgb(66, 72, 78), hover: rgb(58, 64, 70), active: rgb(70, 77, 84), accent: rgb(61, 174, 233), text: rgb(239, 240, 241), dim: rgb(160, 168, 176) },
+    Pal { bg: rgb(42, 46, 50), line: rgb(66, 72, 78), hover: rgb(58, 64, 70), active: rgb(70, 77, 84), accent: rgb(61, 174, 233), text: rgb(239, 240, 241), dim: rgb(160, 168, 176), icon: rgb(239, 240, 241) },
     // kde-light: Breeze light (widget background #eff0f1, #232629 text), the same Breeze blue #3daee9
-    Pal { bg: rgb(239, 240, 241), line: rgb(201, 206, 211), hover: rgb(227, 230, 233), active: rgb(214, 219, 223), accent: rgb(61, 174, 233), text: rgb(35, 38, 41), dim: rgb(123, 134, 140) },
+    Pal { bg: rgb(239, 240, 241), line: rgb(201, 206, 211), hover: rgb(227, 230, 233), active: rgb(214, 219, 223), accent: rgb(61, 174, 233), text: rgb(35, 38, 41), dim: rgb(123, 134, 140), icon: rgb(35, 38, 41) },
     // macos: the light menu bar (translucent grey over the wallpaper), #1d1d1f ink, Apple system blue #007aff, #86868b secondary
-    Pal { bg: rgb(246, 246, 248), line: rgb(212, 212, 219), hover: rgb(233, 233, 238), active: rgb(222, 222, 229), accent: rgb(0, 122, 255), text: rgb(29, 29, 31), dim: rgb(134, 134, 139) },
-    // macos-dark: the same bar in dark mode, #0a84ff accent, #98989d secondary
-    Pal { bg: rgb(30, 30, 32), line: rgb(58, 58, 60), hover: rgb(44, 44, 46), active: rgb(54, 54, 58), accent: rgb(10, 132, 255), text: rgb(245, 245, 247), dim: rgb(152, 152, 157) },
+    Pal { bg: rgb(246, 246, 248), line: rgb(212, 212, 219), hover: rgb(233, 233, 238), active: rgb(222, 222, 229), accent: rgb(0, 122, 255), text: rgb(29, 29, 31), dim: rgb(134, 134, 139), icon: rgb(29, 29, 31) },
+    // macos-dark: the bar in dark mode, in the deep navy the shipped look wears — #10182a surfaces, the mint accent the
+    // rainbow's own first stop is made of, #f4f8ff ink over #b9c7de secondary
+    Pal { bg: rgb(16, 24, 42), line: rgb(44, 58, 85), hover: rgb(24, 35, 58), active: rgb(36, 49, 74), accent: rgb(43, 210, 198), text: rgb(244, 248, 255), dim: rgb(185, 199, 222), icon: rgb(244, 248, 255) },
     // auto: a placeholder -- the colours come from Windows itself (system_pal), 1:16 dark is what an unreachable registry falls back to
-    Pal { bg: rgb(32, 32, 32), line: rgb(58, 58, 58), hover: rgb(44, 44, 44), active: rgb(54, 54, 54), accent: rgb(0, 120, 215), text: rgb(245, 245, 245), dim: rgb(148, 148, 148) },
+    Pal { bg: rgb(32, 32, 32), line: rgb(58, 58, 58), hover: rgb(44, 44, 44), active: rgb(54, 54, 54), accent: rgb(0, 120, 215), text: rgb(245, 245, 245), dim: rgb(148, 148, 148), icon: rgb(245, 245, 245) },
 ];
 
 /// Status colours shared by every style (Apple's dark-mode system green, yellow, red).
@@ -435,7 +445,7 @@ pub fn pal() -> &'static Pal {
     let base: &'static Pal = if cur == Style::Auto { system_pal() } else { &PALS[ALL.iter().position(|&s| s == cur).unwrap_or(0)] };
     let Some(o) = custom_colors() else { return base };
     // one leaked copy per (style, overrides): a handful at most, and pal() has to hand out a reference
-    static CACHE: std::sync::Mutex<Vec<(usize, [u32; 7], &'static Pal)>> = std::sync::Mutex::new(Vec::new());
+    static CACHE: std::sync::Mutex<Vec<(usize, [u32; 8], &'static Pal)>> = std::sync::Mutex::new(Vec::new());
     let key = base as *const Pal as usize;
     let mut v = CACHE.lock().unwrap();
     if let Some(e) = v.iter().find(|e| e.0 == key && e.1 == o) {
@@ -448,7 +458,7 @@ pub fn pal() -> &'static Pal {
 
 /// The style's palette with the user's colours on top. Lines, hover and pressed colours that were not set follow the
 /// background and text colours, so changing just the background still gives a consistent bar.
-fn custom_pal(base: &Pal, o: [u32; 7]) -> Pal {
+fn custom_pal(base: &Pal, o: [u32; 8]) -> Pal {
     let get = |i: usize, d: u32| if o[i] == u32::MAX { d } else { o[i] };
     let bg = get(0, base.bg);
     let text = get(5, base.text);
@@ -461,26 +471,28 @@ fn custom_pal(base: &Pal, o: [u32; 7]) -> Pal {
         accent: get(4, base.accent),
         text,
         dim: get(6, if derive { mix(bg, text, 0.55) } else { base.dim }),
+        // no colour of its own: the glyphs wear the text colour, as they always did
+        icon: get(7, text),
     }
 }
 
-/// Names of the colours the user can set, in the order of `Pal`'s fields (bg, line, hover, active, accent, text, dim).
-pub const COLOR_NAMES: [&str; 7] = ["bg", "line", "hover", "active", "accent", "text", "dim"];
+/// Names of the colours the user can set, in the order of `Pal`'s fields (bg, line, hover, active, accent, text, dim, icon).
+pub const COLOR_NAMES: [&str; 8] = ["bg", "line", "hover", "active", "accent", "text", "dim", "icon"];
 
 fn colors_file() -> Option<PathBuf> {
     std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("RustShell").join("colors.txt"))
 }
 
-static COLORS: std::sync::Mutex<[u32; 7]> = std::sync::Mutex::new([u32::MAX; 7]); // COLORREF, u32::MAX = the style's own
+static COLORS: std::sync::Mutex<[u32; 8]> = std::sync::Mutex::new([u32::MAX; 8]); // COLORREF, u32::MAX = the style's own
 static COLORS_AT: AtomicU64 = AtomicU64::new(0);
 
-fn read_colors() -> [u32; 7] {
+fn read_colors() -> [u32; 8] {
     parse_colors(&colors_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default())
 }
 
 /// `bg=RRGGBB` pairs, one per line or separated by `;` (colors.txt and the templates); unknown names and junk are skipped.
-fn parse_colors(text: &str) -> [u32; 7] {
-    let mut o = [u32::MAX; 7];
+fn parse_colors(text: &str) -> [u32; 8] {
+    let mut o = [u32::MAX; 8];
     for l in text.split(['\n', ';']) {
         if let Some((k, v)) = l.split_once('=') {
             if let (Some(i), Ok(v)) = (COLOR_NAMES.iter().position(|n| *n == k.trim()), u32::from_str_radix(v.trim(), 16)) {
@@ -491,18 +503,26 @@ fn parse_colors(text: &str) -> [u32; 7] {
     o
 }
 
-fn colors_text(c: &[u32; 7], sep: &str) -> String {
+fn colors_text(c: &[u32; 8], sep: &str) -> String {
     c.iter().enumerate().filter(|(_, v)| **v != u32::MAX).map(|(i, v)| format!("{}={:02X}{:02X}{:02X}{sep}", COLOR_NAMES[i], v & 255, (v >> 8) & 255, (v >> 16) & 255)).collect()
 }
 
 /// The user's colours (one per `COLOR_NAMES`, u32::MAX = not set), None when none is set. Re-read once a second.
-pub fn custom_colors() -> Option<[u32; 7]> {
+pub fn custom_colors() -> Option<[u32; 8]> {
     let mut c = COLORS.lock().unwrap();
     if now_ms().saturating_sub(COLORS_AT.load(Relaxed)) > 1000 {
         *c = read_colors();
         COLORS_AT.store(now_ms(), Relaxed);
     }
     c.iter().any(|v| *v != u32::MAX).then_some(*c)
+}
+
+/// Re-reads the colours from disk now rather than at the next one-second tick: a window that has to know the palette the
+/// moment the broadcast arrives — the settings window measures its own frame by it — calls this first.
+pub fn reload_colors() {
+    let c = read_colors();
+    *COLORS.lock().unwrap() = c;
+    COLORS_AT.store(now_ms(), Relaxed);
 }
 
 /// Sets colour `i` (COLORREF; None = back to the style's own) and tells the other RustShell windows to repaint.
@@ -514,11 +534,11 @@ pub fn set_custom_color(i: usize, c: Option<u32>) {
 
 /// Back to the shipped look: no colours of the user's own and the bar at its default opacity.
 pub fn reset_custom() {
-    save_colors([u32::MAX; 7]);
+    save_colors([u32::MAX; 8]);
     set_bar_opacity(OPACITY_DEFAULT);
 }
 
-fn save_colors(c: [u32; 7]) {
+fn save_colors(c: [u32; 8]) {
     let text = colors_text(&c, "\n");
     if let Some(f) = colors_file() {
         let _ = std::fs::create_dir_all(f.parent().unwrap());
@@ -536,9 +556,9 @@ fn opacity_file() -> Option<PathBuf> {
 static OPACITY: AtomicU8 = AtomicU8::new(OPACITY_DEFAULT);
 static OPACITY_AT: AtomicU64 = AtomicU64::new(0);
 
-/// What a machine without a bar-opacity.txt gets: the bar at 70 %, the see-through look RustShell ships as its own since the
+/// What a machine without a bar-opacity.txt gets: the bar at 75 %, the see-through look RustShell ships as its own since the
 /// frame learned to keep its icons solid (a plate below that and small labels stop reading).
-pub const OPACITY_DEFAULT: u8 = 70;
+pub const OPACITY_DEFAULT: u8 = 75;
 
 /// How opaque the topbar is, percent (30..=100). Re-read once a second.
 pub fn bar_opacity() -> u8 {
@@ -560,36 +580,42 @@ pub fn set_bar_opacity(v: u8) {
     }
 }
 
-/// A saved look (a "template"): the style, the user's colours and the bar's opacity. One per line of
-/// %ProgramData%\RustShell\themes.txt: `name<TAB>style<TAB>opacity<TAB>bg=RRGGBB;text=RRGGBB;`.
+/// A saved look (a "template"): the style, the user's colours, the bar's opacity and — for the 炫彩 looks — how strongly the
+/// rainbow underlay is mixed into the bar's plate (0 = none). One per line of %ProgramData%\RustShell\themes.txt:
+/// `name<TAB>style<TAB>opacity<TAB>bg=RRGGBB;text=RRGGBB;<TAB>aurora`.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Theme {
     pub name: String,
     pub style: Style,
-    pub colors: [u32; 7],
+    pub colors: [u32; 8],
     pub opacity: u8,
+    pub aurora: u8,
 }
 
 impl Theme {
     fn line(&self) -> String {
-        format!("{}\t{}\t{}\t{}", self.name.replace(['\t', '\r', '\n'], " "), self.style.name(), self.opacity, colors_text(&self.colors, ";"))
+        format!("{}\t{}\t{}\t{}\t{}", self.name.replace(['\t', '\r', '\n'], " "), self.style.name(), self.opacity, colors_text(&self.colors, ";"), self.aurora)
     }
     fn parse(l: &str) -> Option<Theme> {
-        let mut f = l.trim_end_matches('\r').splitn(4, '\t');
+        let mut f = l.trim_end_matches('\r').splitn(5, '\t');
         let name = f.next().filter(|n| !n.trim().is_empty())?.to_string();
         let style = Style::parse(f.next()?);
         let opacity = f.next()?.trim().parse::<u8>().ok()?.clamp(30, 100);
-        Some(Theme { name, style, colors: parse_colors(f.next().unwrap_or("")), opacity })
+        let colors = parse_colors(f.next().unwrap_or(""));
+        // the fifth column is newer than most saved looks: a line without it is a look with no underlay
+        let aurora = f.next().and_then(|s| s.trim().parse::<u8>().ok()).unwrap_or(0).min(100);
+        Some(Theme { name, style, colors, opacity, aurora })
     }
     /// What is on screen now.
     pub fn current(name: &str) -> Theme {
-        Theme { name: name.into(), style: style(), colors: read_colors(), opacity: bar_opacity() }
+        Theme { name: name.into(), style: style(), colors: read_colors(), opacity: bar_opacity(), aurora: aurora() }
     }
     /// Switches every RustShell window to this look.
     pub fn apply(&self) {
         set_bar_opacity(self.opacity);
         save_colors(self.colors);
         set_style(self.style);
+        set_aurora(self.aurora);
     }
 }
 
@@ -609,21 +635,296 @@ pub fn save_themes(t: &[Theme]) {
     }
 }
 
-/// Everything the gear menu sets, back to how a fresh install looks (the saved templates stay).
-pub fn reset_all() {
-    set_side(Side::Bottom);
-    set_bar_size(1);
-    set_icon_size(60);
-    set_autohide(false);
-    set_align_left(false);
-    set_start_left(false);
-    set_alttab_per_monitor(false);
-    Theme { name: String::new(), style: Style::Normal, colors: [u32::MAX; 7], opacity: 100 }.apply();
+/// The palettes that ship with RustShell, in the same one-line shape a saved look has (`name<TAB>style<TAB>opacity<TAB>
+/// colours`), so any of them can be copied into a look of the user's own and tuned there. Kept in the binary rather than in
+/// `themes.txt`: an update must never overwrite the looks somebody saved.
+const SHIPPED: &str = "\
+Mist Teal Light\tdock\t70\tbg=F5F7F8;line=C8D1D4;hover=E8EFF0;active=DCEBED;accent=16646A;text=1C2930;dim=42565D;icon=1C2930;
+Mist Teal Dark\tdock\t70\tbg=1C2D31;line=3B5155;hover=2A4146;active=34555A;accent=80CFCA;text=E6F0F1;dim=A5B9BD;icon=E6F0F1;
+Resource Blue Light\tmacos\t70\tbg=BAD1F0;line=A4B9D6;hover=B1C8E6;active=A0B6D2;accent=174582;text=0D1A2B;dim=37465B;icon=0D1A2B;
+Resource Blue Dark\tmacos-dark\t70\tbg=0F1E31;line=2F3E50;hover=1C2B3D;active=314052;accent=9EC6FA;text=E6F1FE;dim=A5BAD5;icon=E6F1FE;
+Resource Purple Light\tmacos\t70\tbg=D2BEEC;line=BAA7D3;hover=C9B5E2;active=B6A4CF;accent=49207E;text=1A1028;dim=473A58;icon=1A1028;
+Resource Purple Dark\tmacos-dark\t70\tbg=1E122E;line=3E324D;hover=2B1F3A;active=40344F;accent=C7A5F3;text=F1E8FC;dim=BAA9D1;icon=F1E8FC;
+Resource Green Light\tmacos\t70\tbg=C0EADC;line=A9D1C4;hover=B7E0D3;active=A6CDC0;accent=1B5A45;text=112720;dim=3B564D;icon=112720;
+Resource Green Dark\tmacos-dark\t70\tbg=132C24;line=334B43;hover=203831;active=354D45;accent=7DD4B7;text=E9FBF5;dim=ABCFC3;icon=E9FBF5;
+Resource Amber Light\tmacos\t70\tbg=F0DABA;line=D6C2A4;hover=E6D1B1;active=D2BEA0;accent=6A4713;text=2B1F0D;dim=5B4C37;icon=2B1F0D;
+Resource Amber Dark\tmacos-dark\t70\tbg=31230F;line=50432F;hover=3D301C;active=524531;accent=E2B46F;text=FEF5E6;dim=D5C1A5;icon=FEF5E6;
+Resource Red Light\tmacos\t70\tbg=EFBBC2;line=D5A5AB;hover=E5B2B9;active=D1A1A8;accent=7D1926;text=2A0E12;dim=58373B;icon=2A0E12;
+Resource Red Dark\tmacos-dark\t70\tbg=301014;line=4F3034;hover=3C1D21;active=513236;accent=F8A0AC;text=FEE7EA;dim=D3A6AC;icon=FEE7EA;
+Clay Light\tmacos\t70\tbg=EDE7E3;line=D6CCC6;hover=E2D9D4;active=D9CFC9;accent=B4512D;text=1C1917;dim=57534E;icon=1C1917;
+Clay Dark\tmacos-dark\t70\tbg=121110;line=2A2725;hover=1C1A19;active=272422;accent=E07A5F;text=F2EDE9;dim=A8A29E;icon=F2EDE9;
+炫彩\tmacos\t75\tbg=10182A;line=2C3A55;hover=18233A;active=24314A;accent=2BD2C6;text=F4F8FF;dim=B9C7DE;icon=F4F8FF;\t100
+炫彩 浅色\tmacos\t65\tbg=F4F8FD;line=CFDCF0;hover=E6EFFB;active=DCE6F7;accent=4A6CFF;text=121A28;dim=5B6C86;icon=121A28;\t100
+";
+
+/// The palettes that ship, in the order above.
+pub fn shipped_themes() -> Vec<Theme> {
+    SHIPPED.lines().filter_map(Theme::parse).collect()
 }
 
-/// A raised surface (a card, a tile): pure white on the light style, a step up from the background on the dark ones.
+/// The looks the "My looks" list offers: the shipped palettes first, then the ones the user saved. A saved look under the
+/// same name replaces its shipped palette, so a palette can be tuned and kept under the name it came with.
+pub fn all_themes() -> Vec<Theme> {
+    let mut v = shipped_themes();
+    for t in themes() {
+        match v.iter().position(|s| s.name == t.name) {
+            Some(i) => v[i] = t,
+            None => v.push(t),
+        }
+    }
+    v
+}
+
+/// The prefix of a shared look: one line that fits in a chat message, carrying the style, the colours and the opacity.
+const LOOK_PREFIX: &str = "RUSTSHELL-LOOK-1:";
+const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+fn b64url_encode(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let n = (chunk[0] as u32) << 16 | (chunk.get(1).copied().unwrap_or(0) as u32) << 8 | chunk.get(2).copied().unwrap_or(0) as u32;
+        for (i, sh) in [18u32, 12, 6, 0].into_iter().enumerate() {
+            if i <= chunk.len() {
+                out.push(B64URL[(n >> sh & 63) as usize] as char);
+            }
+        }
+    }
+    out
+}
+
+fn b64url_decode(s: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| B64URL.iter().position(|&b| b == c).map(|i| i as u32);
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let mut acc = 0u32;
+    let mut bits = 0;
+    for c in s.bytes() {
+        acc = acc << 6 | val(c)?;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits & 0xff) as u8);
+        }
+    }
+    Some(out)
+}
+
+impl Theme {
+    /// This look as one line of text, for a chat message or a forum post.
+    pub fn share_code(&self) -> String {
+        format!("{LOOK_PREFIX}{}", b64url_encode(self.line().as_bytes()))
+    }
+    /// Reads a code made by `share_code`; the text around it (backticks, quotes, a sentence) is ignored.
+    pub fn from_share_code(code: &str) -> Option<Theme> {
+        let compact: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+        let start = compact.find(LOOK_PREFIX)? + LOOK_PREFIX.len();
+        let data: String = compact[start..].chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '/')).collect();
+        Theme::parse(std::str::from_utf8(&b64url_decode(&data)?).ok()?)
+    }
+}
+
+fn glass_file() -> Option<PathBuf> {
+    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("RustShell").join("glass.txt"))
+}
+
+static GLASS: AtomicU8 = AtomicU8::new(1);
+static GLASS_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Frosted glass behind the bar and its menus: on unless %ProgramData%\RustShell\glass.txt says 0. Re-read once a second.
+pub fn glass() -> bool {
+    if now_ms().saturating_sub(GLASS_AT.load(Relaxed)) > 1000 {
+        let on = glass_file().and_then(|f| std::fs::read_to_string(f).ok()).map_or(true, |s| s.trim() != "0");
+        GLASS.store(u8::from(on), Relaxed);
+        GLASS_AT.store(now_ms(), Relaxed);
+    }
+    GLASS.load(Relaxed) != 0
+}
+
+pub fn set_glass(on: bool) {
+    GLASS.store(u8::from(on), Relaxed);
+    GLASS_AT.store(now_ms(), Relaxed);
+    if let Some(f) = glass_file() {
+        let _ = std::fs::create_dir_all(f.parent().unwrap());
+        let _ = std::fs::write(f, if on { "1" } else { "0" });
+    }
+    unsafe { PostMessageW(HWND_BROADCAST, msg(), 0, 0) };
+}
+
+fn aurora_file() -> Option<PathBuf> {
+    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("RustShell").join("aurora.txt"))
+}
+
+static AURORA: AtomicU8 = AtomicU8::new(AURORA_DEFAULT);
+static AURORA_AT: AtomicU64 = AtomicU64::new(0);
+
+/// What a machine without an aurora.txt gets: the rainbow at full strength. Only the dark macOS look ever mixes it in (the
+/// others pass 0 to the plate), so a light look on a fresh install still paints flat — this is the shipped look, as it is set
+/// up here, and picking another look writes the number that look calls for anyway.
+pub const AURORA_DEFAULT: u8 = 100;
+
+/// How strongly the 炫彩 rainbow is mixed under the bar's plate: 0 leaves the bar as it is, 100 is the full colourful
+/// underlay. Kept in %ProgramData%\RustShell\aurora.txt and re-read once a second, like the glass switch.
+pub fn aurora() -> u8 {
+    if now_ms().saturating_sub(AURORA_AT.load(Relaxed)) > 1000 {
+        let v = aurora_file()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|s| s.trim().parse::<u8>().ok())
+            .unwrap_or(AURORA_DEFAULT)
+            .min(100);
+        AURORA.store(v, Relaxed);
+        AURORA_AT.store(now_ms(), Relaxed);
+    }
+    AURORA.load(Relaxed)
+}
+
+pub fn set_aurora(v: u8) {
+    let v = v.min(100);
+    AURORA.store(v, Relaxed);
+    AURORA_AT.store(now_ms(), Relaxed);
+    if let Some(f) = aurora_file() {
+        let _ = std::fs::create_dir_all(f.parent().unwrap());
+        let _ = std::fs::write(f, v.to_string());
+    }
+    unsafe { PostMessageW(HWND_BROADCAST, msg(), 0, 0) };
+}
+
+/// Everything the gear menu sets, back to how a fresh install looks (the saved templates stay): the macOS shape on the top
+/// edge, the bar's own opacity, the rainbow, and Start where it lands — the same numbers a machine with no files at all reads,
+/// so "restore" can never disagree with the box someone just installed.
+pub fn reset_all() {
+    set_side(SIDE_DEFAULT);
+    set_bar_size(1);
+    set_icon_size(ICON_SIZE_DEFAULT);
+    set_autohide(false);
+    set_align_left(false);
+    set_start_left(true);
+    set_alttab_per_monitor(false);
+    set_icon_shadow_strength(SHADOW_STR_DEFAULT);
+    Theme { name: String::new(), style: Style::DEFAULT, colors: [u32::MAX; 8], opacity: OPACITY_DEFAULT, aurora: AURORA_DEFAULT }.apply();
+}
+
+/// A raised surface (a card, a tile): pure white on a light palette, a step up from the background on a dark one. The palette
+/// decides, not the style's own day-or-night flag: a look can keep the macOS shape and still be a dark one (炫彩), and a
+/// white card under it would swallow the white labels.
 pub fn card() -> u32 {
-    if style().light() { rgb(255, 255, 255) } else { mix(pal().bg, pal().text, 0.06) }
+    let p = pal();
+    if palette_dark() {
+        mix(p.bg, p.text, 0.06)
+    } else {
+        rgb(255, 255, 255)
+    }
+}
+
+/// Whether the palette on screen is a dark one — light ink on a dark plate. The style's own `light()` flag does not say: a look
+/// keeps a style's shape while its colours go the other way, so every surface should ask this instead.
+pub fn palette_dark() -> bool {
+    let p = pal();
+    luma(p.text) > luma(p.bg)
+}
+
+fn luma(v: u32) -> f32 {
+    0.2126 * (v & 255) as f32 + 0.7152 * (v >> 8 & 255) as f32 + 0.0722 * (v >> 16 & 255) as f32
+}
+
+/// The look the self-drawn caption belongs to: the macOS shape with a dark palette. Windows 10 will not colour a caption for
+/// any window, so a dark macOS look draws its own (see `plugins/rust-settings`); every other look keeps the system's caption,
+/// whose white strip is the right one on a light look and the neutral one on a dark Windows shape.
+pub fn dark_macos() -> bool {
+    style().mac_like() && palette_dark()
+}
+
+/// The 炫彩 underlay, as the colour at (x, y) of a w × h plate: a rainbow across the width (teal → blue → violet → pink) that
+/// darkens a little toward the bottom edge, so a wide, short plate does not read as one flat stripe. The top bar and the
+/// desktop's boxes both lay this under their plates, and both ask it with the plate's own x over the screen's width, so the
+/// two carry the same rainbow in the same phase: a box shows the slice of it that stands over that box, not a squeezed copy.
+pub fn aurora_at(x: i32, y: i32, w: i32, h: i32) -> u32 {
+    const STOPS: [(f32, u32); 5] = [
+        (0.00, 0x2BD2C6), // teal
+        (0.26, 0x3D7BF7), // blue
+        (0.52, 0x9B5CF6), // violet
+        (0.78, 0xFF5FA8), // pink
+        (1.00, 0xFF9A6B), // rose
+    ];
+    let t = (x as f32 / w.max(1) as f32).clamp(0.0, 1.0);
+    let mut c = STOPS[STOPS.len() - 1].1;
+    for k in 1..STOPS.len() {
+        let (t0, c0) = STOPS[k - 1];
+        let (t1, c1) = STOPS[k];
+        if t <= t1 {
+            c = mix(c0, c1, ((t - t0) / (t1 - t0).max(0.001)).clamp(0.0, 1.0));
+            break;
+        }
+    }
+    // a touch of depth: lighter along the top edge, deeper along the bottom
+    let v = (y as f32 / h.max(1) as f32).clamp(0.0, 1.0);
+    if v < 0.5 {
+        mix(c, rgb(255, 255, 255), (0.5 - v) * 0.14)
+    } else {
+        mix(c, rgb(0, 0, 0), (v - 0.5) * 0.22)
+    }
+}
+
+/// How strongly a plate takes the underlay at `strength` (0-100): a dark palette gets the rainbow deepened toward black, so
+/// that white labels stay readable over it, and a light one gets it lifted toward white, so that the dark labels do.
+pub fn aurora_mix(c: u32, under: u32, strength: u8, dark: bool) -> u32 {
+    let (under, k) = if dark {
+        (mix(under, rgb(0, 0, 0), 0.55), 0.80)
+    } else {
+        (mix(under, rgb(255, 255, 255), 0.35), 0.60)
+    };
+    mix(c, under, (strength.min(100) as f32 / 100.0) * k)
+}
+
+/// Makes the 炫彩 underlay follow the look: the macOS shape with a dark palette turns it on, any other look turns it off. Called
+/// where the look is picked and not on every repaint, so switching the tint off by hand stays off until a look is picked again.
+/// A saved look keeps the value written in its own line (`Theme::apply` sets it after this has run).
+pub fn follow_aurora() {
+    let want = if dark_macos() { 100 } else { 0 };
+    if aurora() != want {
+        set_aurora(want);
+    }
+}
+
+/// Which side of the day/night line a look's colours land on: ink lighter than its own plate is a dark one.
+fn theme_dark(t: &Theme) -> bool {
+    let base: &Pal = if t.style == Style::Auto { system_pal() } else { &PALS[ALL.iter().position(|&s| s == t.style).unwrap_or(0)] };
+    let p = custom_pal(base, t.colors);
+    luma(p.text) > luma(p.bg)
+}
+
+/// The name a look's day or night cut shares with its twin: `炫彩` / `炫彩 浅色`, `Resource Blue Light` / `Resource Blue Dark`.
+fn look_stem(name: &str) -> (String, Option<bool>) {
+    let n = name.trim().to_lowercase();
+    for (suffix, dark) in [(" 浅色", false), (" 深色", true), (" light", false), (" dark", true)] {
+        if let Some(stem) = n.strip_suffix(suffix) {
+            return (stem.trim().to_string(), Some(dark));
+        }
+    }
+    (n, None)
+}
+
+/// Carries the colours across the 显示 → 深色外观 switch (and Windows' own light/dark change), which moves the shape only.
+/// A look's palette is mixed for one side of that switch — 炫彩's navy on the light macOS shape leaves the bar, the desktop
+/// and the folders wrong — so the same look's other cut is put on (`炫彩 浅色` with the light one, and back), and colours
+/// that match no look are dropped, which returns the screen to the style's own palette instead of a hand-mixed one that
+/// belongs to the other side. The rainbow is not touched here: `follow_aurora` says which looks wear it.
+pub fn carry_palette(dark: bool) {
+    let Some(cur) = custom_colors() else { return }; // no colours of the user's own: the style's palette already follows
+    let looks = all_themes();
+    if let Some(now) = looks.iter().find(|t| t.colors == cur) {
+        if theme_dark(now) == dark {
+            return;
+        }
+        let (stem, _) = look_stem(&now.name);
+        return match looks.iter().find(|t| look_stem(&t.name).0 == stem && theme_dark(t) == dark) {
+            Some(twin) => save_colors(twin.colors),
+            None => save_colors([u32::MAX; 8]),
+        };
+    }
+    // colours of one's own stay when they were mixed for this side, and are dropped when they belong to the other one
+    let mine = Theme { name: String::new(), style: style(), colors: cur, opacity: bar_opacity(), aurora: aurora() };
+    if theme_dark(&mine) != dark {
+        save_colors([u32::MAX; 8]);
+    }
 }
 
 /// Text and glyphs drawn on an accent fill.
@@ -749,10 +1050,17 @@ pub unsafe fn backdrop(dc: windows_sys::Win32::Graphics::Gdi::HDC, r: windows_sy
         return;
     }
     if macos {
-        // vibrancy: the menu bar is a frosted pane, so the shade is nearly flat and one hairline marks its free edge
+        // vibrancy: the menu bar is a frosted pane, so the shade is nearly flat and one hairline marks its free edge; which way
+        // the shade goes follows the palette, so a dark macOS-shaped look is frosted dark instead of white
         let (x, y, w, h) = (r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1));
-        let day = cur_style.light();
-        let (top, bottom) = if day { (rgb(251, 251, 252), rgb(238, 238, 242)) } else { (rgb(48, 48, 50), rgb(26, 26, 28)) };
+        let p = pal();
+        // the palette alone says which way the shade goes: a dark macOS-shaped style can wear light colours (and a light one
+        // dark ones), and then the shade has to follow the colours, not the style's own day flag
+        let (top, bottom) = if palette_dark() {
+            (mix(p.bg, p.text, 0.10), mix(p.bg, rgb(0, 0, 0), 0.30))
+        } else {
+            (rgb(251, 251, 252), rgb(238, 238, 242))
+        };
         unsafe {
             GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
             let mut br: *mut GpLineGradient = std::ptr::null_mut();
@@ -761,6 +1069,7 @@ pub unsafe fn backdrop(dc: windows_sys::Win32::Graphics::Gdi::HDC, r: windows_sy
             GdipDeleteBrush(br as *mut GpBrush);
             // the separator macOS draws under the menu bar: a dark hairline in the day, a light one at night
             let edge = if y <= 0 { y + h - 1 } else { y };
+            let day = !palette_dark();
             let mut sb: *mut GpSolidFill = std::ptr::null_mut();
             GdipCreateSolidFill(argb(if day { rgb(0, 0, 0) } else { rgb(255, 255, 255) }, if day { 0.11 } else { 0.08 }), &mut sb);
             GdipFillRectangleI(g, sb as *mut GpBrush, x, edge, w, 1);
@@ -866,18 +1175,59 @@ mod tests {
 
     #[test]
     fn theme_line_round_trips() {
-        let mut c = [u32::MAX; 7];
+        let mut c = [u32::MAX; 8];
         c[0] = rgb(1, 2, 3);
         c[4] = rgb(250, 128, 0);
-        let t = Theme { name: "Ночь\tтест".into(), style: Style::Ruby, colors: c, opacity: 70 };
+        let t = Theme { name: "Ночь\tтест".into(), style: Style::Ruby, colors: c, opacity: 70, aurora: 0 };
         let back = Theme::parse(&t.line()).unwrap();
         assert_eq!(back.name, "Ночь тест");
-        assert_eq!((back.style, back.colors, back.opacity), (Style::Ruby, c, 70));
+        assert_eq!((back.style, back.colors, back.opacity, back.aurora), (Style::Ruby, c, 70, 0));
         assert_eq!(Theme::parse("a\tnormal\t5\t").unwrap().opacity, 30);
         assert!(Theme::parse("").is_none() && Theme::parse("x\tnormal").is_none());
-        let mut one = [u32::MAX; 7];
+        let mut one = [u32::MAX; 8];
         one[0] = rgb(1, 2, 3);
         assert_eq!(parse_colors("bg=010203\nzz=1;text=GG"), one);
+    }
+
+    #[test]
+    fn a_look_survives_the_share_code() {
+        let mut c = [u32::MAX; 8];
+        c[0] = rgb(1, 2, 3);
+        c[5] = rgb(250, 251, 252);
+        c[7] = rgb(9, 8, 7); // the eighth colour travels too
+        let t = Theme { name: "我的外观 +/=?".into(), style: Style::Macos, colors: c, opacity: 85, aurora: 60 };
+        let code = t.share_code();
+        assert!(code.starts_with(LOOK_PREFIX), "{code}");
+        // base64url: nothing an address bar or a chat window would mangle
+        assert!(code[LOOK_PREFIX.len()..].chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_'));
+        let back = Theme::from_share_code(&code).expect("its own code parses");
+        assert_eq!((back.name.as_str(), back.style, back.colors, back.opacity, back.aurora), (t.name.as_str(), Style::Macos, c, 85, 60));
+        // whitespace around a pasted line is fine; another product's prefix, or junk, is not
+        assert!(Theme::from_share_code(&format!("  {}  \r\n", code)).is_some());
+        assert!(Theme::from_share_code("WINRUST-LOOK-1:AAAA").is_none());
+        assert!(Theme::from_share_code("RUSTSHELL-LOOK-1:").is_none());
+        assert!(Theme::from_share_code("hello").is_none());
+    }
+
+    #[test]
+    fn shipped_palettes_parse_and_the_eighth_colour_is_set() {
+        let v = shipped_themes();
+        assert_eq!(v.len(), 16, "{} shipped palettes", v.len());
+        for t in &v {
+            assert!(!t.name.is_empty());
+            assert!(t.colors.iter().all(|&c| c != u32::MAX), "{} lacks a colour", t.name);
+            assert!((30..=100).contains(&t.opacity));
+        }
+        // the 炫彩 pair is macOS-shaped, see-through and carries the rainbow underlay
+        let aurora: Vec<_> = v.iter().filter(|t| t.aurora > 0).collect();
+        assert_eq!(aurora.len(), 2, "{} looks with an underlay", aurora.len());
+        for t in aurora {
+            assert!(matches!(t.style, Style::Macos | Style::MacosDark), "{}", t.name);
+            assert!(t.opacity <= 80, "{} is too opaque for a glass look", t.name);
+        }
+        // a saved look of the same name takes the shipped one's place, and the shipped order is kept
+        let all = all_themes();
+        assert!(all.len() >= v.len());
     }
 
     #[test]
@@ -1068,9 +1418,57 @@ pub fn set_icon_shadow_strength(v: u8) {
     write_file(mag_file("icon-shadow-strength.txt"), &v.to_string());
 }
 
-pub const SHADOW_STR_DEFAULT: u8 = 160;
-/// The strengths Settings offers: faint, the default (a lift off the wallpaper), firm, deep.
-pub const SHADOW_STR_STEPS: [u8; 4] = [90, SHADOW_STR_DEFAULT, 200, 255];
+pub const SHADOW_STR_DEFAULT: u8 = 90;
+/// The strengths Settings offers: faint (the shipped default), normal, firm, deep.
+pub const SHADOW_STR_STEPS: [u8; 4] = [SHADOW_STR_DEFAULT, 160, 200, 255];
+
+/// How deep the shade under the plates is — the floating bar's and the desktop boxes' — as a percent of the depth they were
+/// tuned at, 0..=150 (0: no shade at all). One setting for both, so the bar and the boxes read as the same material.
+pub fn plate_shadow() -> u8 {
+    if now_ms().saturating_sub(PLATE_SHADOW_AT.load(Relaxed)) > 1000 {
+        let v = mag_file("plate-shadow.txt").and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|s| s.trim().parse::<u8>().ok()).map_or(PLATE_SHADOW_DEFAULT, |v| v.min(150));
+        PLATE_SHADOW.store(v, Relaxed);
+        PLATE_SHADOW_AT.store(now_ms(), Relaxed);
+    }
+    PLATE_SHADOW.load(Relaxed)
+}
+
+pub fn set_plate_shadow(v: u8) {
+    let v = v.min(150);
+    PLATE_SHADOW.store(v, Relaxed);
+    PLATE_SHADOW_AT.store(now_ms(), Relaxed);
+    write_file(mag_file("plate-shadow.txt"), &v.to_string());
+}
+
+/// The depth the shade was drawn at before it became a setting: the bar's alpha and the boxes' were tuned together against it.
+pub const PLATE_SHADOW_DEFAULT: u8 = 100;
+/// The depths Settings offers: none, faint, the tuned one, deeper than it.
+pub const PLATE_SHADOW_STEPS: [u8; 4] = [0, 45, PLATE_SHADOW_DEFAULT, 150];
+
+/// Whether the desktop's boxes cast a shade at all, read once a second from %ProgramData%\RustShell\fence-shadow.txt (1/0).
+/// Off unless the file says otherwise: the boxes' shade is the one surface where a rim reads as weight on a bright wallpaper,
+/// so it is asked for rather than given. The depth above decides how deep it is once it is on — the floating bar keeps its own
+/// lift either way, which is why the two are separate switches.
+pub fn fence_shadow() -> bool {
+    if now_ms().saturating_sub(FENCE_SHADOW_AT.load(Relaxed)) > 1000 {
+        let v = mag_file("fence-shadow.txt").and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|s| s.trim().parse::<u8>().ok()).unwrap_or(FENCE_SHADOW_DEFAULT);
+        FENCE_SHADOW.store(v.min(1), Relaxed);
+        FENCE_SHADOW_AT.store(now_ms(), Relaxed);
+    }
+    FENCE_SHADOW.load(Relaxed) == 1
+}
+
+pub fn set_fence_shadow(on: bool) {
+    FENCE_SHADOW.store(u8::from(on), Relaxed);
+    FENCE_SHADOW_AT.store(now_ms(), Relaxed);
+    write_file(mag_file("fence-shadow.txt"), &u8::from(on).to_string());
+    unsafe { PostMessageW(HWND_BROADCAST, msg(), 0, 0) };
+}
+
+/// The boxes' shade is off until it is asked for.
+pub const FENCE_SHADOW_DEFAULT: u8 = 0;
 
 fn mag_file(name: &str) -> Option<PathBuf> {
     std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("RustShell").join(name))
@@ -1185,6 +1583,11 @@ static DOCK_SHADOW: AtomicU8 = AtomicU8::new(1);
 static DOCK_SHADOW_AT: AtomicU64 = AtomicU64::new(0);
 static SHADOW_STR: AtomicU8 = AtomicU8::new(SHADOW_STR_DEFAULT);
 static SHADOW_STR_AT: AtomicU64 = AtomicU64::new(0);
+
+static PLATE_SHADOW: AtomicU8 = AtomicU8::new(PLATE_SHADOW_DEFAULT);
+static PLATE_SHADOW_AT: AtomicU64 = AtomicU64::new(0);
+static FENCE_SHADOW: AtomicU8 = AtomicU8::new(FENCE_SHADOW_DEFAULT);
+static FENCE_SHADOW_AT: AtomicU64 = AtomicU64::new(0);
 
 static STICK: AtomicU8 = AtomicU8::new(1);
 static STICK_AT: AtomicU64 = AtomicU64::new(0);

@@ -5,7 +5,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
 use std::{cell::Cell, collections::{HashMap, HashSet}, hash::{DefaultHasher, Hash, Hasher}, path::Path};
-use windows_sys::Win32::{Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*}, System::{LibraryLoader::{GetProcAddress, LoadLibraryW}, SystemInformation::GetTickCount64}, UI::Input::KeyboardAndMouse::{GetFocus, TRACKMOUSEEVENT, TME_LEAVE, TrackMouseEvent}};
+use windows_sys::Win32::{Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*}, System::{LibraryLoader::{GetProcAddress, LoadLibraryW}, SystemInformation::GetTickCount64}, UI::{Input::KeyboardAndMouse::{GetFocus, TRACKMOUSEEVENT, TME_LEAVE, TrackMouseEvent}, WindowsAndMessaging::{GetForegroundWindow, SendMessageW, SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_NCACTIVATE}}};
 
 // The colours come from the RustShell style the topbar gear picks (normal, terminal, dock, tiling): the same palette as the bar.
 pub use rustshell_common::style::{pal, ui_face};
@@ -228,6 +228,14 @@ pub fn dark_title(h: HWND) {
         set(35, pal().bg as i32); // caption
         set(36, pal().text as i32); // caption text
         set(34, pal().line as i32); // border
+        // the attribute alone does not reach the pixels: DWM keeps the frame it built and repaints the caption only when the
+        // window is activated next, which is why a switched look left an old caption until the window was clicked. Asking for
+        // the frame again and telling the window its activation state changed — once against, once back, a sent message paints
+        // the non-client area at once — makes DWM build the caption with the attributes just set.
+        SetWindowPos(h, ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        let active = GetForegroundWindow() == h;
+        SendMessageW(h, WM_NCACTIVATE, if active { 0 } else { 1 }, 0); // the other state first …
+        SendMessageW(h, WM_NCACTIVATE, usize::from(active), 0); // … then the one the window is really in
     }
 }
 
@@ -1128,6 +1136,69 @@ impl Layer {
         GdipDeletePath(path);
     }
 
+    /// The same shape wearing a ramp across its width: `stops` are `(position 0..1, colour)` pairs, every colour at `alpha`.
+    /// A plate that carries the 炫彩 underlay needs this — a horizontal GDI+ line brush interpolates the colours in the
+    /// direction the rainbow runs, and a preset blend lets the ramp hold the rainbow's own curve instead of one straight
+    /// fade between two ends. The stops are cut short of the plate's edges on purpose: the caller samples the rainbow where
+    /// the plate actually stands, so a narrow plate shows a slice of it rather than a whole rainbow squeezed into its width.
+    pub(crate) unsafe fn fill_round_ramp(&self, r: RECT, stops: &[(f32, u32)], alpha: u8, radius: i32) {
+        use windows_sys::Win32::Graphics::GdiPlus::*;
+        let path = self.path(r, radius);
+        if path.is_null() { return; }
+        if stops.len() < 2 {
+            if let Some(&(_, c)) = stops.first() {
+                let b = self.brush_c(argb(alpha, c));
+                if !b.is_null() {
+                    GdipFillPath(self.g, b as *mut GpBrush, path);
+                    GdipDeleteBrush(b as *mut GpBrush);
+                }
+            }
+            GdipDeletePath(path);
+            return;
+        }
+        let (l, t, rr, rb) = self.local(r);
+        let rect = Rect { X: l, Y: t, Width: rr - l, Height: rb - t };
+        let mut b: *mut GpLineGradient = ptr::null_mut();
+        if GdipCreateLineBrushFromRectI(&rect, 0, 0, LinearGradientModeHorizontal, WrapModeTileFlipXY, &mut b) != 0 || b.is_null() {
+            GdipDeletePath(path);
+            return;
+        }
+        let cols: Vec<u32> = stops.iter().map(|&(_, c)| argb(alpha, c)).collect();
+        let pos: Vec<f32> = stops.iter().map(|&(p, _)| p).collect();
+        let st = GdipSetLinePresetBlend(b, cols.as_ptr(), pos.as_ptr(), cols.len() as i32);
+        if st == 0 { GdipFillPath(self.g, b as *mut GpBrush, path); }
+        GdipDeleteBrush(b as *mut GpBrush);
+        GdipDeletePath(path);
+    }
+
+    /// The band between two rounded rectangles, filled once at `alpha`: the outer shape less the inner one, in one path
+    /// with the alternate fill rule. A plate's shade has to go this way round — filled rings would land under the plate
+    /// itself, and a plate that is see-through would take their tint across its whole face.
+    pub(crate) unsafe fn fill_ring_a(&self, inner: RECT, outer: RECT, c: u32, alpha: u8, rin: i32, rout: i32) {
+        use windows_sys::Win32::Graphics::GdiPlus::*;
+        let po = self.path(outer, rout);
+        if po.is_null() { return; }
+        let pi = self.path(inner, rin);
+        if pi.is_null() {
+            GdipDeletePath(po);
+            return;
+        }
+        // `connect` 0: the inner shape stays a figure of its own, so the alternate rule leaves it hollow
+        let mut ok = GdipAddPathPath(po, pi, 0) == 0;
+        if ok { ok = GdipSetPathFillMode(po, FillModeAlternate) == 0; }
+        GdipDeletePath(pi);
+        if !ok {
+            GdipDeletePath(po);
+            return;
+        }
+        let mut b: *mut GpSolidFill = ptr::null_mut();
+        if GdipCreateSolidFill(argb(alpha, c), &mut b) == 0 && !b.is_null() {
+            GdipFillPath(self.g, b as *mut GpBrush, po);
+            GdipDeleteBrush(b as *mut GpBrush);
+        }
+        GdipDeletePath(po);
+    }
+
     /// A rounded rectangle outline `width` px wide, drawn inside `r`.
     pub(crate) unsafe fn stroke_round(&self, r: RECT, c: u32, radius: i32, width: i32) {
         use windows_sys::Win32::Graphics::GdiPlus::*;
@@ -1197,9 +1268,14 @@ impl Layer {
     }
 
     unsafe fn brush(&self, c: u32) -> *mut windows_sys::Win32::Graphics::GdiPlus::GpSolidFill {
+        self.brush_c(argb(255, c))
+    }
+
+    /// A solid brush for a colour that already carries its alpha (see `argb`), where `brush` is the opaque way in.
+    unsafe fn brush_c(&self, v: u32) -> *mut windows_sys::Win32::Graphics::GdiPlus::GpSolidFill {
         use windows_sys::Win32::Graphics::GdiPlus::*;
         let mut b: *mut GpSolidFill = ptr::null_mut();
-        if GdipCreateSolidFill(argb(255, c), &mut b) != 0 { return ptr::null_mut(); }
+        if GdipCreateSolidFill(v, &mut b) != 0 { return ptr::null_mut(); }
         b
     }
 

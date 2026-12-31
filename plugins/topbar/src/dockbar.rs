@@ -390,11 +390,28 @@ fn width(n: i32) -> i32 {
     }
 }
 
+/// The 炫彩 underlay itself (the rainbow's colour at a point of a plate) lives in the shared style module: the bar above and the
+/// desktop's boxes lay the very same rainbow under their plates, so one copy of the colour stops keeps them from drifting apart.
+use i18n::style::{aurora_at, aurora_mix};
+
+/// How much rainbow the pill takes, 0-100: the same rule the bar above follows — the macOS shape with a dark palette wears it,
+/// any other look carries it off — so one switch (个性化 › 炫彩打底) lights both. Read on every paint and in `key()`, so turning
+/// the switch over repaints the pill at once instead of waiting for the pointer.
+fn underlay() -> u8 {
+    if i18n::style::dark_macos() { i18n::style::aurora() } else { 0 }
+}
+
+/// `c` in 0xRRGGBB, the order of a DIB pixel: a palette colour is a COLORREF, red and blue the other way round.
+fn to_rgb(c: u32) -> u32 {
+    ((c & 0xff) << 16) | (c & 0xff00) | ((c >> 16) & 0xff)
+}
+
 /// What the dock is showing now, so that a change (launch, close, hover) is the only reason to repaint it.
 fn key() -> u64 {
     let mut h = HOT.get() as u32 as u64;
     h = h.wrapping_mul(1_000_003).wrapping_add(pin_end() as u64); // a running app opens or closes: the row is cut elsewhere
     h = h.wrapping_mul(1_000_003).wrapping_add((!style().light()) as u64); // light / dark swap
+    h = h.wrapping_mul(1_000_003).wrapping_add(u64::from(underlay()) + 1); // 炫彩打底: the pill repaints when the rainbow is switched
     h = h.wrapping_mul(1_000_003).wrapping_add(bin_full() as u64);
     h = h.wrapping_mul(1_000_003).wrapping_add((EXT_GAP.get() + 1) as u64); // an app dragged in opens a gap in the row
     // the trash icons arrive from the helper: a frame drawn before them must not stay
@@ -1175,24 +1192,35 @@ unsafe fn paint(hwnd: HWND) {
         let e = sc(4);
         fill(dc, rect(e, 0, cr.right - e, hh), mix(pal().bg, pal().text, 0.26), hh / 2);
     }
-    if s.is_null() == false { compose(hwnd, &*s); }
+    if s.is_null() == false { compose(hwnd, &*s, pill, underlay()); }
     EndPaint(hwnd, &mut ps);
 }
 
 /// Puts the glass and the icons together and hands the result to the window manager in one call: the glass at `GLASS` of
 /// full strength, every icon exactly as it was drawn. The shadow under the icons is taken from their own alpha channel, so
-/// it follows their shape instead of boxing them; 个性化 › Dock 图标阴影 turns it off.
-unsafe fn compose(hwnd: HWND, s: &Surf) {
+/// it follows their shape instead of boxing them; 个性化 › Dock 图标阴影 turns it off. With a 炫彩 look on, `pill`'s own flat
+/// plate — and nothing else on the sheet — takes the rainbow underlay the bar above carries.
+unsafe fn compose(hwnd: HWND, s: &Surf, pill: u32, under: u8) {
     let n = (s.w * s.h) as usize;
     let glass = std::slice::from_raw_parts(s.glass_at, n);
     let glyph = std::slice::from_raw_parts(s.glyph_at, n);
     let out = std::slice::from_raw_parts_mut(s.out_at, n);
+    // the plate as it landed on the sheet: a DIB pixel is 0xRRGGBB, a palette colour is the other way round
+    let plate = to_rgb(pill) & 0xffffff;
+    let dark = i18n::style::palette_dark();
     let halo = if rustshell_common::style::dock_icon_shadow() { shadow_map(glyph, s.w, s.h) } else { vec![0u8; n] };
     for i in 0..n {
         let g = glyph[i];
         let ga = (g >> 24) & 0xff; // the icons are premultiplied by GDI: alpha is all that is needed from it
         // the glass: full-strength colour from GDI, premultiplied here by the one alpha the pill keeps
         let p = glass[i];
+        // the rainbow goes under the plate only: a hover chip, the drag ring, the hairlines and the rim are drawn in colours
+        // of their own and keep them, so nothing is washed out by the tint
+        let p = if under > 0 && (p & 0xffffff) == plate {
+            aurora_mix(p & 0xffffff, aurora_at(i as i32 % s.w, i as i32 / s.w, s.w, s.h), under, dark) | (p & 0xff000000)
+        } else {
+            p
+        };
         let a = GLASS;
         let sh = halo[i] as u32; // the shadow lies on the glass, under the icon
         let t = 255 - sh;

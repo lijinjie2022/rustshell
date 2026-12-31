@@ -203,22 +203,55 @@ fn weight(glass: u32, c: u32, b: u32) -> u32 {
     glass + (255 - glass) * (d.min(EDGE) as u32) / EDGE as u32
 }
 
+// The 炫彩 underlay itself (the rainbow's colour at a point of a plate) lives in the shared style module: the desktop's boxes
+// lay the very same rainbow under their title bars, and one copy of the colour stops keeps the two from drifting apart.
+use i18n::style::{aurora_at, aurora_mix};
+
 /// Gives the frame its alpha and hands it to the window manager in one call: the background at the strength Settings asks for
 /// (顶栏不透明度), every pixel drawn over it at full strength, and letters at the strength of whatever they sit on. With the
-/// slider at 100 % the frame is opaque, as it always was.
+/// slider at 100 % the frame is opaque, as it always was. With a 炫彩 look on, the plate itself carries a rainbow underlay that
+/// the frosted glass behind it turns into a soft glow; the alpha is untouched, so the bar stays see-through.
+/// How much of the plate a pixel in one of the lozenge's semicircular ends keeps: 1 in the middle of the cap, fading to 0 at
+/// its rim, so the curve stays smooth instead of stepping (a bar's shape is its alpha).
+fn cap_cover(x: i32, y: i32, w: i32, h: i32) -> f32 {
+    let r = h as f32 / 2.0;
+    let cx = if (x as f32) < r { r } else { w as f32 - r };
+    let dx = x as f32 + 0.5 - cx;
+    let dy = y as f32 + 0.5 - r;
+    (r - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0.0, 1.0)
+}
+
 pub(crate) unsafe fn submit(hwnd: HWND, f: &Frame) {
     CUR.set(null_mut());
     let glass = (255 * i18n::style::bar_opacity() as u32 / 100).min(255);
+    // the 炫彩 underlay belongs to the macOS shape with a dark palette: any other look carries it off, whatever the switch says
+    let under = if i18n::style::dark_macos() { i18n::style::aurora() } else { 0 };
+    let dark = i18n::style::palette_dark();
+    // the macOS bar is a lozenge: both of its ends are semicircles of half the bar's height, and the plate keeps nothing outside
+    // them — the layered window is shaped by its own alpha, so the ends come out round and antialiased without the window being
+    // moved, resized or given a region. Side bars and the other looks keep the plain rectangle they always had.
+    let caps = style().mac_like() && f.w > f.h;
+    let cap = if caps { f.h as f32 / 2.0 } else { 0.0 };
     let n = (f.w * f.h) as usize;
     let mut out = Vec::with_capacity(n); // the frame is written back once it is composed: the diff reads the same pixels
     for i in 0..n {
-        let c = *f.at.add(i);
+        let mut c = *f.at.add(i);
         let b = *f.bare_at.add(i);
-        let a = if *f.has_ink.get_unchecked(i) != 0 {
-            weight(glass, *f.ink.get_unchecked(i), b) // a letter follows what it was drawn over
-        } else {
-            weight(glass, c, b)
-        };
+        let ink = *f.has_ink.get_unchecked(i) != 0;
+        let mut a = if ink { weight(glass, *f.ink.get_unchecked(i), b) } else { weight(glass, c, b) };
+        let (x, y) = ((i as i32) % f.w, (i as i32) / f.w);
+        // only the plate takes the underlay: a pixel the drawing left as background is the plate, at exactly the asked alpha
+        if under > 0 && !ink && a == glass {
+            c = aurora_mix(c, aurora_at(x, y, f.w, f.h), under, dark);
+        }
+        if caps && ((x as f32) < cap || (x as f32) >= f.w as f32 - cap) {
+            let k = cap_cover(x, y, f.w, f.h);
+            if k <= 0.0 {
+                out.push(0); // past the cap: no plate here at all
+                continue;
+            }
+            a = (a as f32 * k) as u32;
+        }
         let p = |sh: u32| (((c >> sh) & 0xff) * a / 255) << sh;
         out.push((a << 24) | p(16) | p(8) | p(0));
     }
@@ -232,4 +265,5 @@ pub(crate) unsafe fn submit(hwnd: HWND, f: &Frame) {
     let src = POINT { x: 0, y: 0 };
     UpdateLayeredWindow(hwnd, screen, &at, &size, f.dc, &src, 0, &blend, ULW_ALPHA);
     ReleaseDC(null_mut(), screen);
+    crate::blur::follow(hwnd); // the pane that blurs what is behind this frame, kept under it
 }

@@ -900,6 +900,36 @@ impl<W: Write> Writer<W> {
         Ok(())
     }
 
+    /// One entry of another archive, copied as it stands. The local header is rebuilt from what the directory knows (the source
+    /// may have streamed its own, with the sizes only in a data descriptor) and the compressed bytes are moved over untouched,
+    /// so nothing is inflated and compressed a second time.
+    fn copy_from<F: Read + Seek>(&mut self, f: &mut F, e: &Entry) -> io::Result<()> {
+        if e.csize >= U32_MAX || e.usize >= U32_MAX {
+            return Err(bad("an entry in the archive is 4 GB or larger"));
+        }
+        // where the data starts: past the source's own local header, whose name and extra field can be any length
+        let head = read_at(f, e.offset, 30)?;
+        if u32_at(&head, 0) != 0x0403_4b50 {
+            return Err(bad("broken local header"));
+        }
+        let from = e.offset + 30 + u16_at(&head, 26) as u64 + u16_at(&head, 28) as u64;
+        let offset = self.pos;
+        let mut h = vec![];
+        local_header(&mut h, &e.name, e.time, e.method, e.crc, e.csize as u32, e.usize as u32, false);
+        self.put(&h)?;
+        f.seek(SeekFrom::Start(from))?;
+        let mut left = e.csize;
+        let mut buf = vec![0u8; 1 << 16];
+        while left > 0 {
+            let n = (left as usize).min(buf.len());
+            f.read_exact(&mut buf[..n])?;
+            self.put(&buf[..n])?;
+            left -= n as u64;
+        }
+        self.cd.push(Cd { name: e.name.clone(), time: e.time, method: e.method, crc: e.crc, csize: e.csize, usize: e.usize, offset, dir: e.name.ends_with('/') });
+        Ok(())
+    }
+
     pub fn finish(mut self) -> io::Result<W> {
         let start = self.pos;
         let mut v = vec![];
@@ -972,6 +1002,21 @@ impl<W: Write> Writer<W> {
         self.w.flush()?;
         Ok(self.w)
     }
+}
+
+/// Writes the entries an archive already holds into `w`, so the archive can be rebuilt with more files in it: dropping files on
+/// a ZIP adds them this way. The compressed data is copied as it stands, and `skip` is asked about every name first, so a file
+/// that is dropped in again takes the place of the copy already there instead of standing beside it.
+pub fn copy_entries<W: Write>(archive: &Path, w: &mut Writer<W>, skip: impl FnMut(&str) -> bool) -> io::Result<()> {
+    let mut f = fs::File::open(archive)?;
+    let mut skip = skip;
+    for e in central_directory(&mut f)? {
+        if skip(&e.name) {
+            continue;
+        }
+        w.copy_from(&mut f, &e)?;
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1497,6 +1542,38 @@ mod tests {
         let mut w = Writer::new(fs::File::create(d.join("p.zip")).unwrap());
         let e = w.add_stream("a.txt".into(), &d.join("a.txt"), |_| false).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::Interrupted);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn adds_to_an_archive_that_is_already_there() {
+        // the entries of a ZIP are copied over into a rebuilt one and more files are put after them, which is what dropping
+        // files on an archive does; a name handed to `skip` gives way to the new copy
+        let d = tmp("addto");
+        for (n, c) in [("a.txt", sample(5000, 41)), ("b.txt", sample(3000, 42)), ("big.txt", sample(200_000, 43))] {
+            fs::write(d.join(n), c).unwrap();
+        }
+        fs::write(d.join("grow.txt"), b"the file that was dropped in").unwrap();
+        let mut w = Writer::new(fs::File::create(d.join("o.zip")).unwrap());
+        w.add_prepared(prepare("a.txt".into(), &d.join("a.txt")).unwrap()).unwrap(); // deflated
+        w.add_prepared(prepare("b.txt".into(), &d.join("b.txt")).unwrap()).unwrap();
+        w.add_stream("big.txt".into(), &d.join("big.txt"), |_| true).unwrap(); // sizes only in a data descriptor
+        w.finish().unwrap();
+        let mut w = Writer::new(fs::File::create(d.join("n.zip")).unwrap());
+        copy_entries(&d.join("o.zip"), &mut w, |name| name == "b.txt").unwrap();
+        w.add_prepared(prepare("grow.txt".into(), &d.join("grow.txt")).unwrap()).unwrap();
+        w.finish().unwrap();
+        let mut z = zip::ZipArchive::new(fs::File::open(d.join("n.zip")).unwrap()).unwrap();
+        let mut names: Vec<String> = z.file_names().filter_map(|n| n.ok().map(|n| n.to_string())).collect();        names.sort();
+        assert_eq!(names, ["a.txt", "big.txt", "grow.txt"]);
+        for (n, src) in [("a.txt", "a.txt"), ("big.txt", "big.txt"), ("grow.txt", "grow.txt")] {
+            let mut got = vec![];
+            z.by_name(n).unwrap().read_to_end(&mut got).unwrap();
+            assert_eq!(got, fs::read(d.join(src)).unwrap(), "{n}");
+        }
+        // and the archive it came from is not touched
+        extract(&d.join("o.zip"), &d.join("back"), |_| {}, |_| true).unwrap();
+        assert!(d.join("back/b.txt").exists());
         let _ = fs::remove_dir_all(&d);
     }
 

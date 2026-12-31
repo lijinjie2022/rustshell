@@ -4,6 +4,259 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2026-12-31 — v0.13.7: an eighth colour for icons, palettes that come with the release, a look you can hand over in one line, frosted glass behind the bar, and a bar that floats with a shadow
+
+**Icons get a colour of their own.** The look had seven colours; upstream's palette has eight, and the eighth is `icon` — the
+icons and the glyphs drawn from the private-use characters the bar's symbol face is made of. It falls back to the text
+colour, so every existing look is unchanged, and it is set like any other colour on 任务栏 → 颜色 → 图标与符号. A glyph drawn
+in an accent, a warning red or a hover tint keeps that colour: the eighth colour repaints the idle icons, not their state. The
+setting is read wherever an icon is drawn in a neutral ink (`plugins/topbar/src/main.rs`, `text()`), so the search button, the
+task view button and the tray flyouts follow it without touching their call sites.
+
+**Fourteen palettes come with the install.** Upstream keeps its colour schemes in `assets/themes/*.txt` and offers them in the
+personalisation page; here they live in `common/src/style.rs` as `SHIPPED`, one line per look — Mist Teal, Resource Blue /
+Purple / Green / Amber / Red in a light and a dark cut, and Clay in two — and are listed beside the user's own looks under
+任务栏 → 已保存的外观 → 我的外观. The row names the palette the screen's colours match, or 自定义配色 when they match
+none, and counts the shipped palettes and the saved ones apart. A saved look under the same name replaces the shipped one, so
+a shipped palette can be tuned and kept under the name it came with.
+
+**A look travels as one line of text.** 复制当前外观的分享码 puts `RUSTSHELL-LOOK-1:<base64url>` on the clipboard — the
+style, the eight colours and the bar's opacity, base64url so it survives a chat window — and 从分享码导入外观 reads the same
+line back, saves it as a look of its own in `themes.txt` and applies it at once. The prefix is RustShell's own; upstream's
+`WINRUST-LOOK-1:` codes are not accepted, because a look written against RustShell's colour order and style names is not the
+same look in WinRust.
+
+**The bar is frosted, not merely see-through.** A bar is composed with its own alpha and handed to the window manager per
+pixel (`glass.rs`), and a window manager cannot blur what it is handed that way. So each bar now owns a second, plain window
+pinned just under it in the z-order, told through `SetWindowCompositionAttribute` to blur what is behind it; the bar's plate
+lies over that blurred backdrop. Two details were needed before Windows 10 22H2 blurred anything at all, both measured here:
+the pane's DWM frame has to be stretched over its whole surface with `DwmExtendFrameIntoClientArea(-1)` — an accent policy
+paints the frame, and a window without one accepts the policy and draws nothing — and the policy has to be re-sent whenever
+the pane moves. 任务栏 → 外观 → 任务栏毛玻璃（模糊背景）turns it on and off live (`%ProgramData%\RustShell\glass.txt`,
+default on); off, the plate sits on the sharp desktop as before, for anyone who prefers it or whose graphics driver shows the
+blur slowly. Second-monitor bars and the dock's rounded pill get a pane of the same shape.
+
+**A look can now carry a rainbow under its glass.** A fifth column joined a look's line in `common/src/style.rs` — `aurora`,
+0 to 100 — read and written like the bar's opacity (`%ProgramData%\RustShell\aurora.txt`, hot-reloaded), and the palette's
+own colours stay the ones everything is drawn in: the rainbow only tints the plate under them. `plugins/topbar/src/glass.rs`
+paints it through the frosted plate, teal at the left edge through blue and violet to pink and a warm rose at the right, with
+a slight lift at the top and a slight shade at the bottom, so the bar reads as one sheet of coloured glass rather than a
+striped band; the plate's alpha is untouched, which is what keeps it half-transparent. Whether the tint lightens toward white
+or deepens toward black follows the palette, not the style's own day-or-night flag: the macOS shape is a light style, and
+reading that flag turned the bar white under white labels. Two looks ship with it — 炫彩 (macOS shape, dark navy palette,
+75 %) and 炫彩 浅色 (macOS shape, pale palette, 65 %) — beside the other palettes under 任务栏 → 已保存的外观, and
+任务栏 → 外观 → 炫彩打底（彩虹渐变）switches the tint off for any look (`aurora.txt` 0, the default, so no existing look
+changes).
+
+**Surfaces are chosen by the palette now, not by the style's flag.** A dark palette in the macOS shape used to get a white
+card and a white-content backdrop with white labels on it, because `card()` and `backdrop()` asked the style whether it was a
+light one. Both ask `palette_dark()` instead — the palette's ink against its own background — so the settings window, its
+cards, its drop shadows and its caption buttons all follow the look's colours whichever shape it borrows. (The caption's own
+background still comes from the window manager unless the window draws its own caption — see the last paragraph of this
+section; Windows 10 22H2 here ignores the caption-colour attribute for every window, Notepad included.)
+
+**Each colour row in 任务栏 → 颜色 now shows its colour as a small square right of the `#RRGGBB`, between the number and the
+arrow** — the same place on every row, so the eight can be compared at a glance; the square is hairline-outlined, because a
+background near the card's own grey would otherwise have no edge. The number itself keeps the quiet secondary ink it had.
+
+**The settings window draws its own caption, so a dark look no longer has a white strip above it** (a trial of the idea on one
+window before it is taken any further). Windows 10 hands the caption to the window manager, and the window manager paints it
+in its own colour: `DwmSetWindowAttribute(DWMWA_USE_IMMERSIVE_DARK_MODE)` is honoured — the strip turns neutral #2B2B2B — but
+`DWMWA_CAPTION_COLOR` and `DWMWA_TEXT_COLOR` are Windows 11 only, and `WM_NCPAINT` is answered while the pixels still come
+out system-coloured, so a title bar in the look's own colour has to be drawn by the window. The window therefore keeps its
+client to the whole window in `WM_NCCALCSIZE` (the work area when maximised, so the strip never hides behind the bar) and
+paints the top `SM_CYCAPTION + SM_CYSIZEFRAME + SM_CXPADDEDBORDER` pixels of it as the caption — 31 px at 96 dpi, the height
+the system caption and the frame above it used to take, so the body keeps the place it always had — in the sidebar's plate,
+with a hairline under it, the program's own icon and window name at the left and three buttons at the right (the close one
+red under the pointer, the middle one showing restore while maximised). Behind that, `WM_NCHITTEST` answers the way Windows
+does: the resize edges of the hidden frame, `HTMINBUTTON` / `HTMAXBUTTON` / `HTCLOSE` over the buttons, `HTCAPTION` over the
+rest of the strip, so dragging, double-click to maximise, snapping and the system menu stay the system's, and
+`WM_NCMOUSEMOVE/LEAVE` light the buttons. Two things had to be measured rather than assumed: the client is not the whole
+window until the frame is worked out again (`SetWindowPos(… SWP_FRAMECHANGED)` right after creation — without it the window
+manager keeps the caption strip it laid out and the client stays 924×581), and every mouse message the body handles now
+arrives 31 px higher, so the window procedure shifts the vertical half of the packed point before its own hit tests, and the
+body's own surface is the client minus the strip, blitted down by it.
+
+**The self-drawn caption belongs to one look only: the macOS shape in a dark palette.** Every other look keeps the system's
+caption, which is the right one on a light look and the neutral one on a dark Windows shape. `common/src/style.rs` names that
+look `dark_macos()` (the macOS shape — 标准 macOS, macOS 深色, 自动 — with ink lighter than its own plate) and the settings
+window asks it everywhere the strip matters: the height it lays the body out from, `WM_NCCALCSIZE`, `WM_NCHITTEST` and
+`WM_NCMOUSEMOVE/LEAVE` all fall back to the system when it answers no, and the strip the self-drawn look used is handed back
+while the window is open — the style broadcast re-reads the colours from disk first (`reload_colors`, or the window would
+measure with the palette it had a second ago), works the frame out again with `SetWindowPos(… SWP_FRAMECHANGED)` and paints
+at once. Measured live here: a dark look gives a 940×620 client, a light one 924×581 (the caption is back), and back again
+940×620, with the window's outline never moving.
+
+**The rainbow underlay now follows that look too.** Picking a look in 个性化 or under 已保存的外观 sets the tint by the same
+rule — `follow_aurora()` writes `aurora.txt` 100 for the dark macOS look and 0 for every other one — so choosing 炫彩 turns it
+on and choosing anything else turns it off, without a second click. A saved look keeps the value written in its own line (炫彩
+浅色 has 65), and a tint switched off by hand stays off until the next look is picked, because the rule runs where a look is
+picked and not on every repaint. The bar's own frosted plate asks the same question before it paints the tint
+(`plugins/topbar/src/glass.rs`), so a leftover 100 in `aurora.txt` cannot put a rainbow under a light look.
+
+**And the backdrop's macOS shade follows the palette, not the style's day flag.** The dark palette and the light palette were
+chosen by `palette_dark()`, but a third branch caught every remaining macOS-shaped style with the hard-coded dark greys
+`#303032 → #1A1A1C` — which is what a dark macOS look wearing light colours (a hand-tuned look, or 深色 + 浅色配色) got: a
+dark strip across the content area while the sidebar and the cards were light. The shade is now picked by the palette alone,
+two branches.
+
+**The 深色外观 switch now carries the colours with it.** That view-menu item only exchanged the shape (macOS ↔ macOS
+深色), so a palette mixed for one side stayed on the other: turning the dark appearance off under 炫彩's navy left the bar,
+the desktop and the folders dark-on-dark. `style::carry_palette(dark)` runs with the switch (and with Windows' own
+light/dark change in the settings window) and moves the colours to the look's other cut by name — 炫彩 ↔ 炫彩 浅色,
+`… Light` ↔ `… Dark` — dropping them altogether when they match no look and belong to the other side, which hands the screen
+back to the style's own palette; colours of one's own that were mixed for the side being switched to are kept. The rainbow
+follows the same rule as everywhere else (`follow_aurora`).
+
+**A caption that changed under a window in the background now repaints at once.** The immersive-dark attribute is honoured,
+but the window manager keeps the caption it already painted for a window that is not the foreground one: switch the look
+while a folder window sits behind another window and the strip keeps its old colour until that window is clicked — the
+attribute was set, the pixels stayed white. The one step that repainted a stale caption in every measurement here was a pair
+of `WM_NCACTIVATE` messages, once with the state opposite to the window's own and once with its own
+(`GetForegroundWindow() == h`) after `SetWindowPos(… SWP_FRAMECHANGED)`; `RedrawWindow(RDW_FRAME|RDW_UPDATENOW)`,
+`DwmFlush` after the attribute, `WM_NCPAINT` and a lone `WM_NCACTIVATE(FALSE)` all left the strip as it was
+(`plugins/rust-explorer/src/ui.rs`, `dark_title()`). Measured with the window inactive throughout: 255,255,255 → 0,0,0 on a
+dark look → 255,255,255 back, no click in between.
+
+**The macOS bar ends in a lozenge, and everything it highlights is rounded to match.** The bar keeps its full width, but both
+of its ends are now semicircles of half its height, and every highlight on it — a menu title, the search and Task View buttons,
+an app, a tray icon, the system group, the clock, the power pair, a widget, a row in a flyout, a button on the second monitor's
+bar — is drawn as a lozenge instead of a small-radius tile. The ends come from the bar's own alpha (`glass::submit`): the plate
+fades out along the cap's rim (`cap_cover`), which leaves the curve antialiased and the window a plain rectangle, and the
+frosted pane behind it takes the same round region (`blur.rs`) so its square corners cannot show through the bar's rounded ones.
+The contents keep 12 px from the ends in this shape (`end_pad`), because a cell at the old 6 px had its outermost corner cut by
+the curve. `lozenge()` hands `RoundRect` the corner size it wants — twice the radius: passing a radius there is what made the
+earlier tiles look nearly square. Square styles keep their tiles, and a side bar stays rectangular.
+
+**The macOS bar floats: two pixels of air at its sides, and its top flush with the screen's edge.** The macOS shape keeps 2 px
+off the screen's left and right edge (`bar_air`) and its strip is 4 px thinner (`bar_h`), so the plate reads as a rounded bar of
+its own instead of a strip welded to the corner. Its top edge is the screen's own top edge — the 2 px of air it kept up there
+left a sliver of wallpaper above the plate, which read as a gap — and it fills its strip to the last row, so a maximized window
+below still starts on the same row and nothing overlaps. Measured here: the window at (2, 0), 1916×36, in a strip of 36. The
+bars on the other monitors take the same air (`second::bar_rect`); the dock and the side bars keep their own geometry. The
+contents inside the bar keep their 12 px from the ends.
+
+**The floating bar casts a shadow.** The plate now drops a soft shade onto what is under it, and the shade cannot live in the
+bar's own frame: it would have to leave the plate's edge, and every pixel of a layered window with any alpha at all catches the
+mouse — a 12 px dark skirt under the bar would swallow clicks meant for the top of a maximized window. So each bar gets a pane of
+its own (`plugins/topbar/src/shadow.rs`): 9 px wider either side and 12 px lower, pinned just under its bar in the z-order,
+painted as a black stadium of the plate's own width and height with a squared falloff at its rim (nothing at all under the plate,
+which covers it), and created WS_EX_TRANSPARENT, so the mouse goes through it to whatever lies behind — verified with
+`WindowFromPoint` at 200,40 landing on the desktop rather than the pane. The shade is kept in step by the bar's own paint, so it
+follows the auto-hide slide, a display change and a style change, and is hidden when the shape is not the macOS one (or for the
+dock and side bars). Its sheet is re-made only when the size changes, not per frame.
+
+**The desktop boxes cast a shadow too.** Each fence now drops a soft shade on the wallpaper around its frame, the way the
+floating bar does: ten one-pixel bands, each a single GDI+ fill of the outer rounded rectangle less the inner one
+(`ui::Layer::fill_ring_a`, alternate fill rule), following a quadratic ramp so the rim fades out over the width of the shade
+instead of ending on a line — and drawn as a *ring* rather than as filled rings, so nothing of it lands under the plate, which
+is see-through and would otherwise take the tint across its whole face. The shade sits a pixel lower than the frame, as light
+comes from above, and is skipped when there is no wallpaper bitmap to mix with (a live wallpaper: a shade drawn with alpha would
+be mixed against the key colour and vanish). A box repaint now carries the shade with it (`fence_inv` inflates by the shade's
+reach), so a moved or re-selected box cannot leave a stale rim behind. Measured on a bright wallpaper: ten pixels of ramp from
+250 to 131 at the frame's edge.
+
+**And the depth of that shade is the user's to set.** 任务栏 → 外观 → 阴影深度（任务栏与分类框）offers 关闭 / 浅 / 标准 / 深
+(`%ProgramData%\RustShell\plate-shadow.txt`, 0/45/100/150, hot-reloaded, default 100 — the depth both shades were tuned at, so
+nothing changes until it is touched). The number is a percentage, not a switch of its own: the bar's pane scales its own tuned
+darkness by it (`shadow.rs`) and the boxes scale theirs (`fence_shade`), so one setting keeps the two the same material, and
+关闭 means 0 — the bar drops its pane entirely and the boxes skip the ring. The desktop takes the number into the style it
+compares on its two-second tick (`PAINTED_STYLE`), because the "style changed" broadcast carries colours and not this value: a
+new depth reaches the boxes without a click, and the bar picks it up on its next paint, since it repaints as it moves.
+
+**A box being moved now waits under a dashed outline instead of sliding along.** Dragging a box by its title used to carry
+it and its icons across the desktop frame by frame, so the whole arrangement moved under the pointer and the spot it would
+land on was never visible; now the press changes nothing, a dashed rectangle in the accent colour stands where the box would
+settle — snapped by the same rules, exactly the box's size — and the box and its icons go there when the button is released.
+The outline is one-pixel runs of six with five pixel gaps in the accent colour, corners square on purpose: it is a guide,
+not a frame. It had to become a window of its own to stop the desk blinking. The boxes live in a layered, colour-keyed
+window, and Windows hands such a window *all* of itself as the clip box however small a part of it is invalidated; its paint
+begins by setting every one of those pixels back to the key colour before any box is drawn, so an outline drawn there — and
+the step that erased its previous position — repainted every box on the desk and read as the whole desk flashing on each
+mouse move. A window of its own (`rs-dash`, as the drop slot already is) has nothing to erase but itself: the box keeps its
+size while it is carried, so the dashes are painted once and the drag after that only moves the window, and the boxes' layer
+is never asked to paint. Measured over a 22-step drag at 55 ms a frame: the four boxes the outline never crossed held their
+title rows to the same brightness in every frame, and the drop no longer repaints the layer either — only the two places the
+box stood in are invalidated, so the rest of the desk keeps its pixels. Resizing a box still follows the pointer, since that
+redraws the box's own edge rather than carrying it somewhere else.
+
+**A box's title bar carries the same rainbow as the bar above it, and the frame stops being the darkest line on the desk.**
+On a dark macOS look the boxes' hairline was mixed from the plate and the palette's divider, and a single pixel of near-black
+edge read heavier than the plate it belonged to against a bright wallpaper; it is now lifted a third of the way toward the
+palette's dim ink on any dark palette, and left exactly as it was on a light one, where the dark line *is* the shape. The
+unselected box's title bar takes the 炫彩 underlay the top bar takes — the same strength from `aurora.txt`, the same palette
+rule (`dark_macos()`), so any other look leaves the band flat — and it is laid down as a real horizontal ramp through
+`ui::Layer::fill_round_ramp` (`GdipCreateLineBrushFromRectI` plus `GdipSetLinePresetBlend`, five stops, the plate's own alpha)
+rather than a flat tint. The ramp is sampled where the rainbow actually stands over that box: both surfaces ask
+`aurora_at` with their own x over the primary screen's width, so a band shows the slice of the rainbow hanging above it and
+two boxes side by side read as two pieces of one rainbow instead of two squeezed copies. Two conversions are needed for that
+and both were found by measuring the pixels, not by reading the code: the boxes are painted in the desk's own pixels, which
+start at the *virtual* screen's corner (this desk reports x from 8262), so the primary's left edge comes off first — without
+it every box landed past the rainbow's right end and all five bands came out the same navy; and the shared colour table is
+packed `0xRRGGBB` while the plates are filled from a COLORREF, so the bytes go round once more on the way out. The rainbow's
+colour stops themselves moved from `plugins/topbar/src/glass.rs` into `common/src/style.rs` (`aurora_at` / `aurora_mix`), one
+copy for both surfaces. The flat GDI way out (no GDI+ bitmap) fills the same band with the middle of its ramp, since GDI has
+no gradient. A selected box keeps its accent plate: the rainbow says "this is a box", the accent says "this is the one".
+
+**The dock wears the same rainbow as the bar above it.** 炫彩打底 lit the menu bar's plate and the desktop's boxes and left the
+dock's pill the one grey surface on the desk. It takes the underlay now, from the same switch and under the same rule — the
+macOS shape with a dark palette and nothing else — read once in `underlay()` and applied per pixel in `compose()`
+(`plugins/topbar/src/dockbar.rs`). Only the pill's own flat plate is tinted, recognised by the colour it was filled with, so a
+hover chip, the drop ring, the two hairlines and the rim keep their colours and the icons stay exactly as they were drawn.
+The rainbow runs across the pill's own width, so the whole teal → blue → violet → pink → rose arc is on it at once instead of
+the slice of the bar's that happens to stand over it. `key()` carries the strength, so turning the switch repaints the pill on
+the next tick rather than on the next hover: measured here, the plate under the icons walks from #344D5E at the left end to
+#683C4A at the right, and goes back to a flat #484850 the moment `aurora.txt` reads 0.
+
+**The boxes' shade has a switch of its own, and it is off until asked for.** 任务栏 → 外观 gained 分类框阴影 straight above
+阴影深度: a live switch (`%ProgramData%\RustShell\fence-shadow.txt`, 0 by default, so a fresh install and every existing one
+start with the boxes flat on the wallpaper) that gates `fence_shade` in `plugins/rust-explorer/src/main.rs`. The depth above
+still says how deep it is once it is on, and the floating bar keeps its own lift either way — the boxes' rim is the one
+surface where a light-on-dark hairline reads as weight over a bright wallpaper, which is why it is asked for rather than
+given. Flipping it calls `set_fence_shadow`, which broadcasts the style message, so the desk repaints at once: measured
+here, the pixel row just under a box's bottom edge goes from the wallpaper (#FDCB9A) to the rim's first band (#866B52) and
+back while the switch is clicked, with the bar's shadow untouched.
+
+**A file can be dropped onto a ZIP, and it goes inside it.** The list's drop target took folders only, so a drop on an archive
+fell through to "the folder shown", which made it a no-op — dragging a file onto `x.zip` did nothing at all. A `.zip` row is a
+target of its own now (`DropT::target` in `plugins/rust-explorer/src/main.rs` returns the row plus a flag that says it is an
+archive): the row lights up while the pointer is over it, the effect offered is a copy (the file it came from stays where it
+is), and the drop hands the paths to `jobs::add_to_zip`. The archive is rebuilt beside itself — every entry it already holds
+copied over byte for byte by `zipx::copy_entries`, which walks the central directory and re-emits each local header with the
+sizes the directory knows, never inflating and re-compressing — then the dropped files are packed after them, folders
+recursively, and the result is renamed over the original, so a half-written file never becomes the archive. A name that is
+dropped in again replaces the copy already there instead of standing beside it, the way Explorer offers to. Measured here: a
+`out.zip` holding `before.txt` took `drag-me.txt` (126 → 248 bytes, both entries intact), took the folder `subdir` with
+`subdir/` and `subdir/inner.txt` (→ 461 bytes), and a second drop of an edited `drag-me.txt` left four entries with the new
+text in it. Only ZIP: our writer speaks that format, and a `.7z` or `.rar` has no packer here to write into.
+
+**The box ships looking like the machine it is built on.** A fresh install reads no files at all, so every default in
+`common/src/style.rs` is what a new box looks like — and those defaults were still the ones this shell was started on last
+week: the light macOS shape, upstream's Apple-grey dark palette, the bar at 70 %, a firm icon shadow, Start at the left end,
+app buttons left of it, and no rainbow. The look it is actually developed on has now been written down as the defaults, so
+the release opens the way this screenshot does and no `%ProgramData%` file has to say so:
+
+- `Style::DEFAULT` is `MacosDark` — the macOS shape on the top edge, in a dark palette.
+- The macos-dark palette in `PALS` is the look's own colours now: `#10182a` surfaces, `#2c3a55` lines, `#18233a` hover,
+  `#24314a` active, the mint `#2bd2c6` accent (the rainbow's own first stop), `#f4f8ff` ink over `#b9c7de` secondary and
+  `#f4f8ff` icons. Every other style keeps the palette it came with, so switching to 浅色 still gives the light macOS look
+  its own colours instead of a navy bar under white cards.
+- `AURORA_DEFAULT` is 100: the rainbow is on out of the box. Only the dark macOS look mixes it into anything (the bar, the
+  dock's pill and the desktop boxes all gate on `dark_macos()`), and picking another look writes the number it calls for
+  through `settle_aurora`, so a light look on a new install is still flat.
+- `OPACITY_DEFAULT` 70 → 75, `SHADOW_STR_DEFAULT` 160 → 90 (the 极淡 step, now the first of `SHADOW_STR_STEPS`).
+- `align_left()` is off unless `align-left.txt` says 1 — the app buttons sit centred like Windows 11's, Start alone at the
+  corner — where it used to be on by default.
+- `reset_all()` (the gear menu's 恢复默认) now lands on those same numbers and clears to `Style::DEFAULT`, instead of the old
+  bottom-edge / 60 % / `Style::Normal` set it used to restore, so "restore" can never disagree with a fresh install.
+
+The wallpaper needed nothing: `assets/wallpaper/default.jpg` is already the picture this machine runs, byte for byte
+(`D5DB6647…2E44`, 235 182 bytes), and the installer keeps away from a wallpaper the user picked. Verified by emptying
+`%ProgramData%\RustShell` of every appearance file and restarting the bar and the desktop: the screen matches the previous
+one within a 0.23 % pixel difference (the clock and the CPU readout), and Settings, owning no files to read, reports
+macOS 桌面（深色）, 不透明度 75 %, 毛玻璃 on, 炫彩打底 on, 分类框阴影 off, 阴影深度 标准, 图标阴影浓度 极淡, 选中图标底色 深,
+字体 跟随系统, 10 pt, 位置 顶部, 应用按钮 居中, 开始按钮 单独放在角落.
+
 ## 2026-12-31 — v0.13.6: a folder that keeps up with programs writing into it, and names that clear the icon
 
 **A file another program puts in the open folder now shows up without F5.** The window only listed a folder again when
