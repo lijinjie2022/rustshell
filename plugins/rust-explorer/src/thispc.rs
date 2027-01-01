@@ -57,6 +57,7 @@ unsafe fn shell_icon(hint: &str, p: &Path) -> i32 {
     let mut fi: SHFILEINFOW = std::mem::zeroed();
     let ok = SHGetFileInfoW(s.as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_LARGEICON);
     let i = if ok != 0 { fi.iIcon } else { -1 };
+    crate::icons::learn_path(i, p, true); // the macOS set learns this index (a folder, a drive) from the path in hand
     ICONS.with_borrow_mut(|m| { m.insert(hint.to_string(), i); });
     i
 }
@@ -141,7 +142,9 @@ fn measure(cw: i32) {
         for g in gs.iter_mut() {
             g.cell = cell;
             g.cols = cols;
-            g.tile = if g.device { ui::sc(96) } else { ui::sc(46) };
+            // a drive cell carries the icon, the name, the capacity bar and the caption, the blank rest is the gap between
+            // rows: 96 was 19 px of slack, this is a third of that closed up (78 of drawing + 13 of air)
+            g.tile = if g.device { ui::sc(91) } else { ui::sc(46) };
             g.top = y;
             let rows = (g.items.len() as i32 + cols - 1) / cols;
             g.h = ui::sc(34) + rows * g.tile + ui::sc(14);
@@ -243,7 +246,10 @@ unsafe fn paint(h: HWND) {
                 let isz = if g.device { ui::sc(52) } else { ui::sc(40) };
                 let ix = r.left + ui::sc(8);
                 let iy = if g.device { r.top + ui::sc(12) } else { r.top + (r.bottom - r.top - isz) / 2 };
-                if it.icon >= 0 && il != 0 {
+                // the macOS theme's picture for a known folder comes straight from the set: the shell's 48 px list does not
+                // even hold the indexes those rows carry (it is grown lazily and stops short of them)
+                let painted = match &it.path { Some(p) => crate::icons::draw_path(dc, p, true, ix, iy, isz), None => false };
+                if !painted && it.icon >= 0 && il != 0 {
                     ImageList_Draw(il, it.icon, dc, ix, iy, ILD_TRANSPARENT);
                 }
                 let tx = ix + isz + ui::sc(12);

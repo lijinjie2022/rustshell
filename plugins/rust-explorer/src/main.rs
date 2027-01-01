@@ -31,6 +31,7 @@ mod preview; // the picture next to the pointer over pictures and videos
 mod deskmag; // the desktop icon under the pointer grows and names itself, as in the dock
 mod power; // the desktop's Alt+F4: shut down, restart, sleep, sign out
 mod ui; // the look: palette, painted tabs / toolbar / address pill / status line, dark theme
+mod icons; // the macOS theme's own icon set: Big Sur tiles patched into the shell's image lists
 mod recycle; // rust-explorer --bin: the Recycle Bin window (restore, delete, empty) without Explorer
 mod thispc; // This PC drawn like Explorer's page: the folders group and the devices group, with each drive's free room
 mod clash; // "already there: replace, or keep both?" before a copy or a move overwrites a name
@@ -1220,11 +1221,17 @@ thread_local! {
 unsafe fn desktop_icon(system_index: i32) -> i32 {
     if system_index < 0 { return I_IMAGENONE; }
     if let Some(index) = DESK_ICON_MAP.with_borrow(|map| map.get(&system_index).copied()) { return index; }
+    let px = ui::sc((32 * desktop_scale() as i32 + 50) / 100).max(1);
+    // the macOS theme's own picture for this kind of thing, when the set has one (see icons::learn_path)
+    if let Some(h) = icons::icon_at(system_index, px) {
+        let index = ImageList_ReplaceIcon(DESK_IL.get() as _, -1, h);
+        if index >= 0 { DESK_ICON_MAP.with_borrow_mut(|map| { map.insert(system_index, index); }); }
+        return index;
+    }
     let mut fi: SHFILEINFOW = std::mem::zeroed();
     let source = SHGetFileInfoW(w("C:\\").as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_LARGEICON);
     let icon = ImageList_GetIcon(source as _, system_index, ILD_NORMAL as u32);
     if icon.is_null() { return I_IMAGENONE; }
-    let px = ui::sc((32 * desktop_scale() as i32 + 50) / 100).max(1);
     let resized = CopyImage(icon as _, IMAGE_ICON, px, px, 0) as HICON;
     let index = ImageList_ReplaceIcon(DESK_IL.get() as _, -1, if resized.is_null() { icon } else { resized });
     if !resized.is_null() { DestroyIcon(resized); }
@@ -1741,6 +1748,15 @@ pub fn cur_dir() -> PathBuf { ST.with_borrow(|st| st.dir.clone()) }
 #[allow(unsafe_op_in_unsafe_fn)]
 fn icon_in_thumbs(himl: isize, p: &PathBuf, dir: bool) -> Option<i32> {
     if himl == 0 { return None; }
+    // the macOS theme's own picture first: no shell lookup, no copy from another list
+    if icons::on() {
+        if let Some(key) = icons::key_path(p, dir) {
+            if let Some(h) = unsafe { icons::hicon(key, THUMB) } {
+                let idx = unsafe { ImageList_ReplaceIcon(himl as _, -1, h) };
+                if idx >= 0 { return Some(idx); }
+            }
+        }
+    }
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let own = !dir && matches!(ext.as_str(), "exe" | "lnk" | "ico" | "url" | "scr");
     let path = p.to_string_lossy().into_owned();
@@ -1771,6 +1787,14 @@ thread_local! {
 fn stock_in_thumbs(himl: isize, index: i32) -> Option<i32> {
     if himl == 0 || index < 0 { return None; }
     if let Some(i) = NET_THUMB.with_borrow(|m| m.get(&index).copied()) { return Some(i); }
+    // the macOS theme's picture for that index, when the set learned what it stands for
+    if let Some(h) = unsafe { icons::icon_at(index, THUMB) } {
+        let idx = unsafe { ImageList_ReplaceIcon(himl as _, -1, h) };
+        if idx >= 0 {
+            NET_THUMB.with_borrow_mut(|m| { m.insert(index, idx); });
+            return Some(idx);
+        }
+    }
     unsafe {
         let il = shell_il(SHIL_LARGE);
         if il == 0 { return None; }
@@ -1789,6 +1813,13 @@ fn stock_in_thumbs(himl: isize, index: i32) -> Option<i32> {
 
 /// System image-list index. Extension-based (no disk access) except for files that carry their own icon.
 fn icon_of(p: &PathBuf, dir: bool) -> i32 {
+    let index = icon_of_shell(p, dir);
+    // a lookup with a path in hand is where the macOS set learns what an index means (icons::learn_path)
+    icons::learn_path(index, p, dir);
+    index
+}
+
+fn icon_of_shell(p: &PathBuf, dir: bool) -> i32 {
     if is_cp(p) { // Control Panel has no stock icon id: its icon is control.exe's own
         let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
         unsafe { SHGetFileInfoW(w(&sys32("control.exe").to_string_lossy()).as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON) };
@@ -5182,7 +5213,7 @@ mod desk {
         if !layer_paint(dc, cb, fw, &boxes) { flat_paint(dc, &boxes); }
         // the labels go on top as GDI text: ClearType needs the device, not a 32 bpp bitmap
         let pal = ui::pal();
-        let (f_txt, f_dim): (HGDIOBJ, HGDIOBJ) = (ui::font(13, 600, ui::ui_face()) as _, ui::font(11, 400, ui::ui_face()) as _);
+        let (f_txt, f_dim): (HGDIOBJ, HGDIOBJ) = (ui::font(12, 400, ui::ui_face()) as _, ui::font(11, 400, ui::ui_face()) as _);
         SetBkMode(dc, TRANSPARENT as i32);
         for b in &boxes {
             if b.r.right <= cb.left || b.r.bottom <= cb.top || b.r.left >= cb.right || b.r.top >= cb.bottom { continue; }
@@ -5532,7 +5563,9 @@ mod desk {
         if mx <= 6 { x -= mx } else if g.cx - mx <= 6 { x += g.cx - mx }
         if my <= 6 { y -= my } else if g.cy - my <= 6 { y += g.cy - my }
         let up = fence_upad(y); // the strip the frame reaches above its cells, so its top can sit under the screen's edge
-        let (fw, fh) = (f.w * g.cx + pad, fence_box_h(g, f.h) + up); // the frame's own outer box, pad and up included
+        // the box as it is drawn *now*: rolled up it is only the title band, so a rolled up box can be brought right up
+        // under another one (and another one right up under it) instead of being held off by the height it would have open
+        let (fw, fh) = (f.w * g.cx + pad, fence_draw_h(g, &f) + up); // the frame's own outer box, pad and up included
 
         // the screen's own sides hold a box exactly like a neighbour does: same air, nothing clipped. The frame is drawn
         // pad to the left of the cells and inset inside them, and the list may rest the icons a bit off the cells (FOFF),
@@ -5550,7 +5583,10 @@ mod desk {
 
         let others: Vec<(i32, i32, i32, i32)> = FENCES.with(|v| v.borrow().iter().enumerate()
             .filter(|(k, _)| *k != i)
-            .map(|(_, o)| { let (ol, ot) = (o.x - pad, o.y - up); (ol, ot, ol + o.w * g.cx + pad, ot + fence_box_h(g, o.h) + up) })
+            .map(|(_, o)| { // drawn heights too: a neighbour that is rolled up takes only its title band
+                let (ol, ot) = (o.x - pad, o.y - fence_upad(o.y));
+                (ol, ot, ol + o.w * g.cx + pad, ot + fence_draw_h(g, o) + fence_upad(o.y))
+            })
             .collect());
 
         // a box that comes close to another one (or to the screen) sticks to it: edge to edge, or less the gap
@@ -5579,30 +5615,130 @@ mod desk {
         }
         if let Some((_, nx)) = bx { x = pin(nx); }
         if let Some((_, ny)) = by { y = (ny + up).max(0); } // back from the frame of the box to its cells
-
-        // never on top of another box: pushed out the short way, with the same gap (and pinned to the screen again, so a
-        // box at the edge slides along it instead of being shoved off it)
-        for _ in 0..8 {
-            let (l, t, r, b) = (x - pad, y - up, x - pad + fw, y - up + fh);
-            let hit = others.iter().copied().position(|(ol, ot, or, ob)|
-                l < or + gap - 1 && r > ol - gap + 1 && t < ob + gap - 1 && b > ot - gap + 1);
-            let Some(k) = hit else { break };
-            let (ol, ot, or, ob) = others[k];
-            let moves = [(ol - gap - r, 0), (or + gap - l, 0), (0, ot - gap - b), (0, ob + gap - t)];
-            let (dx, dy) = moves.into_iter().min_by_key(|(a, b)| a.abs() + b.abs()).unwrap_or((0, 0));
-            let before = (x, y);
-            x = pin((x + dx).max(0));
-            y = (y + dy).max(0);
-            if (x, y) == before { break; } // no way out: it is walled in on every side
-        }
         (x, y)
     }
+
+    /// Lets a box be dropped into the gap between two others: the one it lands on is pushed down (its own magnet chain
+    /// going with it) instead of the box being shoved out of the way. The box keeps the place it was dropped on, snapped
+    /// by `fence_settle`, and the pair it now makes keeps the same air as any magnet pair.
+    unsafe fn fence_insert(list: HWND, i: usize, gap: i32, pad: i32) {
+        let g = Grid::of(list);
+        for _ in 0..6 {
+            let Some(f) = FENCES.with(|v| v.borrow().get(i).cloned()) else { return };
+            let up = fence_upad(f.y);
+            let (l, t) = (f.x - pad, f.y - up);
+            let (r, b) = (l + f.w * g.cx + pad, t + fence_draw_h(&g, &f));
+            let hit = FENCES.with(|v| {
+                v.borrow().iter().enumerate()
+                    .filter(|(k, o)| *k != i)
+                    .map(|(k, o)| {
+                        let ou = fence_upad(o.y);
+                        (k, o.x - pad, o.y - ou, o.x - pad + o.w * g.cx + pad, o.y - ou + fence_draw_h(&g, o))
+                    })
+                    .find(|&(_, ol, ot, or, ob)| {
+                        l < or + gap - 1 && r > ol - gap + 1 && t < ob + gap - 1 && b > ot - gap + 1
+                    })
+            });
+            let Some((k, _ol, ot, _or, ob)) = hit else { break };
+            if ot >= t {
+                // it sits below the landed box: that one goes down by the air the drop is meant to leave, and the boxes
+                // magnetically under it ride along with the air they already had
+                let dy = b + gap - ot;
+                if dy <= 0 { break; }
+                let before = FENCES.with(|v| v.borrow().get(k).map(|o| fence_rect(list, &g, k, o)));
+                FENCES.with(|v| if let Some(o) = v.borrow_mut().get_mut(k) { o.y = (o.y + dy).max(0); });
+                if let Some(br) = before { fence_follow(list, k, dy, Some(br)); }
+            } else {
+                // it sits above: the landed box takes the slot under it instead of lapping over it
+                let ny = ob + gap + up;
+                if ny <= f.y { break; }
+                FENCES.with(|v| if let Some(o) = v.borrow_mut().get_mut(i) { o.y = (ny + up).max(0); });
+            }
+        }
+    }
+
+    /// A box lifted out of a magnet column leaves a hole the size of itself: the box that hung under it comes up into
+    /// that hole, so the column stays one magnet chain instead of a gap opening where the box used to stand. The air it
+    /// shows over whatever now stands above it is the air it had over the box that left. A box nudged a cell or two,
+    /// with its follower still under it, leaves the column as it was.
+    unsafe fn fence_compact(list: HWND, i: usize, old: &[RECT]) -> bool {
+        let g = Grid::of(list);
+        let air_max = FGAP.get().clamp(0, 20) + ui::sc(6); // the slack a hand-placed magnet pair is allowed
+        let Some(r0) = old.get(i).copied() else { return false };
+        // who hung right under the box that left, back when it still stood in the column
+        let mut child: Option<(i32, usize)> = None;
+        for (k, rk) in old.iter().enumerate() {
+            if k == i { continue; }
+            let across = rk.right.min(r0.right) - rk.left.max(r0.left);
+            if across < g.cx / 2 || rk.top < r0.top || rk.bottom <= r0.bottom { continue; }
+            let drop = rk.top - r0.bottom;
+            if drop < -(g.cy / 2) || drop > air_max { continue; }
+            if child.map_or(true, |(bd, _)| drop < bd) { child = Some((drop, k)); }
+        }
+        let Some((air_was, c)) = child else { return false };
+        let Some(rc) = FENCES.with(|v| v.borrow().get(c).map(|f| fence_rect(list, &g, c, f))) else { return false };
+        // the box that stood right over the one that left: the slot is put back the way that pair stood, so the child
+        // takes the slot of the box that left and shows over its new neighbour the air that pair showed
+        let mut up_air: Option<i32> = None;
+        for (k, rk) in old.iter().enumerate() {
+            if k == i || k == c { continue; }
+            let across = rk.right.min(r0.right) - rk.left.max(r0.left);
+            if across < g.cx / 2 || rk.bottom > r0.top + g.cy / 2 { continue; }
+            let gap = r0.top - rk.bottom;
+            if gap < -(g.cy / 2) || gap > air_max { continue; }
+            if up_air.map_or(true, |bg| gap < bg) { up_air = Some(gap); }
+        }
+        // what stands over it now: the box it followed when that one is still in the column, else the nearest one above
+        let n = FENCES.with(|v| v.borrow().len());
+        let mut above: Option<i32> = None;
+        for k in 0..n {
+            if k == c { continue; }
+            let Some(rk) = FENCES.with(|v| v.borrow().get(k).map(|f| fence_rect(list, &g, k, f))) else { continue };
+            let across = rc.right.min(rk.right) - rc.left.max(rk.left);
+            if across < g.cx / 2 || rk.bottom > rc.top + g.cy / 2 { continue; }
+            if above.map_or(true, |ab| rk.bottom > ab) { above = Some(rk.bottom); }
+        }
+        // nothing over it any more (the box that left was the top of the column): it takes that box's own place
+        let target = match above {
+            Some(ab) => ab + up_air.unwrap_or_else(|| air_was.max(0)),
+            None => r0.top,
+        };
+        // the hole is only filled when the box it hung under is gone: with it still over it the air is the air it always
+        // had, and nothing is brought up
+        let hole = rc.top - target;
+        if hole <= ui::sc(2) { return false; }
+        let before = rc;
+        let mut y = (FENCES.with(|v| v.borrow().get(c).map(|f| f.y)).unwrap_or(0) - hole).max(0);
+        // a box landing near the top edge reaches up under the bar and is drawn a little taller, so the answer is taken
+        // twice rather than assumed
+        for _ in 0..3 {
+            let r = FENCES.with(|v| v.borrow().get(c).map(|f| fence_rect(list, &g, c, &Fence { y, ..f.clone() })));
+            let Some(r) = r else { break };
+            if r.top == target { break; }
+            let ny = (y + target - r.top).max(0);
+            if ny == y { break; }
+            y = ny;
+        }
+        let dy = FENCES.with(|v| v.borrow().get(c).map(|f| y - f.y)).unwrap_or(0);
+        if dy >= 0 { return false; }
+        FENCES.with(|v| if let Some(f) = v.borrow_mut().get_mut(c) { f.y = y; });
+        // the boxes chained under it come along, keeping the air they show among themselves
+        fence_follow(list, c, dy, Some(before));
+        true
+    }
+
     unsafe fn fence_move(h: HWND, list: HWND, i: usize, from: (i32, i32)) {
         let g = Grid::of(list);
         let Some((x0, y0)) = FENCES.with(|v| v.borrow().get(i).map(|x| (x.x, x.y))) else { return };
         let Some(f0) = FENCES.with(|v| v.borrow().get(i).cloned()) else { return };
         let fw = FENW.get() as HWND;
         let base = fence_rect(list, &g, i, &f0);
+        // where every box stood before the press: a box that leaves a column takes the hole with it, and the box under
+        // it has to come up into that hole, so the column as it was has to be known
+        let before_all: Vec<RECT> = FENCES.with(|v| {
+            let b = v.borrow();
+            (0..b.len()).map(|k| fence_rect(list, &g, k, &b[k])).collect()
+        });
         let mut off = (0, 0);
         SetCapture(h);
         let mut m: MSG = std::mem::zeroed();
@@ -5663,12 +5799,23 @@ mod desk {
         // the box lands: only the two places it stood in change, so only those are painted — the rest of the desk keeps
         // the pixels it had (asking for the whole layer repainted every box for a box that moved)
         FENCES.with(|v| if let Some(x) = v.borrow_mut().get_mut(i) { x.x = (x0 + off.0).max(0); x.y = (y0 + off.1).max(0); });
+        // dropped into the gap between two boxes: the one it lands on goes down (its magnet chain with it), the box keeps
+        // the slot it was dropped on, and the pair keeps the same air every magnet pair has
+        let gap_px = FGAP.get().clamp(0, 20);
+        let gap = gap_px - ui::sc(3) * 2 - 1;
+        fence_insert(list, i, gap, fence_pad(&g));
+        // the column this box came out of closes up: the box that hung under it comes up into the hole it left
+        fence_compact(list, i, &before_all);
         fence_save();
         fences_fit(list); // the layer may now have to reach a part of the desk it did not cover
         // `now` (which is where the box lands) was worked out per mouse move; a press that never moved was skipped above
-        let land = RECT { left: base.left + off.0, top: base.top + off.1, right: base.right + off.0, bottom: base.bottom + off.1 };
+        let (nx, ny) = FENCES.with(|v| v.borrow().get(i).map(|f| (f.x, f.y))).unwrap_or((x0 + off.0, y0 + off.1));
+        let land = RECT { left: base.left + (nx - x0), top: base.top + (ny - y0), right: base.right + (nx - x0), bottom: base.bottom + (ny - y0) };
         fence_inv(base);
         fence_inv(land);
+        // a box that was pushed down took its chain with it: those boxes are somewhere else now, and the layer is one
+        // window — asking it for the whole of itself is the one cheap way to be sure no bar stays behind
+        fence_invalidate();
         relayout(list);
         InvalidateRect(list, ptr::null(), 1);
     }
@@ -6650,21 +6797,24 @@ unsafe fn desk_item(cd: &NMLVCUSTOMDRAW) -> LRESULT {
     }
     // the icon: the control's own picture for this row, in the box it reserved for it (a row the control has not asked
     // about yet has no system index: take it here, as the medium view does)
-    let art = ST.with(|c| {
+    let (art, ipath, idir) = ST.with(|c| {
         let mut st = c.try_borrow_mut().ok()?;
         let State { dir, rows, .. } = &mut *st;
         let r = rows.get_mut(usize::try_from(i).ok()?)?;
         if r.icon < 0 { r.icon = icon_of(&dir.join(&r.name), r.dir); }
-        Some(desktop_icon(r.icon))
-    }).unwrap_or(I_IMAGENONE);
+        Some((desktop_icon(r.icon), dir.join(&r.name), r.dir))
+    }).unwrap_or((I_IMAGENONE, PathBuf::new(), false));
     let himl = put(list, LVM_GETIMAGELIST, LVSIL_NORMAL as usize, 0) as isize;
     if himl != 0 && art >= 0 {
         let (mut iw, mut ih) = (0, 0);
         ImageList_GetIconSize(himl, &mut iw, &mut ih);
         let (x, y) = (ir.left + ((ir.right - ir.left) - iw) / 2, ir.top + ((ir.bottom - ir.top) - ih) / 2);
+        // the macOS theme's own picture for this kind of item, straight from the set: the desktop's list must not have to
+        // have learned the index first, and its cells are their own size
+        let painted = !ipath.as_os_str().is_empty() && icons::draw_path(dc, &ipath, idir, x, y, iw.max(ih));
         // the soft shadow the Dock's icons carry, under this one too: Settings › Personalization › icon shadow
-        if rustshell_common::style::dock_icon_shadow() { ui::icon_shadow(dc, himl, art, iw, ih, x, y); }
-        ImageList_Draw(himl, art, dc, x, y, ILD_TRANSPARENT);
+        if !painted && rustshell_common::style::dock_icon_shadow() { ui::icon_shadow(dc, himl, art, iw, ih, x, y); }
+        if !painted { ImageList_Draw(himl, art, dc, x, y, ILD_TRANSPARENT); }
     }
     if !old.is_null() { SelectObject(dc, old); }
     CDRF_SKIPDEFAULT as LRESULT
@@ -7168,6 +7318,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                                 it.iImage = if r.thumb >= 0 { r.thumb } else { I_IMAGENONE };
                             } else if it.mask & LVIF_IMAGE != 0 {
                                 if r.icon < 0 && !ns { r.icon = icon_of(&dir.join(&r.name), r.dir); } // a Network / Control Panel row brought its own
+                                // a row listed before the theme was known: let the set learn what its index means
+                                if !ns && icons::on() { icons::learn_path(r.icon, &dir.join(&r.name), r.dir); }
                                 it.iImage = if desk() { desktop_icon(r.icon) } else { r.icon };
                             }
                         });

@@ -4,6 +4,43 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2027-01-01 — v0.14.0: a set of icons of its own, and a desk that keeps its columns shut
+
+**The macOS look gets a set of drawn icons.** Twelve of them — this PC, Control Panel, Recycle Bin (empty and full),
+Network, a folder, a text file, an image, an archive, Notepad, the calculator and the terminal — are built into
+`rust-explorer` as multi-size `.ico` data (16, 32, 48 and 128 px per file, the small three as 32-bit DIB so the shell's own
+image lists take them, the largest as PNG). They are handed to the shell's image lists **in place** (`icons.rs`): the
+`IImageList` that `SHGetImageList` returns has no binding in `windows` or `windows-sys`, so the module calls its vtable
+directly (`Add` at slot 3, `ReplaceIcon` at 4) and writes the new icon back into the shell's own list, which is what makes
+the icon views, the nav tree and the shell's folders all show it without a wrapper anywhere. The desktop and the This PC page
+additionally draw straight from the module by path (`icons::draw_path`), because the row's learned index arrives too late
+there. Only the macOS style asks for them: under any other style `icons::on()` is false and every call falls back to the
+system icon, so nothing changes for the other looks. Known residue: switching styles while the shell runs patches the list of
+a window that is already open, so a running shell shows the old icons until it restarts; and a row inside the Recycle Bin's
+own list keeps the system's small icon (only the window's header carries the new bin).
+
+**A row of drives in This PC is a third tighter.** The card was 96 px tall with 78 px of content, and the 19 px of slack
+under every drive read as a gap between them; the row is 91 px now, so the same 1/3 of the slack is gone and the cards sit
+on each other the way the shell's own do.
+
+**A rolled-up box could not be dragged onto another one.** `fence_settle` measured the box and its neighbours with
+`fence_box_h`, the height they have when open. A rolled-up box is a title band, so it was looking for a place under a frame
+several times its own height and shoved itself off the very neighbour it was aiming at. Both sides are measured with
+`fence_draw_h` and each neighbour with its own `fence_upad` now, so a rolled-up box lands under another rolled-up box with
+exactly the air the pair shows.
+
+**Dropped between two boxes, the lower one moves down instead of the drop lapping over it** (`fence_insert`). The push-out
+loop that used to shove the dropped box off any box it touched is gone; the box keeps the slot it was dropped on, and the
+box under it moves down by the air a magnet pair leaves, taking its own chain with it.
+
+**A box lifted out of a column closes the column** (`fence_compact`). Every press snapshots all the boxes; on the drop the
+box that hung under the one that left comes up into its slot — to the air that pair showed, or to the screen's top edge when
+the box that left was the head of the column — and the chain under it rides along, so a column of three dragged apart reads
+as a column of two plus the one that left instead of a hole.
+
+**The box titles are drawn plainer.** 12 px at weight 400 instead of 13 px at 600: the bold title read heavier than the
+count beside it and than everything else on the desk.
+
 ## 2027-01-01 — v0.13.9: a stick in the tray, a stick beside the trash, and a desk that finds its screen
 
 **The bar shows the hot-plug icon.** Explorer's own "Safely Remove Hardware" icon is registered with whichever

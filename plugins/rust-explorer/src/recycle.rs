@@ -472,10 +472,15 @@ unsafe fn paint(h: HWND) {
     let tile = rc(ui::sc(20), ui::sc(24), ui::sc(20) + ui::sc(44), ui::sc(68));
     ui::fill(dc, tile, mix(pal.bg, pal.text, 0.07), ui::sc(12));
     if BIG_ICON.get() == 0 {
-        let mut si: SHSTOCKICONINFO = std::mem::zeroed();
-        si.cbSize = size_of::<SHSTOCKICONINFO>() as u32;
-        let id = if count() > 0 { SIID_RECYCLERFULL } else { SIID_RECYCLER };
-        if SHGetStockIconInfo(id, SHGSI_ICON | SHGSI_LARGEICON, &mut si) >= 0 { BIG_ICON.set(si.hIcon as isize); }
+        // the macOS theme's own bin first: a full one and an empty one are two pictures there too
+        let key = if count() > 0 { "trash-full" } else { "trash" };
+        if let Some(h) = crate::icons::copy_icon(key, ui::sc(32)) { BIG_ICON.set(h as isize); }
+        if BIG_ICON.get() == 0 {
+            let mut si: SHSTOCKICONINFO = std::mem::zeroed();
+            si.cbSize = size_of::<SHSTOCKICONINFO>() as u32;
+            let id = if count() > 0 { SIID_RECYCLERFULL } else { SIID_RECYCLER };
+            if SHGetStockIconInfo(id, SHGSI_ICON | SHGSI_LARGEICON, &mut si) >= 0 { BIG_ICON.set(si.hIcon as isize); }
+        }
     }
     let isz = ui::sc(32);
     DrawIconEx(dc, tile.left + (ui::sc(44) - isz) / 2, tile.top + (ui::sc(44) - isz) / 2, BIG_ICON.get() as HICON, isz, isz, 0, ptr::null_mut(), DI_NORMAL);

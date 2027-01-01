@@ -2080,6 +2080,7 @@ unsafe fn nav_icon_index(p: &Path) -> i32 {
     let s = p.to_string_lossy();
     let ok = SHGetFileInfoW(w(&s).as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON);
     let idx = if ok != 0 { fi.iIcon } else { -1 };
+    crate::icons::learn_path(idx, p, true); // every pane row is a folder: the macOS set learns the shell's folder index here
     if idx >= 0 { NAVICON.with_borrow_mut(|m| { m.insert(p.to_path_buf(), idx); }); }
     idx
 }
