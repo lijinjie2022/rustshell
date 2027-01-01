@@ -3221,6 +3221,21 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     _ => HTCLIENT as LRESULT,
                 }
             }
+            // The caption strip belongs to the client (see nc_paint), and under a caption the window paints itself the
+            // system's own tracking of a caption-button press does not turn into a command: a press on the close button
+            // worked, a press on the other two did nothing at all. So the three buttons are answered here with what the
+            // system would have sent, and the press asks for it at once — there is no press-then-slide-off cancellation,
+            // which is what a band drawn this way reads as anyway. A double click asks twice, so maximise then restore,
+            // exactly as Windows does on the middle button.
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if rustshell_common::style::dark_macos() => {
+                match wp as u32 {
+                    HTMINBUTTON => drop(ShowWindow(hwnd, SW_MINIMIZE)),
+                    HTMAXBUTTON => drop(ShowWindow(hwnd, if IsZoomed(hwnd) != 0 { SW_RESTORE } else { SW_MAXIMIZE })),
+                    HTCLOSE => drop(PostMessageW(hwnd, WM_SYSCOMMAND, SC_CLOSE as usize, 0)),
+                    _ => return DefWindowProcW(hwnd, msg, wp, lp), // the caption body: dragging, snapping, the system's
+                }
+                0
+            }
             // the caption is client area, so its hover arrives as NC movement (the hit test above says HTCAPTION there)
             WM_NCMOUSEMOVE | WM_NCMOUSELEAVE if rustshell_common::style::dark_macos() => {
                 let under = if msg == WM_NCMOUSEMOVE {

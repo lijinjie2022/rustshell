@@ -4,6 +4,20 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2027-01-01 — v0.15.2: minimise and maximise on the settings window's own caption
+
+**The two caption buttons that did nothing now ask for their command themselves** (`rust-settings`, the window procedure).
+The caption strip of the settings window is painted inside the client (see the note above `nc_size`), and the hit test
+answers `HTMINBUTTON`, `HTMAXBUTTON` and `HTCLOSE` for the three buttons. Under a caption the window paints itself the
+system's tracking of such a press never turns into a command: a press on close happened to work, a press on the two others
+did nothing at all — the window did not move, did not grow, did not shrink. `WM_NCLBUTTONDOWN` and `WM_NCLBUTTONDBLCLK`
+are answered in the window procedure now, with what the system would have sent: `HTMINBUTTON` asks for `SW_MINIMIZE`,
+`HTMAXBUTTON` asks for `SW_MAXIMIZE` or — when the window is already zoomed — `SW_RESTORE`, and `HTCLOSE` keeps posting
+`SC_CLOSE` so the close still runs the ordinary path. A double click on the middle button asks twice, so maximise then
+restore, as Windows does. Every other hit code (the caption body, the four edges) still goes to `DefWindowProc`, so
+dragging, double-click-to-maximise, snapping and the resize frame stay the system's. The press acts at once: there is no
+press-then-slide-off cancellation, which is what a band drawn this way reads as anyway.
+
 ## 2027-01-01 — v0.15.1: a box that changes height carries the ones under it
 
 **Changing a box's height carries the boxes under it** (`fence_resize`). Rolling a box up and opening it again already
