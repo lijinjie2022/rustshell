@@ -91,6 +91,13 @@ if (Test-Path $cer) {
 }
 $zip = Join-Path $dir "RustShell-$Version-win64.zip"
 Compress-Archive -Path "$dist\*" -DestinationPath $zip -CompressionLevel Optimal -Force
+# the desk's own pictures ride along as release assets: screenshots\ in the repository is the only place they are kept,
+# and a release that shows what changed reads better than one that only describes it
+$shots = Join-Path $root 'screenshots'
+if (Test-Path $shots) {
+    $tagged = Get-ChildItem $shots -Filter '*.png' -File | Where-Object { $_.BaseName -like '????-??-??-*' }
+    foreach ($s in $tagged) { Copy-Item $s.FullName (Join-Path $dir $s.Name) -Force }
+}
 $assets = @(Get-ChildItem $dir -File | ForEach-Object FullName)
 & "$PSScriptRoot\publish.ps1" -Message "Release $Version"
 git tag $Version

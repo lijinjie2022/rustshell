@@ -3966,6 +3966,11 @@ mod desk {
         static FDASH: Cell<isize> = const { Cell::new(0) };
         static FOFF: Cell<(i32, i32)> = const { Cell::new((0, 0)) }; // where the icons really ended up, against their cells
         static FSEL: Cell<usize> = const { Cell::new(usize::MAX) }; // the box the last click landed in (MAX = none)
+        // the boxes a ctrl click added to the one under the pointer: they are painted as selected and carried together,
+        // so a row of boxes can be put somewhere else without dragging each one on its own
+        static FMULT: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+        // the edges the dashed outline draws, in its own client pixels: a carried group shows one outline per box
+        static FDASHR: RefCell<Vec<RECT>> = const { RefCell::new(Vec::new()) };
         // the box under the mouse: (index, dx, dy, dw, dh, mode) — 1 = dragged, 2 = resized, 0 = no drag.
         // While a box moves only it is repainted; its icons take their new cells when the button comes up.
         static FDRAG: Cell<(usize, i32, i32, i32, i32, u8)> = const { Cell::new((usize::MAX, 0, 0, 0, 0, 0)) };
@@ -4677,23 +4682,43 @@ mod desk {
         let bg = CreateSolidBrush(KEY);
         FillRect(dc, &cr, bg);
         DeleteObject(bg as _);
-        // the window is exactly the rectangle it stands on, so the dashes run along its own edges
-        fence_dash(dc, RECT { left: 0, top: 0, right: cr.right, bottom: cr.bottom });
+        // the window stands on the union of the boxes carried, so the dashes run along their own edges
+        let rects = FDASHR.with(|v| v.borrow().clone());
+        if rects.is_empty() {
+            fence_dash(dc, RECT { left: 0, top: 0, right: cr.right, bottom: cr.bottom });
+        } else {
+            for r in rects { fence_dash(dc, r); }
+        }
     }
 
-    /// Stands the outline on `r` — the icon area's own pixels, the place the box would settle — or takes it off screen.
-    fn dash_show(r: RECT) {
+    /// Stands the outline on the union of `rs` — the icon area's own pixels, the places the boxes would settle — with one
+    /// dashed edge around each of them; an empty list takes it off the screen.
+    fn dash_show(rs: &[RECT]) {
         let dw = FDASH.get() as HWND;
-        if dw.is_null() { return; }
-        let (w, h) = ((r.right - r.left).max(1), (r.bottom - r.top).max(1));
+        if dw.is_null() || rs.is_empty() { return; }
+        let mut u = rs[0];
+        for r in &rs[1..] {
+            u = RECT { left: u.left.min(r.left), top: u.top.min(r.top), right: u.right.max(r.right), bottom: u.bottom.max(r.bottom) };
+        }
+        let (w, h) = ((u.right - u.left).max(1), (u.bottom - u.top).max(1));
+        let local: Vec<RECT> = rs.iter()
+            .map(|r| RECT { left: r.left - u.left, top: r.top - u.top, right: r.right - u.left, bottom: r.bottom - u.top })
+            .collect();
+        let same = FDASHR.with(|v| {
+            let b = v.borrow();
+            b.len() == local.len() && b.iter().zip(local.iter())
+                .all(|(a, c)| a.left == c.left && a.top == c.top && a.right == c.right && a.bottom == c.bottom)
+        });
+        FDASHR.with(|v| *v.borrow_mut() = local);
         let mut cr: RECT = unsafe { std::mem::zeroed() };
-        let same = unsafe { GetClientRect(dw, &mut cr) } != 0 && (cr.right, cr.bottom) == (w, h);
+        let sized = unsafe { GetClientRect(dw, &mut cr) } != 0 && (cr.right, cr.bottom) == (w, h);
         unsafe {
-            if same {
-                // the common case by far: the box kept its size, so the dashes stay as they were and the window just goes
-                SetWindowPos(dw, HWND_TOP, r.left, r.top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            if same && sized {
+                // the common case by far: the boxes kept their size and their places against each other, so the dashes
+                // stay as they were and the window just goes
+                SetWindowPos(dw, HWND_TOP, u.left, u.top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
             } else {
-                SetWindowPos(dw, HWND_TOP, r.left, r.top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                SetWindowPos(dw, HWND_TOP, u.left, u.top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
                 InvalidateRect(dw, ptr::null(), 1);
             }
         }
@@ -5117,17 +5142,49 @@ mod desk {
         let was = FSEL.get();
         if was == i { return; }
         FSEL.set(i);
+        for k in [was, i] { fence_touch(k); }
+    }
+
+    /// Paints one box again — the accent it wears when it is the selected one changes, and so does the frame it shares
+    /// with a carried group. Only its own outline goes out; asking for the whole layer was a full-screen repaint on every
+    /// click, and the other boxes blinked while it went.
+    fn fence_touch(k: usize) {
+        if k == usize::MAX { return; }
         let fw = FENW.get() as HWND;
         let list = ST.with_borrow(|st| st.list);
         if fw.is_null() || list.is_null() { return; }
         let g = Grid::of(list);
-        for k in [was, i] {
-            if k == usize::MAX { continue; }
-            let Some(r) = FENCES.with(|v| v.borrow().get(k).map(|f| fence_rect(list, &g, k, f))) else { continue };
-            // the frame's own edge and the corner tick reach a pixel or two outside the box's cells
-            let u = RECT { left: r.left - 4, top: r.top - 4, right: r.right + 4, bottom: r.bottom + 4 };
-            fence_inv(u);
-        }
+        let Some(r) = FENCES.with(|v| v.borrow().get(k).map(|f| fence_rect(list, &g, k, f))) else { return };
+        // the frame's own edge and the corner tick reach a pixel or two outside the box's cells
+        fence_inv(RECT { left: r.left - 4, top: r.top - 4, right: r.right + 4, bottom: r.bottom + 4 });
+    }
+
+    /// The boxes a ctrl click added: they wear the selected look and are carried together.
+    fn fence_mult() -> Vec<usize> { FMULT.with(|v| v.borrow().clone()) }
+
+    fn fence_mult_has(i: usize) -> bool { FMULT.with(|v| v.borrow().contains(&i)) }
+
+    fn fence_mult_clear() {
+        let ids = FMULT.with(|v| std::mem::take(&mut *v.borrow_mut()));
+        for k in ids { fence_touch(k); }
+    }
+
+    /// A ctrl click on a box adds it to the carried set, or takes it out again.
+    fn fence_mult_toggle(i: usize) {
+        FMULT.with(|v| {
+            let mut b = v.borrow_mut();
+            match b.iter().position(|&k| k == i) {
+                Some(p) => { b.remove(p); }
+                None => b.push(i),
+            }
+        });
+        fence_touch(i);
+    }
+
+    /// The boxes a drag of `i` carries: the whole set when `i` is in it, else the one box.
+    fn fence_group(i: usize) -> Vec<usize> {
+        let ids = fence_mult();
+        if ids.contains(&i) && ids.len() > 1 { ids } else { vec![i] }
     }
 
     /// The boxes: a hairline frame and a tinted title bar, the body left see-through so the icons inside stay readable.
@@ -5179,6 +5236,8 @@ mod desk {
         if list.is_null() || !FLOADED.get() { return; }
         let g = Grid::of(list);
         let sel = FSEL.get();
+        // a ctrl click collects boxes: each of them wears the accent, not just the one the click landed in
+        let multi = fence_mult();
         let gap = ui::sc(3);
         let band = fence_band(&g);
         // where the control puts an icon's own box against the cell that icon was told to stand in: a slot drawn on the
@@ -5204,7 +5263,7 @@ mod desk {
                 rows,
                 scroll: x.scroll,
                 fold: x.fold,
-                on: k == sel,
+                on: k == sel || multi.contains(&k),
                 hole,
             });
         });
@@ -5501,8 +5560,24 @@ mod desk {
             WM_PAINT => { let mut ps: PAINTSTRUCT = std::mem::zeroed(); let dc = BeginPaint(h, &mut ps); fence_paint(dc); EndPaint(h, &ps); 0 }
             WM_LBUTTONDOWN => {
                 let p = desk_pt(lp);
-                // whichever part of a box is pressed, the box becomes the selected one
-                if let Some(i) = fence_at(list, p, false) { fence_select(i); } else { fence_select(usize::MAX); }
+                // ctrl + a click collects boxes instead of pressing one: each click adds the box under the pointer to the
+                // set (or takes it out), and a drag of any of them then carries the whole set
+                if GetKeyState(VK_CONTROL as i32) < 0 {
+                    if let Some(i) = fence_at(list, p, false) {
+                        fence_select(i);
+                        fence_mult_toggle(i);
+                        return 0;
+                    }
+                }
+                // whichever part of a box is pressed, the box becomes the selected one; a press on a box outside the set
+                // (or on the desk) leaves the set behind
+                if let Some(i) = fence_at(list, p, false) {
+                    fence_select(i);
+                    if !fence_mult_has(i) { fence_mult_clear(); }
+                } else {
+                    fence_select(usize::MAX);
+                    fence_mult_clear();
+                }
                 if let Some((i, bt, bb)) = fence_bar(list, p) {
                     fence_bar_drag(h, list, i, bt, bb, p.1);
                 } else if let Some(i) = fence_grip(list, p) {
@@ -5739,6 +5814,10 @@ mod desk {
             let b = v.borrow();
             (0..b.len()).map(|k| fence_rect(list, &g, k, &b[k])).collect()
         });
+        // a set collected with ctrl travels as one: every box in it takes the same step, so the air between them stays
+        // exactly as the user left it
+        let group = fence_group(i);
+        let many = group.len() > 1;
         let mut off = (0, 0);
         SetCapture(h);
         let mut m: MSG = std::mem::zeroed();
@@ -5765,7 +5844,12 @@ mod desk {
                     // the outline stands in a window of its own, so a move costs a move: the boxes' layer is not asked to
                     // paint, and the desk does not blink the way it did when the outline was drawn in it
                     if FDASH.get() != 0 {
-                        dash_show(now);
+                        // one dashed edge per carried box, so the whole set is seen going where it will land
+                        let rects: Vec<RECT> = group.iter().map(|&k| {
+                            let r = before_all.get(k).copied().unwrap_or(base);
+                            RECT { left: r.left + d.0, top: r.top + d.1, right: r.right + d.0, bottom: r.bottom + d.1 }
+                        }).collect();
+                        dash_show(&rects);
                     } else {
                         // no outline window: fall back to the layer, which repaints all of itself
                         let u = match was {
@@ -5796,6 +5880,22 @@ mod desk {
         // where they were, so the full relayout and the two whole-window repaints at the end of a drag are skipped.
         // A plain click used to cost that, and the other boxes blinked while the desk was painted again
         if off == (0, 0) { return; }
+        // a set carried by one of its boxes lands rigidly: nothing is pushed aside and no column is closed, because every
+        // box in it simply stood somewhere else a moment later
+        if many {
+            FENCES.with(|v| {
+                let mut b = v.borrow_mut();
+                for &k in &group {
+                    if let Some(f) = b.get_mut(k) { f.x = (f.x + off.0).max(0); f.y = (f.y + off.1).max(0); }
+                }
+            });
+            fence_save();
+            fences_fit(list);
+            fence_invalidate();
+            relayout(list);
+            InvalidateRect(list, ptr::null(), 1);
+            return;
+        }
         // the box lands: only the two places it stood in change, so only those are painted — the rest of the desk keeps
         // the pixels it had (asking for the whole layer repainted every box for a box that moved)
         FENCES.with(|v| if let Some(x) = v.borrow_mut().get_mut(i) { x.x = (x0 + off.0).max(0); x.y = (y0 + off.1).max(0); });
@@ -5957,6 +6057,7 @@ mod desk {
                 let (x, y) = (x - x % g.cx, y - y % g.cy);
                 FENCES.with(|v| v.borrow_mut().push(Fence { name: "新分组".into(), x, y, w: 3, h: 3, op: 40, fold: false, items: vec![], scroll: 0 }));
                 FSEL.set(FENCES.with(|v| v.borrow().len() - 1));
+                FMULT.with(|v| v.borrow_mut().clear()); // the indexes moved: a collected set would point at other boxes
                 fence_save();
             }
             61 => fence_classify(&fence_names(), list),
@@ -5979,6 +6080,7 @@ mod desk {
                 if let Some(i) = target {
                     FENCES.with(|v| { v.borrow_mut().remove(i); });
                     FSEL.set(usize::MAX);
+                    FMULT.with(|v| v.borrow_mut().clear()); // the indexes moved
                     fence_save();
                 }
             }
@@ -6245,6 +6347,7 @@ mod desk {
                 let n = FENCES.with(|v| v.borrow().len());
                 if i < n { FENCES.with(|v| { v.borrow_mut().remove(i); }); }
                 FSEL.set(usize::MAX);
+                FMULT.with(|v| v.borrow_mut().clear()); // the indexes moved
                 fence_save();
                 relayout(list);
                 InvalidateRect(list, ptr::null(), 1);
@@ -6347,9 +6450,16 @@ mod desk {
             WM_LBUTTONDOWN => {
                 let p = pt_of(lp);
                 if let Some((i, bt, bb)) = fence_bar(h, p) { fence_select(i); fence_bar_drag(GetParent(h), h, i, bt, bb, p.1); return 0; }
-                // a click on a box makes it the selected one: the frame and its title take the theme accent
-                if let Some(i) = fence_at(h, p, false) { fence_select(i); }
-                else { fence_select(usize::MAX); }
+                // a click on a box makes it the selected one: the frame and its title take the theme accent. A click
+                // anywhere else is a click on the desk itself, and the desk carries nothing: the box it landed in goes
+                // and the set ctrl clicks collected goes with it
+                if let Some(i) = fence_at(h, p, false) {
+                    fence_select(i);
+                    if !fence_mult_has(i) { fence_mult_clear(); }
+                } else {
+                    fence_select(usize::MAX);
+                    fence_mult_clear();
+                }
                 if let Some(i) = fence_at(h, p, true) { fence_move(h, h, i, p); return 0; }
             }
             WM_LBUTTONDBLCLK => {
@@ -6365,6 +6475,7 @@ mod desk {
                     return 0;
                 }
                 fence_select(usize::MAX);
+                fence_mult_clear();
             }
             _ => {}
         }

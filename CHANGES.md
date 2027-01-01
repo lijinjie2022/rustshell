@@ -4,6 +4,30 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2027-01-01 — v0.15.0: several boxes under one hand, and pictures with the release
+
+**Ctrl and a click puts another box in the set.** A plain press still picks the one box under the pointer (`FSEL`), and the
+menus and the settings plate still act on that one; a press with Ctrl held adds the box under the pointer to the set a click
+started and paints it selected (`FMULT`), so a column of boxes can be collected without dragging anything. The press that
+adds a box adds only — the set is carried by a later press, which is what makes "select these three, then move them" read as
+one gesture. A box in the set is painted with the same accent as the single selection, so what will travel is visible before
+the button goes down.
+
+**A set travels rigidly: every box in it takes the same step** (`fence_move`). The dashed outline is drawn once per box
+(`dash_show` takes the list of places, and `FDASHR` holds the edges in the outline window's own pixels), so a tall open box
+and a rolled-up one under it show their own landing places rather than one box of the wrong height. On the drop every member
+is offset by the same amount and nothing is pushed aside and no column is closed — a set that is put down somewhere else
+simply stood somewhere else a moment later, and the air between its boxes is exactly the air the user left.
+
+**Letting go of the set** (the desktop's icon list, and the frame window): a click on an empty part of the desk clears both
+the box and the set; a right click there clears it too; and a press on a box that is not in the set drops the set and takes
+that one box instead. Deleting a box and making a new one clear the set as well, because a set of indices stops meaning
+anything once the list it indexes has changed.
+
+**The release carries pictures of the desk itself.** `screenshots\` holds them under dated names, and `release.ps1` copies
+every `YYYY-MM-DD-*.png` from there into the asset folder, so GitHub and the GitCode mirror both get them next to the exe,
+the zip and the manifest.
+
 ## 2027-01-01 — v0.14.0: a set of icons of its own, and a desk that keeps its columns shut
 
 **The macOS look gets a set of drawn icons.** Twelve of them — this PC, Control Panel, Recycle Bin (empty and full),
