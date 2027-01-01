@@ -5956,10 +5956,27 @@ mod desk {
         // rows from the dragged height, against the same rule fence_box_h uses (its own bottom gap)
         let hh = ((((h0 + d.1).max(fence_box_h(&g, 2)) - fence_toff(&g) - ui::sc(3)) as f32 / g.cy as f32).round() as i32) + 1;
         FENCES.with(|v| if let Some(x) = v.borrow_mut().get_mut(i) { x.w = w.clamp(2, 12); x.h = hh.clamp(2, 24); });
+        // a box made taller takes the ground under it, and the ones snapped below have to give it up: the column rides
+        // by the rows the box gained or lost, each pair keeping the air it shows, so a magnet chain stays edge to edge
+        // instead of the first box under it being covered or a hole opening where its rows went
+        let was = fence_draw_h(&g, &f0);
+        let now = FENCES.with(|v| v.borrow().get(i).map(|f| fence_draw_h(&g, f))).unwrap_or(was);
+        let rode = fence_follow(list, i, now - was, Some(base));
         fence_save();
         relayout(list);
         InvalidateRect(list, ptr::null(), 1);
         fence_invalidate();
+        // the ground the box and the column covered before and after goes back to the wallpaper
+        let after = FENCES.with(|v| v.borrow().get(i).map(|f| fence_rect(list, &g, i, f))).unwrap_or(base);
+        let mut u = RECT {
+            left: base.left.min(after.left), top: base.top.min(after.top),
+            right: base.right.max(after.right), bottom: base.bottom.max(after.bottom),
+        };
+        if let Some(r) = rode {
+            u = RECT { left: u.left.min(r.left), top: u.top.min(r.top), right: u.right.max(r.right), bottom: u.bottom.max(r.bottom) };
+        }
+        let m = ui::sc(8);
+        fence_backdrop(list, RECT { left: u.left - m, top: u.top - m, right: u.right + m, bottom: u.bottom + m });
     }
 
     /// Rename box: Enter keeps the name, Esc drops it.

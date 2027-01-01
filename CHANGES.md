@@ -4,6 +4,22 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2027-01-01 — v0.15.1: a box that changes height carries the ones under it
+
+**Changing a box's height carries the boxes under it** (`fence_resize`). Rolling a box up and opening it again already
+pushed and pulled the chain below (`fence_fold`, `fence_follow`), but the corner grip that makes an open box taller or
+shorter only wrote the new height and stopped there, so the rows it gained were laid over the boxes underneath: air that
+had been left as a magnet pair became an overlap. The resize measures the box before the drag (`fence_draw_h`), measures it
+after, and hands the difference to the same `fence_follow` the fold uses, so every box below — and its own chain — takes
+that step and each pair keeps the air it shows. A box pulled one row taller pushes four rolled-up boxes down 80 px with
+every gap untouched (355/385/415/448 → 435/465/495/528), and a box pulled back takes them up again. The wallpaper under
+the drag is repainted over the union of the old and the new rectangle (`fence_backdrop`), so the rows gained or given up
+leave no smear.
+
+**The release keeps the old pictures and adds two.** `screenshots\` still holds the six from v0.15.0, and gains
+`2027-01-01-resize-before.png` and `2027-01-01-resize-after.png`: the same column with the open box at five rows and then
+at six, so the table of boxes below can be seen stepping down with the air between them unchanged.
+
 ## 2027-01-01 — v0.15.0: several boxes under one hand, and pictures with the release
 
 **Ctrl and a click puts another box in the set.** A plain press still picks the one box under the pointer (`FSEL`), and the
