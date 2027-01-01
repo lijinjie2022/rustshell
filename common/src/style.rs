@@ -981,6 +981,199 @@ pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     ch(0) | ch(8) << 8 | ch(16) << 16
 }
 
+/// The face of a row under the pointer: the palette's surface tinted with the accent. One recipe for the whole shell, so a
+/// menu item, a flyout row and a selected desktop box read as the same material instead of three unrelated greys.
+pub fn hover_face() -> u32 {
+    mix(pal().bg, pal().accent, 0.34)
+}
+
+/// The hairline around that face: the accent itself, the colour a selected desktop box is outlined in.
+pub fn hover_edge() -> u32 {
+    pal().accent
+}
+
+/// The corner diameter of a row's chip: a lozenge, `min(height, width)` — the shape a rolled-up desktop box wears, so the
+/// highlights of the shell are one shape. A square look keeps its square rows.
+pub fn hover_round(r: windows_sys::Win32::Foundation::RECT) -> i32 {
+    if style().square() {
+        return 0;
+    }
+    (r.bottom - r.top).min(r.right - r.left).max(2)
+}
+
+/// Fills `r` in `c` with round corners of diameter `rad`, anti-aliased through GDI+, which the programs start for the
+/// shapes they draw already. `rad` 0 fills a plain rectangle.
+pub unsafe fn round_fill(dc: windows_sys::Win32::Graphics::Gdi::HDC, r: windows_sys::Win32::Foundation::RECT, c: u32, rad: i32) {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    use windows_sys::Win32::Graphics::GdiPlus::*;
+    let (wd, ht) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+    if wd <= 0.0 || ht <= 0.0 {
+        return;
+    }
+    let mut g: *mut GpGraphics = std::ptr::null_mut();
+    if rad <= 0 || GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
+        let b = CreateSolidBrush(c);
+        if rad <= 0 {
+            FillRect(dc, &r, b);
+        } else {
+            let (ob, op) = (SelectObject(dc, b), SelectObject(dc, GetStockObject(NULL_PEN)));
+            RoundRect(dc, r.left, r.top, r.right + 1, r.bottom + 1, rad, rad);
+            SelectObject(dc, ob);
+            SelectObject(dc, op);
+        }
+        DeleteObject(b);
+        return;
+    }
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+    let (x, y, d) = (r.left as f32, r.top as f32, (rad as f32).min(wd).min(ht));
+    let mut path: *mut GpPath = std::ptr::null_mut();
+    GdipCreatePath(FillModeAlternate, &mut path);
+    GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
+    GdipAddPathArc(path, x + wd - d, y, d, d, 270.0, 90.0);
+    GdipAddPathArc(path, x + wd - d, y + ht - d, d, d, 0.0, 90.0);
+    GdipAddPathArc(path, x, y + ht - d, d, d, 90.0, 90.0);
+    GdipClosePathFigure(path);
+    let mut br: *mut GpSolidFill = std::ptr::null_mut();
+    GdipCreateSolidFill(0xFF00_0000 | (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255), &mut br); // COLORREF -> ARGB
+    GdipFillPath(g, br as *mut GpBrush, path);
+    GdipDeleteBrush(br as *mut GpBrush);
+    GdipDeletePath(path);
+    GdipDeleteGraphics(g);
+}
+
+/// Paints the chip under a hovered row at `r`: the hairline first, then the face one pixel inside it, so the accent shows as
+/// an outline around the tint and both edges are the same anti-aliased arc.
+pub unsafe fn hover_chip(dc: windows_sys::Win32::Graphics::Gdi::HDC, r: windows_sys::Win32::Foundation::RECT) {
+    if r.right - r.left < 6 || r.bottom - r.top < 6 {
+        return;
+    }
+    let rad = hover_round(r);
+    round_fill(dc, r, hover_edge(), rad);
+    let inner = windows_sys::Win32::Foundation::RECT { left: r.left + 1, top: r.top + 1, right: r.right - 1, bottom: r.bottom - 1 };
+    round_fill(dc, inner, hover_face(), (rad - 2).max(2));
+}
+
+/// What the screen showed behind a popup just before the popup appeared.
+///
+/// A window region can only cut whole pixels and Windows 10 rounds no popup for us, so a card shaped by a region comes out
+/// as a staircase. Blending the card's own hairline into these pixels instead gives the arc its in-between values, and a
+/// pixel that ends up fully outside the card is the desktop itself, so the region's own steps vanish into it.
+pub struct Shot {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    bits: *mut u32,
+    dib: windows_sys::Win32::Graphics::Gdi::HBITMAP,
+    dc: windows_sys::Win32::Graphics::Gdi::HDC,
+    old: windows_sys::Win32::Graphics::Gdi::HGDIOBJ,
+}
+
+impl Shot {
+    /// Grabs the screen under `r` (screen coordinates). `None` when the bitmap cannot be made.
+    pub unsafe fn take(r: windows_sys::Win32::Foundation::RECT) -> Option<Shot> {
+        use windows_sys::Win32::Graphics::Gdi::*;
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let sdc = GetDC(std::ptr::null_mut());
+        if sdc.is_null() {
+            return None;
+        }
+        let dc = CreateCompatibleDC(sdc);
+        let mut bi: BITMAPINFO = std::mem::zeroed();
+        bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        bi.bmiHeader.biWidth = w;
+        bi.bmiHeader.biHeight = -h; // top-down: row 0 is the top of the rectangle
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB as u32;
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let dib = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        if dib.is_null() || bits.is_null() {
+            ReleaseDC(std::ptr::null_mut(), sdc);
+            DeleteDC(dc);
+            return None;
+        }
+        let old = SelectObject(dc, dib as _);
+        BitBlt(dc, 0, 0, w, h, sdc, r.left, r.top, SRCCOPY);
+        ReleaseDC(std::ptr::null_mut(), sdc);
+        Some(Shot { x: r.left, y: r.top, w, h, bits: bits as *mut u32, dib, dc, old })
+    }
+
+    /// The pixel at a screen point, in the palette's `0x00BBGGRR` order. A point outside the shot gives the nearest edge
+    /// pixel, so a card hanging off the screen still fades into something rather than into black.
+    pub fn at(&self, sx: i32, sy: i32) -> u32 {
+        let (x, y) = ((sx - self.x).clamp(0, self.w - 1), (sy - self.y).clamp(0, self.h - 1));
+        let p = unsafe { *self.bits.add((y * self.w + x) as usize) };
+        (p & 0xFF) << 16 | (p & 0xFF00) | (p >> 16 & 0xFF) // the DIB holds B,G,R,X
+    }
+}
+
+impl Drop for Shot {
+    fn drop(&mut self) {
+        unsafe {
+            use windows_sys::Win32::Graphics::Gdi::*;
+            SelectObject(self.dc, self.old);
+            DeleteObject(self.dib as _);
+            DeleteDC(self.dc);
+        }
+    }
+}
+
+/// Paints the four corners of `rc` as an anti-aliased rounded card: `rad` is the corner diameter (the number the arc is
+/// drawn with), `edge` the colour of the card's outer hairline, and `s`/`origin` say what the screen shows behind the
+/// window, whose client origin sits at `origin`. Pixels just outside the arc become the desktop they covered, so the arc
+/// reads smooth on a window that can only be clipped to whole pixels.
+pub unsafe fn aa_corners(
+    dc: windows_sys::Win32::Graphics::Gdi::HDC,
+    rc: windows_sys::Win32::Foundation::RECT,
+    rad: i32,
+    edge: u32,
+    s: &Shot,
+    origin: (i32, i32),
+) {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    let r = (rad / 2).max(2); // `rad` is the diameter (what the arc drawing calls it): the radius is half of it
+    let d = r; // and the square a corner arc lives in is r by r
+    if rc.right - rc.left < d * 2 || rc.bottom - rc.top < d * 2 {
+        return; // no room for four corners: the card keeps its plain edge
+    }
+    let rf = r as f32;
+    let mut px = vec![0u32; (d * d) as usize];
+    let mut bi: BITMAPINFO = std::mem::zeroed();
+    bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+    bi.bmiHeader.biWidth = d;
+    bi.bmiHeader.biHeight = -d;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB as u32;
+    let corners = [(rc.left, rc.top, 1, 1), (rc.right - d, rc.top, -1, 1), (rc.left, rc.bottom - d, 1, -1), (rc.right - d, rc.bottom - d, -1, -1)];
+    for (cx, cy, fx, fy) in corners {
+        for j in 0..d {
+            for i in 0..d {
+                // mirror the corner square so all four are read from one arc centred at (r, r)
+                let u = if fx > 0 { i as f32 + 0.5 } else { d as f32 - i as f32 - 0.5 };
+                let v = if fy > 0 { j as f32 + 0.5 } else { d as f32 - j as f32 - 0.5 };
+                let k = ((rf + 1.0 - ((u - rf).powi(2) + (v - rf).powi(2)).sqrt()) / 2.0).clamp(0.0, 1.0); // how much of this pixel the card covers, faded over two px so the arc reads soft
+                let back = s.at(origin.0 + cx + i, origin.1 + cy + j);
+                let c = if k >= 1.0 {
+                    let own = GetPixel(dc, cx + i, cy + j); // inside the arc: the card's own painting stays, hairline included
+                    if own == 0xFFFF_FFFF { edge } else { own }
+                } else if k <= 0.0 {
+                    back
+                } else {
+                    mix(back, edge, k)
+                };
+                px[(j * d + i) as usize] = (c & 0xFF) << 16 | (c & 0xFF00) | (c >> 16 & 0xFF); // back to B,G,R,X
+            }
+        }
+        SetDIBitsToDevice(dc, cx, cy, d as u32, d as u32, 0, 0, 0, d as u32, px.as_ptr() as *const core::ffi::c_void, &bi, DIB_RGB_COLORS);
+    }
+}
+
 /// The White road background over `r`: faceted ivory triangles, a few of them traced in gold.
 /// Does nothing in the other styles. Needs GDI+ started (GdiplusStartup) by the program.
 pub unsafe fn backdrop(dc: windows_sys::Win32::Graphics::Gdi::HDC, r: windows_sys::Win32::Foundation::RECT, scale: f32) {

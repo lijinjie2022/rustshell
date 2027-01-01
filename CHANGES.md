@@ -4,6 +4,20 @@ Upstream: <https://github.com/Lemxy/WinRust> (MIT OR Apache-2.0, Copyright (c) 2
 This list exists to satisfy Apache-2.0 §4(b) ("state changes") and to keep merges with
 upstream reviewable.
 
+## 2027-01-01 — v0.15.3: the menus lose their frame, take the shell's pill and carry a real arc
+
+**A popup row under the pointer wears the shell's own chip** (`style::hover_chip`, `menu.rs` `WM_DRAWITEM`, `fly.rs`'s row painter). The desktop and explorer menus drew a plain filled square for the hot row while the shell's other surfaces already answer a hover with a lozenge; the two now share one recipe, kept in `common/src/style.rs`: `hover_face()` (`mix(bg, accent, 0.34)`), `hover_edge()` (the accent itself), `hover_round()` (`min(h, w)`, and nothing at all in the square looks), `round_fill()` (a GDI+ anti-aliased rounded fill, its radius a diameter like `RoundRect`) and `hover_chip()` (the edge colour laid down first, the face inset by 1 px). The desktop menu paints the row's chip inset by 4 px across and 1 px up and down; the bar's flyouts — the Start list, the tray, the calendar, quick settings, the app menus and every other menu row — call the same thing through `glow_row`, so a hot row is one shape all over the shell.
+
+**The 1 px grey ring around a popup is gone** (`menu.rs`, `popup_proc`, `WM_NCPAINT`). Windows wraps a popup menu in a `#A0A0A0` hairline painted in the non-client area, which read as a white edge on the dark card. The window `TrackPopupMenu` lives in is hooked once per size and its `WM_NCPAINT` is answered by filling the frame ring in the card's own colour, with the client area excluded from the clip so a frame repaint cannot blink the rows.
+
+**A popup's corners are an arc, not a staircase** (`style::Shot` and `style::aa_corners`, `menu.rs`, `fly.rs`). Windows 10 rounds no popup and a window region can only cut whole pixels, so a region-shaped card came out as steps. The screen behind the card is now grabbed before the card appears (`Shot::take`, a 32-bit top-down DIB), every corner is blended against it: pixels the card fully covers keep the card's own painting (`GetPixel`, so the hairline survives), pixels the arc misses become the desktop they covered, and the two rings in between are `mix(backdrop, edge, k)` with `k` faded over two pixels. The window region is concentric with that arc and a couple of px wider (`CreateRoundRectRgn(-2, -2, w + 3, h + 3, …)`), because a region a hair narrower than the fade is what had been clipping the very pixels carrying it: the arc ran through the fade and left its own steps. The bar's cards — every flyout, the WiFi list after it resizes itself — are cut and blended the same way, their backdrop taken while the panel is still invisible.
+
+**Light macOS gets the same card** (`round_popup`). The gate was `dark_macos()` — the macOS shape *and* a dark palette — so in the light palette nothing was rounded and the grey ring stayed; the look's own shape decides now (`style().mac_like()`), dark and light both.
+
+**Rows sit closer together** (`menu.rs` `WM_MEASUREITEM`): a row is 29 px rather than 34 and a separator 7 px rather than 9, which takes a 16-row desktop menu from 568 px to 484 px with the icons and labels where they were.
+
+**Pictures with the release.** `screenshots\` still holds the eight from v0.15.0 and v0.15.1, and gains five: `2027-01-01-menu-hover.png` (the hot row as a chip), `2027-01-01-menu-corner-8x.png` (a corner at eight times), `2027-01-01-menu-light-before.png` and `2027-01-01-menu-light-after.png` (the same light-palette menu before and after the gate fix), and `2027-01-01-menu-rows.png` (the tighter rows).
+
 ## 2027-01-01 — v0.15.2: minimise and maximise on the settings window's own caption
 
 **The two caption buttons that did nothing now ask for their command themselves** (`rust-settings`, the window procedure).

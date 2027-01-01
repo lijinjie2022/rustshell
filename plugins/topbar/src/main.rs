@@ -3123,6 +3123,23 @@ unsafe fn glow(dc: HDC, key: i32, on: bool, r: RECT, from: u32, to: u32, rad: i3
     }
 }
 
+/// The highlight under a row of a menu or a flyout: the fading lozenge `glow` draws, inside a hairline of the accent — the
+/// chip a selected desktop box wears (`style::hover_chip` is the same recipe for the menus that paint their own items), so
+/// every menu in the shell reads as one family. The ring fades in with the face, so a row does not put an outline on the
+/// moment the pointer arrives, and a click still flashes the whole chip in the accent.
+unsafe fn glow_row(dc: HDC, key: i32, on: bool, r: RECT, from: u32, to: u32, rad: i32) {
+    let t = hv(key, on);
+    let p = press_t(key);
+    if t <= 0.01 && p <= 0.0 {
+        return;
+    }
+    let rad = if style().mac_like() { lozenge(r) } else { rad };
+    let face = mix(mix(from, to, t), pal().accent, 0.5 * p);
+    let edge = mix(from, rustshell_common::style::hover_edge(), t.max(p).min(1.0));
+    fill(dc, r, edge, rad);
+    fill(dc, RECT { left: r.left + 1, top: r.top + 1, right: r.right - 1, bottom: r.bottom - 1 }, face, (rad - 2).max(2));
+}
+
 thread_local! {
     static PRESS: Cell<(i32, u64)> = const { Cell::new((i32::MIN, 0)) }; // last clicked element and when
     static SEEN: RefCell<HashMap<isize, u64>> = RefCell::new(HashMap::new()); // when each taskbar button first showed

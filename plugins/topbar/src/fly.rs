@@ -179,6 +179,42 @@ thread_local! {
     static FILT_GEN: Cell<u64> = const { Cell::new(0) }; // bumped whenever the query or what the list is made of changes
     static PAINTER: RefCell<Option<Painter>> = RefCell::new(None); // the panel's bitmap, DC and fonts, kept between paints
     static IN_PAINT: Cell<bool> = const { Cell::new(false) }; // a paint is on the stack: a shell call inside it pumped a message
+    // what the screen showed behind the open panel before it appeared: the pixels its corners fade into
+    static SHOT: RefCell<Option<rustshell_common::style::Shot>> = const { RefCell::new(None) };
+}
+
+/// The corner diameter a flyout card is drawn with.
+fn card_rad() -> i32 {
+    if style().square() { 0 } else { rr(16) }
+}
+
+/// Cuts the window of a card to its rounded shape. The region is concentric with the drawn arc and a couple of px wider, so
+/// the pixels that carry the corner fade are never clipped away, and the region's own staircase falls past them where the
+/// card has already painted the desktop.
+unsafe fn apply_cut(hw: HWND, w: i32, h: i32) {
+    let rad = card_rad();
+    if rad <= 0 {
+        SetWindowRgn(hw, null_mut(), 1);
+        return;
+    }
+    let m = sc(2);
+    let d = rad + 2 * m;
+    SetWindowRgn(hw, CreateRoundRectRgn(-m, -m, w + m + 1, h + m + 1, d, d), 1);
+}
+
+/// Takes what the screen shows behind `r` (with a margin), the pixels the card's corners are blended into. It has to be
+/// taken while the panel is still invisible or still the old one, or the shot would hold the panel itself.
+unsafe fn grab_backdrop(r: RECT) {
+    let pad = sc(24);
+    let (vx, vy) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+    let (vw, vh) = (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
+    let shot = RECT {
+        left: (r.left - pad).max(vx),
+        top: (r.top - pad).max(vy),
+        right: (r.right + pad).min(vx + vw),
+        bottom: (r.bottom + pad).min(vy + vh),
+    };
+    SHOT.with_borrow_mut(|s| *s = rustshell_common::style::Shot::take(shot));
 }
 
 /// January..December in the UI language; Japanese and Chinese name the month by its number (see `month_title`).
@@ -1721,7 +1757,8 @@ pub fn toggle(k: Kind) {
         }
         FIN.set((x, fy));
         T0.set(now_ms());
-        SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
+        grab_backdrop(RECT { left: x, top: fy, right: x + w, bottom: fy + h }); // the panel is not shown yet: this is the desktop
+        apply_cut(hw, w, h);
         FH.set(hw);
         FLY.set(Some(k));
         ShowWindow(hw, SW_SHOW);
@@ -2201,7 +2238,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
     let over = OVER.get();
     let hot = |a: Act| over == Some(a);
     // hover highlight that fades; the key is the element's position (flyout keys start at 1_000_000)
-    let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
+    let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow_row(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
     let (vol, muted) = VOL.get();
 
     match k {
@@ -2878,6 +2915,16 @@ unsafe fn paint(hw: HWND, k: Kind) {
     }
 
     BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
+    // a region can only cut whole pixels: the corners are blended into what was behind the panel, so the arc reads smooth
+    let rad = card_rad();
+    if rad > 0 {
+        if let Some(shot) = SHOT.with_borrow(|s| s.as_ref().map(|s| s as *const rustshell_common::style::Shot)) {
+            let mut wr: RECT = zeroed();
+            GetWindowRect(hw, &mut wr);
+            let edge = if style().light() { mix(pal().bg, pal().dim, 0.3) } else { mix(pal().bg, pal().text, 0.12) };
+            rustshell_common::style::aa_corners(wdc, cr, rad, edge, &*shot, (wr.left, wr.top));
+        }
+    }
     SelectObject(dc, of); // the Painter keeps the bitmap, the DC and the fonts for the next frame
     if BUSY.get() {
         SetTimer(hw, 2, 16, None); // next animation frame
@@ -2940,9 +2987,13 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 // the panel hangs above the bar: keep its bottom edge where it is and grow / shrink upward
                 let (x, _) = FIN.get();
                 let y = pop_y(h);
+                // the corners of the new rect are read from what is behind it: take that while the panel still stands where it was
+                let mut old: RECT = zeroed();
+                GetWindowRect(hw, &mut old);
+                grab_backdrop(RECT { left: old.left.min(x), top: old.top.min(y), right: old.right.max(x + w), bottom: old.bottom.max(y + h) });
                 FIN.set((x, y));
                 SetWindowPos(hw, null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-                SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
+                apply_cut(hw, w, h);
             }
             InvalidateRect(hw, null(), 0);
         }
