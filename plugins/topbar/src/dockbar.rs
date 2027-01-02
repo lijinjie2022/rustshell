@@ -348,11 +348,12 @@ fn desktop_scale() -> i32 {
     v
 }
 
-/// One dock icon, at the desktop's own size (`apply_icon_size` in rust-explorer asks for the same 32 px). Anything smaller
-/// than 32 lands between the frames an icon file actually carries, and the shell has to resample to get there: that
-/// resample is what looked soft.
+/// One dock icon: the desktop's icon scale applied to a base a step under the 32 px the wallpaper's icons rest on, so the
+/// pill reads lighter than the taskbar it replaces. The size is crisp because it is never scaled here: the shell renders the
+/// icon file's artwork at exactly this many pixels (`icon_at_path` asks `IShellItemImageFactory` for that size), and what the
+/// row draws is that bitmap, one to one.
 fn icon_px() -> i32 {
-    sc((32 * desktop_scale() + 50) / 100).max(1)
+    sc((28 * desktop_scale() + 50) / 100).max(1)
 }
 
 /// (cell side, gap between cells, padding at both ends, dock height): the cell and the pill grow with the icon.
@@ -595,10 +596,20 @@ unsafe fn make_mag() -> HWND {
 
 /// Takes the magnified copy off the screen, and the name it carries.
 fn stop_mag() {
+    let was = MAG_CELL.get();
     MAG_CELL.set(NONE);
     MAG_STEP.set(MAG_STEPS);
     unsafe { hide_dock_tip() };
     let m = MAG.get();
+    // the row left that cell's own icon out while the copy stood over it: ask for a paint so it comes back
+    if was != NONE {
+        unsafe {
+            let d = DOCK.get();
+            if !d.is_null() {
+                InvalidateRect(d, null(), 0);
+            }
+        }
+    }
     if m.is_null() {
         return;
     }
@@ -1193,7 +1204,12 @@ unsafe fn paint(hwnd: HWND) {
             }
             let Some(b) = btns.get(i as usize) else { continue };
             let on = hot == i;
-            chip(r, on);
+            // while the copy stands over this cell it *is* the icon: the resting one underneath shows round its edges,
+            // through its rounded corners and wherever the copy is translucent, and reads as a second, smaller icon
+            // behind the big one. It comes back by itself when the copy goes (stop_mag asks for this paint). The hovered
+            // cell keeps no tile either then: the lit square would stand round the enlarged icon as a box of its own.
+            let magnified = on && MAG_CELL.get() == i;
+            chip(r, on && !magnified);
             let act = b.wins.contains(&fg);
             // one size, always the resting one: what a hovered cell shows is a second copy of the icon, drawn bigger on a
             // window of its own above the pill (see update_mag), so nothing in the row is ever resampled
@@ -1214,7 +1230,7 @@ unsafe fn paint(hwnd: HWND) {
                     }
                 }
             };
-            if !ic.is_null() {
+            if !ic.is_null() && !magnified {
                 DrawIconEx(idc, (r.left + r.right) / 2 - isz / 2, (r.top + r.bottom) / 2 - isz / 2, ic, isz, isz, 0, null_mut(), DI_NORMAL);
             }
             // An app whose window asked for attention — a WeChat message arriving, say — wears a red badge on its icon's

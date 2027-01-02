@@ -466,11 +466,101 @@ fn bar_h() -> i32 {
         sc(60 + d)
     } else if style().mac_like() && !dock() {
         // the macOS bar is a thin strip, not a shelf: its clock stands its time and its date in one row, so the band only has
-        // to hold one line of text (28 px at 100 %) and the ends keep a third of it as their radius
-        sc(BAR_H + d - 12).max(sc(24))
+        // to hold one line of text (28 px at 100 %) and the ends keep a third of it as their radius. On the bottom edge the
+        // same strip carries the app icons, where it read cramped, so it takes a few pixels more there; the menu strip on top
+        // keeps its one row of text.
+        sc(BAR_H + d - if at_top() { 12 } else { 6 }).max(sc(24))
     } else {
         sc(BAR_H + d)
     }
+}
+/// How far the bar's app icons stand above the row's middle. The thin macOS menu strip holds them that 2 px up, which is what
+/// keeps the running dot below them inside a 28 px band; a strip tall enough for both — the same style on the bottom edge,
+/// where it carries the icons instead of a menu — centres them outright.
+fn icon_lift() -> i32 {
+    if style().mac_like() && !at_top() && !vert() && !dock() { 0 } else { sc(2) }
+}
+thread_local! {
+    static MAG_BAR: Cell<HWND> = const { Cell::new(null_mut()) }; // the magnified copy of the hovered app icon, above the bar
+    static MAG_BAR_CELL: Cell<i32> = const { Cell::new(-1) }; // which button that copy shows; -1 none
+}
+
+/// The window the magnified icon is drawn on — the macOS dock's own trick: a layered popup over the bar, because the bar is a
+/// shaped window, and an icon drawn past its top edge would drag a rectangle of the bar out with it.
+unsafe fn mag_bar_win() -> HWND {
+    let m = MAG_BAR.get();
+    if !m.is_null() {
+        return m;
+    }
+    let hi = GetModuleHandleW(null());
+    let class = wide("topbar_bar_mag");
+    RegisterClassW(&WNDCLASSW { style: 0, lpfnWndProc: Some(DefWindowProcW), hInstance: hi, lpszClassName: class.as_ptr(), ..zeroed() });
+    let m = CreateWindowExW(
+        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        class.as_ptr(),
+        null(),
+        WS_POPUP,
+        0,
+        0,
+        1,
+        1,
+        null_mut(),
+        null_mut(),
+        hi,
+        null(),
+    );
+    MAG_BAR.set(m);
+    m
+}
+
+/// Takes the magnified copy off the screen.
+unsafe fn mag_bar_hide() {
+    MAG_BAR_CELL.set(-1);
+    let m = MAG_BAR.get();
+    if !m.is_null() && IsWindowVisible(m) != 0 {
+        ShowWindow(m, SW_HIDE);
+        // the bar left that slot's own icon out while the copy stood over it: ask for a paint so it comes back
+        let h = HOST.get();
+        if !h.is_null() {
+            InvalidateRect(h, null(), 0);
+        }
+    }
+}
+
+/// The hovered app icon lifted to twice its resting size, as the macOS dock does it: on a layered window of its own, its bottom
+/// stayed on the row's baseline, so it grows upward out of the bar while the bar keeps the height it has. `th` is the eased
+/// hover value, so the grow glides with the same curve as the rest of the bar. The picture is the largest frame the app has
+/// (256 px where it ships one), never the small frame the row paints: an upscaled small frame is mush at twice the size.
+unsafe fn mag_bar_show(hwnd: HWND, b: &Btn, hot: i32, th: f32, cx: i32, baseline: i32) {
+    if th <= 0.02 {
+        mag_bar_hide();
+        return;
+    }
+    let base = icon_px();
+    let px = base + (base as f32 * th) as i32; // one size at rest, twice that at full hover
+    let ic = match b.pin {
+        Some(p) => PINS.with_borrow(|pins| pins.get(p).map_or(null_mut(), |p| pin_big_icon(&p.lnk, &p.target))),
+        None => big_icon(&exe_of_maybe(b)),
+    };
+    let m = mag_bar_win();
+    if m.is_null() || ic.is_null() {
+        mag_bar_hide();
+        return;
+    }
+    let mut wr: RECT = zeroed();
+    GetWindowRect(hwnd, &mut wr);
+    let (x, y) = (wr.left + cx - px / 2, wr.top + baseline - px);
+    if !layered_icon_marked(m, ic, px, x, y, false) {
+        mag_bar_hide();
+        return;
+    }
+    MAG_BAR_CELL.set(hot);
+    SetWindowPos(m, HWND_TOPMOST, x, y, px, px, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
+/// The exe an unpinned button stands for: the first of its windows, "" when it has none.
+unsafe fn exe_of_maybe(b: &Btn) -> String {
+    b.wins.first().map_or(String::new(), |&w| exe_of(w))
 }
 /// The width of the right group: exactly what paint() draws at those offsets. A wider slot was a hole between the
 /// volume icon and the clock (and a click on empty space opened the battery panel).
@@ -896,7 +986,11 @@ unsafe fn show_tip(s: String, cx: i32) {
         return;
     }
     let x = (cx - w / 2).min(GetSystemMetrics(SM_CXSCREEN) - w - sc(4)).max(sc(4));
-    SetWindowPos(tw, HWND_TOPMOST, x, if at_top() { bar_h() - bar_off() + sc(6) } else { bar_top() + bar_off() - h - sc(6) }, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    // a hovered app button lifts its icon to twice its size on a pop-up window of its own (see `mag_bar_show`). The tip is
+    // naming that icon, so it clears the copy and stands above it — sat on the bar's edge it would run across the picture.
+    let hov = HOT.get();
+    let lift = if !at_top() && !vert() && hov >= 0 && hov < shown_n() { icon_px() } else { 0 };
+    SetWindowPos(tw, HWND_TOPMOST, x, if at_top() { bar_h() - bar_off() + sc(6) } else { bar_top() + bar_off() - h - sc(6) - lift }, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(tw, null(), 1);
 }
 
@@ -3128,12 +3222,26 @@ unsafe fn glow(dc: HDC, key: i32, on: bool, r: RECT, from: u32, to: u32, rad: i3
 /// every menu in the shell reads as one family. The ring fades in with the face, so a row does not put an outline on the
 /// moment the pointer arrives, and a click still flashes the whole chip in the accent.
 unsafe fn glow_row(dc: HDC, key: i32, on: bool, r: RECT, from: u32, to: u32, rad: i32) {
+    let rad = if style().mac_like() { lozenge(r) } else { rad };
+    chip(dc, key, on, r, from, to, rad);
+}
+
+/// The same chip at the radius the element is already drawn with, for a panel element that is a card rather than a row: a tile
+/// in the control centre is a rounded square of 18, and the lozenge `glow_row` gives a row-height line runs out of it — a 76 px
+/// tall pill cut across the tile's own corners, the outline hovering clear of the surface under the pointer instead of on it.
+/// Whatever the caller rounded the surface with is the right shape here, so the ring sits on that surface (`glow_tile`).
+unsafe fn glow_tile(dc: HDC, key: i32, on: bool, r: RECT, from: u32, to: u32, rad: i32) {
+    let rad = rad.min(r.bottom - r.top).min(r.right - r.left).max(2);
+    chip(dc, key, on, r, from, to, rad);
+}
+
+/// The chip itself: the accent laid down first, the fading face inset one pixel, so the outline and the tint share one arc.
+unsafe fn chip(dc: HDC, key: i32, on: bool, r: RECT, from: u32, to: u32, rad: i32) {
     let t = hv(key, on);
     let p = press_t(key);
     if t <= 0.01 && p <= 0.0 {
         return;
     }
-    let rad = if style().mac_like() { lozenge(r) } else { rad };
     let face = mix(mix(from, to, t), pal().accent, 0.5 * p);
     let edge = mix(from, rustshell_common::style::hover_edge(), t.max(p).min(1.0));
     fill(dc, r, edge, rad);
@@ -4007,8 +4115,15 @@ unsafe fn paint(hwnd: HWND) {
             let act = b.wins.contains(&fg);
             let att = attention_of(b, fg); // its window is flashing, or its tray icon wears a badge
             let (th, ta, tp) = (hv(i as i32, hot == i as i32), hv(2000 + i as i32, act), press_t(i as i32));
-            if th > 0.01 || ta > 0.01 || tp > 0.0 {
-                fill(dc, r, mix(mix(mix(pal().bg, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), lozenge(r));
+            // a button whose icon is lifted to twice its size keeps no hover plate of its own: the lit lozenge would stand
+            // round the enlarged icon as a frame (the active and pressed tints are not the pointer's, and stay). Zeroing the
+            // hover weight alone was not enough — the lozenge was still laid down in the bar's own colour, and on the glass bar
+            // that opaque tile reads as a dark box round the icon, which the dock (no plate at all) does not show; so nothing
+            // is painted when the pointer is the only reason there would be a plate.
+            let lifted = hot == i as i32 && th > 0.02 && (b.pin.is_some() || !b.icon.is_null() || !b.wins.is_empty());
+            let hotw = if lifted { 0.0 } else { th };
+            if hotw > 0.01 || ta > 0.01 || tp > 0.0 {
+                fill(dc, r, mix(mix(mix(pal().bg, pal().hover, hotw), active_bg, ta), pal().accent, 0.5 * tp), lozenge(r));
             }
             if att {
                 fill(dc, r, mix(pal().bg, pal().accent, 0.4), lozenge(r));
@@ -4030,10 +4145,19 @@ unsafe fn paint(hwnd: HWND) {
             };
             let ic = if ic.is_null() { b.wins.first().map_or(ic, |&w| icon_of(w)) } else { ic }; // a pin whose icon failed to load (#91)
             let key = b.pin.map(|p| -(p as isize) - 1).or_else(|| b.wins.first().map(|&w| w as isize)).unwrap_or(0);
-            // squeezes on click, grows in when new, lifts a pixel on hover
+            // squeezes on click, grows in when new, lifts a pixel on hover; the grow itself is the dock's magnified copy,
+            // painted on its own window from the button's largest frame (see mag_bar_show)
             let isz = (icon_px().min(l.bw - sc(6)) as f32 * (1.0 - 0.18 * tp) * (0.55 + 0.45 * appear(key))) as i32;
-            if !ic.is_null() {
-                DrawIconEx(dc, x + (l.bw - isz) / 2, mid - isz / 2 - sc(2) - (sc(1) as f32 * th) as i32, ic, isz, isz, 0, null_mut(), DI_NORMAL);
+            // while the enlarged copy stands over this slot it *is* the button's icon: the resting one underneath stays
+            // visible round its edges and through its rounded corners, which reads as a second, smaller icon behind the
+            // big one. It comes back by itself the moment the pointer leaves, since the hover then drops `th` to 0.
+            let mag = hot == i as i32 && th > 0.02 && !ic.is_null();
+            if mag {
+                // the row's baseline: the bottom edge of the icon at rest
+                let baseline = mid - icon_lift() + icon_px() / 2;
+                mag_bar_show(hwnd, b, hot, th, x + l.bw / 2, baseline);
+            } else if !ic.is_null() {
+                DrawIconEx(dc, x + (l.bw - isz) / 2, mid - isz / 2 - icon_lift() - (sc(1) as f32 * th) as i32, ic, isz, isz, 0, null_mut(), DI_NORMAL);
             }
             if !b.wins.is_empty() {
                 let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
@@ -4048,6 +4172,11 @@ unsafe fn paint(hwnd: HWND) {
             }
         }
     });
+
+    // the pointer left the app buttons: the magnified copy goes with it
+    if hot < 0 || hot as usize >= shown {
+        mag_bar_hide();
+    }
 
     // the "more" chip: the buttons the row had no place for, listed on a click (see `shown_n`)
     if let Some(cx0) = more_x(&l) {

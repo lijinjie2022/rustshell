@@ -268,13 +268,12 @@ unsafe fn pair_close(h: HWND) {
 fn bar_strips(side: rustshell_common::style::Side, theme: rustshell_common::style::Style, autohide: bool, b: RECT, sh: i32) -> (i32, i32) {
     use rustshell_common::style::{Side, Style};
     if autohide || (theme == Style::Dock && side == Side::Bottom) { return (0, 0); }
-    if side == Side::Top || (side == Side::Bottom && theme == Style::Tiling) {
-        (b.bottom.max(0), 0)
-    } else if side == Side::Bottom {
-        (0, (sh - b.top).max(0))
-    } else {
-        (0, 0)
-    }
+    // a bar standing along the left or right edge reserves nothing above or below: it is taller than it is wide
+    if b.right - b.left <= b.bottom - b.top { return (0, 0); }
+    // Where the bar stands right now wins over the saved side, which can run ahead of it — a position switch writes the
+    // file first and the bar re-places itself after. A top strip read off a bar still at the bottom edge is the whole
+    // screen: the desk is left with no room, every box folds into the same corner, and that got saved.
+    if b.bottom <= sh / 2 { (b.bottom.max(0), 0) } else { (0, (sh - b.top).max(0)) }
 }
 
 /// What the bar reserves at the top and bottom of the screen.
@@ -4312,6 +4311,12 @@ mod desk {
     /// layout pass: a plugged-out monitor is noticed the same way a resolution change is.
     fn fence_monitors(list: HWND) {
         if list.is_null() { return; }
+        // Half a screen is the least a desk can be, and even that only on a screen the bar eats into. A pass over less
+        // than that is a strip read while the bar is in the middle of a move (see bar_strips); folding the boxes into
+        // what is left of such an area, and saving it, is how the whole desk ended up in one corner.
+        let (.., sw, sh) = primary();
+        let (al, _at, ar, ab) = fence_area();
+        if ar - al < sw / 2 || ab - _at < sh / 2 { return; }
         let now = mon_now();
         let (cur, mut all) = mon_read();
         if cur.is_empty() {
@@ -4570,8 +4575,10 @@ mod desk {
                 _ => {}
             }
         }
-        // a box at the screen's top edge reaches up over the desk's own margin there (see fence_upad)
-        let up = fence_upad(top);
+        // a box at the screen's top edge reaches up over the desk's own margin there (see fence_upad). A rolled-up box
+        // does not: it is one solid pill the height of its band, and reaching up would only make it thicker than the
+        // boxes it stands over
+        let up = if f.fold { 0 } else { fence_upad(top) };
         t -= up;
         h += up;
         RECT { left: l, top: t, right: l + w, bottom: t + h }
@@ -5398,6 +5405,12 @@ mod desk {
             if b.r.right <= cb.left || b.r.bottom <= cb.top || b.r.left >= cb.right || b.r.top >= cb.bottom { continue; }
             let (on, rr, rb) = (b.on, b.r.right, b.r.bottom);
             let head = RECT { left: b.r.left, top: b.r.top, right: rr, bottom: b.r.top + b.band };
+            // a rolled-up box is only its title band, and its frame is drawn a little taller than that band so the two
+            // come out the same after the frame's own inset: the face has to cover the whole frame, or the extra height
+            // stays hollow and every rolled-up box shows a second, empty bar along its bottom edge — plainly so for the
+            // top box of a column, whose lip no neighbour covers.
+            let face = if b.fold { b.r } else { head };
+            let fh = face.bottom - face.top;
             // the shade the plate casts first, so the plate itself covers its middle: the rim is all that shows
             if !live {
                 fence_shade(&l, b.r, rad);
@@ -5406,9 +5419,9 @@ mod desk {
             // obvious which one a menu or a drag is about. An unselected box on a 炫彩 look wears the rainbow the top bar
             // wears instead of the flat plate: the same underlay, at the same strength, cut to the slice that stands over it.
             if aur > 0 && !on {
-                l.fill_round_ramp(head, &fence_ramp(head, b.band, aur), glass, rad);
+                l.fill_round_ramp(face, &fence_ramp(face, fh, aur), glass, rad);
             } else {
-                l.fill_round_a(head, if on { mixc(pal.bg, pal.accent, 0.42) } else { pal.bg }, glass, rad);
+                l.fill_round_a(face, if on { mixc(pal.bg, pal.accent, 0.42) } else { pal.bg }, glass, rad);
             }
             // the corner that resizes the box: a small patch with three dots, so it is also a pixel to click (a rolled-up
             // box has no corner to pull, so it keeps just the frame). The corner it sits in is round now, so the patch
@@ -5496,15 +5509,17 @@ mod desk {
         for b in boxes {
             let (on, rr, rb) = (b.on, b.r.right, b.r.bottom);
             let head = RECT { left: b.r.left, top: b.r.top, right: rr, bottom: b.r.top + b.band };
+            // a rolled-up box fills its whole frame, band and lip alike: see the same note in layer_paint
+            let face = if b.fold { b.r } else { head };
             // the band is filled flat here: GDI has no ramp, so a 炫彩 band takes the middle of the rainbow it would have worn
             let hc = if on {
                 mixc(pal.bg, pal.accent, 0.42)
             } else if aur > 0 {
-                fence_ramp(head, b.band, aur)[2].1
+                fence_ramp(face, face.bottom - face.top, aur)[2].1
             } else {
                 pal.bg
             };
-            let hr = CreateRoundRectRgn(head.left, head.top, head.right + 1, head.bottom + 1, rad * 2, rad * 2);
+            let hr = CreateRoundRectRgn(face.left, face.top, face.right + 1, face.bottom + 1, rad * 2, rad * 2);
             let hb = CreateSolidBrush(hc);
             FillRgn(dc, hr, hb);
             DeleteObject(hb as _);

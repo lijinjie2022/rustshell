@@ -5,7 +5,7 @@ use super::*;
 use std::sync::Mutex;
 use std::{
     collections::HashMap,
-    sync::atomic::{AtomicI32, Ordering::Relaxed},
+    sync::atomic::{AtomicI32, AtomicU64, Ordering::Relaxed},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -42,6 +42,7 @@ enum Act {
     Keyboard,   // the on-screen keyboard button in the Start search field
     Store,      // the mod store banner, always at the top of Start
     Recent(usize), // a tile of Start's recent pane: index into RECENT
+    Scroll,       // the Start list's own scrollbar: pressing or dragging it moves the list
 }
 
 /// Start's banner: the mod store lives in the search card (rs-launcher), opened on its "mods" page (hotkey id 3).
@@ -114,6 +115,7 @@ struct App {
     name: String,
     target: Vec<u16>,
     group: usize,
+    stamp: u64, // the shortcut file's creation time: the newest three are the ones the list opens with
 }
 const NO_GROUP: usize = usize::MAX;
 
@@ -133,18 +135,180 @@ enum Entry {
     App(usize),
     Grp(usize),
     Sub(usize),
+    Sep, // the rule between the newest installs and the rest of the list: a row of height, no row to click
 }
 
 static APPS: Mutex<Vec<App>> = Mutex::new(Vec::new());
 static GROUPS: Mutex<Vec<Grp>> = Mutex::new(Vec::new());
+// bumped whenever the query or what the list is made of changes. Global, not per-thread: `load_apps` rescans on a worker
+// thread and replaces APPS/GROUPS, and a bump it made in its own thread-local left this thread's cached list "valid" while
+// its indices already stood for other apps — the Start list then read in no order at all.
+static FILT_GEN: AtomicU64 = AtomicU64::new(0);
 pub static PREVIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // `--preview`: stays open without focus
 static BRIGHT: AtomicI32 = AtomicI32::new(-1); // -1 = no controllable display (desktop PC)
-const ROWS: usize = 10;
-const LIST_Y: i32 = 128; // the app list starts under the store banner
-const LIST_R: i32 = 452; // the app list's right edge: the recent pane takes the rest of the panel
-const RECENT_X: i32 = 468; // where that pane starts
+const ROWS: usize = 16; // 64 + 16 × 32 = 576: the list ends level with the bottom of the recent pane
+const ROW_H: i32 = 32; // the pitch of a row in the app list
+const LIST_Y: i32 = 64; // the app list starts right under the search field: the store banner moved to the right column
+const LIST_R: i32 = 412; // the app list's right edge: the recent pane takes the rest of the panel
+const RECENT_X: i32 = 428; // where that pane starts
+const STORE_Y: i32 = 64; // the mod store banner heads the right column
+const STORE_H: i32 = 52;
 const RECENT_MAX: usize = 12;
 const RECENT_COLS: i32 = 3;
+const NEWEST_ROWS: usize = 3; // how many freshly installed apps the list opens with, before its rule
+const SB_X: i32 = LIST_R + 4; // the list's own scrollbar stands in the gutter before the recent pane
+const SB_W: i32 = 5;
+
+/// The track of the Start list's scrollbar, top and bottom — in screen pixels, since a press lands in that space.
+fn sb_track() -> (i32, i32) {
+    (sc(LIST_Y), sc(LIST_Y + ROW_H * ROWS as i32))
+}
+
+/// The scrollbar's thumb — top and height — or None when every row already fits and there is nothing to drag.
+fn sb_thumb() -> Option<(i32, i32)> {
+    let n = filtered().len();
+    let max = n.saturating_sub(ROWS);
+    if max == 0 {
+        return None;
+    }
+    let (t, b) = sb_track();
+    let h = ((b - t) * ROWS as i32 / n as i32).max(sc(34));
+    let travel = (b - t - h).max(1);
+    Some((t + (travel as f32 * SCROLL.get() as f32 / max as f32).round() as i32, h))
+}
+
+/// Puts the list where a press on the scrollbar points: the thumb's middle follows the pointer.
+fn sb_jump(y: i32) {
+    let max = filtered().len().saturating_sub(ROWS);
+    let (t, b) = sb_track();
+    let Some((_, h)) = sb_thumb() else { return };
+    let travel = (b - t - h).max(1);
+    let f = ((y - t - h / 2) as f32 / travel as f32).clamp(0.0, 1.0);
+    SCROLL.set((f * max as f32).round() as usize);
+}
+
+/// GB2312 lays its first block of everyday characters out in pinyin order, so the code alone names the letter: each letter's
+/// block starts at the code on the left. A character outside that block (a rare one, level two's radical order) gets no letter.
+const PY_ROWS: [(u16, char); 23] = [
+    (0xB0A1, 'A'),
+    (0xB0C5, 'B'),
+    (0xB2C1, 'C'),
+    (0xB4EE, 'D'),
+    (0xB6EA, 'E'),
+    (0xB7A2, 'F'),
+    (0xB8C1, 'G'),
+    (0xB9FE, 'H'),
+    (0xBBF7, 'J'),
+    (0xBFA6, 'K'),
+    (0xC0AC, 'L'),
+    (0xC2E8, 'M'),
+    (0xC4C3, 'N'),
+    (0xC5B6, 'O'),
+    (0xC5BE, 'P'),
+    (0xC6DA, 'Q'),
+    (0xC8BB, 'R'),
+    (0xC8F6, 'S'),
+    (0xCBFA, 'T'),
+    (0xCDDA, 'W'),
+    (0xCEF4, 'X'),
+    (0xD1B9, 'Y'),
+    (0xD4D1, 'Z'),
+];
+
+/// One character's GB2312 code (code page 936 keeps that layout), the table both the letter and the inner order are read out
+/// of. None for a character that code page has no place for.
+fn gb_code(c: char) -> Option<u16> {
+    let w = wide(&c.to_string());
+    let mut b = [0u8; 2];
+    let n = unsafe { windows_sys::Win32::Globalization::WideCharToMultiByte(936, 0, w.as_ptr(), 1, b.as_mut_ptr(), 2, null(), null_mut()) };
+    if n != 2 {
+        return None;
+    }
+    Some(((b[0] as u16) << 8) | b[1] as u16)
+}
+
+/// The pinyin initial of one Chinese character, read out of its GB2312 code. None for anything the everyday block does not
+/// cover (a rare character, or one of the radical-ordered rows after it).
+fn pinyin_initial(c: char) -> Option<char> {
+    let code = gb_code(c)?;
+    if !(0xB0A1..=0xD7F9).contains(&code) {
+        return None;
+    }
+    PY_ROWS.iter().rev().find(|(start, _)| code >= *start).map(|(_, l)| *l)
+}
+
+/// The letter a row answers to in the index down the list's left edge: A–Z for a Latin name, the pinyin initial of its first
+/// character for a Chinese one, `#` for a name that starts with a digit, a symbol or a character without a letter.
+fn index_letter(name: &str) -> char {
+    match name.chars().next() {
+        Some(c) if c.is_ascii_alphabetic() => c.to_ascii_uppercase(),
+        Some(c) if !c.is_ascii() => pinyin_initial(c).unwrap_or('#'),
+        _ => '#',
+    }
+}
+
+/// Days since 1970-01-01 for a civil date, and back again: Howard Hinnant's two algorithms, so the date needs no time API.
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// The local wall clock's distance from UTC, in seconds: the two clocks the bar already links differ by exactly that.
+fn utc_offset() -> i64 {
+    let utc = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let local = unsafe {
+        let mut st: SYSTEMTIME = zeroed();
+        GetLocalTime(&mut st);
+        days_from_civil(st.wYear as i64, st.wMonth as i64, st.wDay as i64) * 86400
+            + st.wHour as i64 * 3600
+            + st.wMinute as i64 * 60
+            + st.wSecond as i64
+    };
+    local - utc
+}
+
+/// The day a shortcut was created, "2027-01-01", the way the newest rows date themselves in the list. Empty when unknown.
+fn install_day(stamp: u64) -> String {
+    if stamp == 0 {
+        return String::new();
+    }
+    let local = stamp as i64 + utc_offset();
+    let (y, m, d) = civil_from_days(local.div_euclid(86400));
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// The key the A–Z body sorts by: the letter, then the name. A Chinese name carries its first character's GB2312 code there,
+/// because that block runs in pinyin order (百度 before 帮助 before 步骤); the code also lands after the Latin names of the
+/// same letter, so each block reads Latin first, then Chinese — and a Chinese row called 安全中心 stands in A beside
+/// Accessibility instead of after every Latin name, the way a raw character order put it.
+fn sort_key(name: &str) -> String {
+    let letter = index_letter(name);
+    match name.chars().next().filter(|c| !c.is_ascii()).and_then(gb_code) {
+        // `~` sorts after every lower-case letter, so the Chinese of a block always follow its Latin rows
+        Some(code) => format!("{letter}~{code:04x}{}", name.to_lowercase()),
+        None => format!("{letter}{}", name.to_lowercase()),
+    }
+}
 
 thread_local! {
     static FLY: Cell<Option<Kind>> = const { Cell::new(None) };
@@ -176,9 +340,9 @@ thread_local! {
     // the hit rects, the selected app): the list is only rebuilt when the query, the pinned set or the app list changed.
     static FILT: RefCell<Option<(u64, usize, usize, std::rc::Rc<Vec<Entry>>)>> = const { RefCell::new(None) };
     static OPENED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) }; // Start: the folder rows opened, by GROUPS index
-    static FILT_GEN: Cell<u64> = const { Cell::new(0) }; // bumped whenever the query or what the list is made of changes
     static PAINTER: RefCell<Option<Painter>> = RefCell::new(None); // the panel's bitmap, DC and fonts, kept between paints
     static IN_PAINT: Cell<bool> = const { Cell::new(false) }; // a paint is on the stack: a shell call inside it pumped a message
+    static SBAR: Cell<bool> = const { Cell::new(false) }; // the Start list's scrollbar is being dragged
     // what the screen showed behind the open panel before it appeared: the pixels its corners fade into
     static SHOT: RefCell<Option<rustshell_common::style::Shot>> = const { RefCell::new(None) };
 }
@@ -260,8 +424,8 @@ fn weekday_initials() -> [&'static str; 7] {
 
 /// Background: collects the Start menu shortcuts once, folded into the folders they belong to.
 pub fn load_apps() {
-    // (name, .lnk path, folder inside Programs ("" at the tree's top), that folder's own path)
-    fn walk(dir: &std::path::Path, rel: &str, depth: u8, out: &mut Vec<(String, Vec<u16>, String, PathBuf)>) {
+    // (name, .lnk path, folder inside Programs ("" at the tree's top), that folder's own path, when the shortcut was created)
+    fn walk(dir: &std::path::Path, rel: &str, depth: u8, out: &mut Vec<(String, Vec<u16>, String, PathBuf, u64)>) {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
             if p.is_dir() && depth < 4 {
@@ -271,7 +435,13 @@ pub fn load_apps() {
             } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
                 let name = p.file_stem().unwrap_or_default().to_string_lossy().to_string();
                 if !name.to_lowercase().contains("uninstall") {
-                    out.push((name, wide(&p.to_string_lossy()), rel.to_string(), dir.to_path_buf()));
+                    let stamp = std::fs::metadata(&p)
+                        .and_then(|m| m.created().or_else(|_| m.modified()))
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    out.push((name, wide(&p.to_string_lossy()), rel.to_string(), dir.to_path_buf(), stamp));
                 }
             }
         }
@@ -295,11 +465,11 @@ pub fn load_apps() {
             if have.contains(&alt_name.to_lowercase()) {
                 continue;
             }
-            v.push((alt_name.to_string(), wide(&alt_path), String::new(), PathBuf::new()));
+            v.push((alt_name.to_string(), wide(&alt_path), String::new(), PathBuf::new(), 0));
             continue;
         }
         if !have.contains(&name.to_lowercase()) {
-            v.push((name, wide(&format!(r"shell:AppsFolder\{id}")), String::new(), PathBuf::new()));
+            v.push((name, wide(&format!(r"shell:AppsFolder\{id}")), String::new(), PathBuf::new(), 0));
         }
     }
     v.sort_by_key(|a| a.0.to_lowercase());
@@ -362,11 +532,15 @@ pub fn load_apps() {
             g_of[i] = gi;
         }
     }
-    let apps: Vec<App> = v.into_iter().enumerate().map(|(i, (name, target, ..))| App { name, target, group: g_of[i] }).collect();
+    let apps: Vec<App> = v
+        .into_iter()
+        .enumerate()
+        .map(|(i, (name, target, _, _, stamp))| App { name, target, group: g_of[i], stamp })
+        .collect();
     *APPS.lock().unwrap() = apps;
     *GROUPS.lock().unwrap() = groups;
     OPENED.with_borrow_mut(|o| o.clear());
-    FILT_GEN.set(FILT_GEN.get() + 1);
+    FILT_GEN.fetch_add(1, Relaxed);
 }
 
 /// 商店应用在本机起不来时（UAC 关闭 ⇒ 纯 UWP 无法激活），用本地替代程序顶上去：返回（名字, 启动目标）。
@@ -524,9 +698,9 @@ fn recent_view(path: &str) -> (String, Vec<u16>) {
     (name, wide(path))
 }
 
-/// The recent pane's card: the whole right column, from the top of the list down to the power row.
+/// The recent pane's card: the right column under the store banner, down to the power row.
 fn recent_card(w: i32, h: i32) -> RECT {
-    r(RECENT_X, LIST_Y - 8, w - 16, h - 64)
+    r(RECENT_X, STORE_Y + STORE_H + 8, w - 16, h - 64)
 }
 
 /// The pane's tiles, in reading order, paired with their index in RECENT: three across, as many rows as the card holds.
@@ -626,7 +800,7 @@ fn add_loose(found: &[String]) -> bool {
             continue;
         }
         let name = std::path::Path::new(line).file_stem().unwrap_or_default().to_string_lossy().to_string();
-        apps.push(App { name, target: w, group: NO_GROUP });
+        apps.push(App { name, target: w, group: NO_GROUP, stamp: 0 });
         added = true;
     }
     added
@@ -680,16 +854,22 @@ fn find_loose_exes(hw: HWND) {
 
 fn filtered() -> std::rc::Rc<Vec<Entry>> {
     let q = QUERY.with_borrow(|q| q.to_lowercase());
-    let (gen_, ak, pk) = (FILT_GEN.get(), APPS.lock().unwrap().len(), PINNED.lock().unwrap().len());
+    let (gen_, ak, pk) = (FILT_GEN.load(Relaxed), APPS.lock().unwrap().len(), PINNED.lock().unwrap().len());
     if let Some((g, a, p, v)) = FILT.with_borrow(|f| f.clone()) {
         if g == gen_ && a == ak && p == pk {
             return v; // the paint asks again for the same list: no rescan, no per-app lower-casing
         }
     }
     let v = std::rc::Rc::new(filter_build(&q));
-    let key = (gen_, APPS.lock().unwrap().len(), PINNED.lock().unwrap().len());
+    // the key is read again after the build: a rescan that landed in the meantime must not let this list pass as current
+    let key = (FILT_GEN.load(Relaxed), APPS.lock().unwrap().len(), PINNED.lock().unwrap().len());
     FILT.with_borrow_mut(|f| *f = Some((key.0, key.1, key.2, v.clone())));
     v
+}
+
+/// A shortcut whose only job is to remove something ("卸载", "Uninstall 360压缩") is no installation to put on top.
+fn uninstall_like(name: &str) -> bool {
+    name.contains("卸载") || name.to_lowercase().contains("uninstall")
 }
 
 fn filter_build(q: &str) -> Vec<Entry> {
@@ -703,17 +883,38 @@ fn filter_build(q: &str) -> Vec<Entry> {
             let groups = GROUPS.lock().unwrap();
             let mut v: Vec<(String, Entry)> = Vec::with_capacity(apps.len());
             for (gi, g) in groups.iter().enumerate() {
-                v.push((g.name.to_lowercase(), Entry::Grp(gi)));
+                v.push((sort_key(&g.name), Entry::Grp(gi)));
             }
             for (ai, a) in apps.iter().enumerate() {
                 if a.group == NO_GROUP {
-                    v.push((a.name.to_lowercase(), Entry::App(ai)));
+                    v.push((sort_key(&a.name), Entry::App(ai)));
                 }
             }
             v.sort_by(|a, b| a.0.cmp(&b.0));
+            // The newest three installs stand on top, then a rule, then the rest A to Z — the way the eye wants it: what is
+            // new first, everything else in one order. A shortcut's creation time is the closest thing to an install date the
+            // tree carries (apps with none, the Store's, do not claim a place on top).
+            let mut newest: Vec<(u64, usize)> = apps
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a.stamp > 0 && !uninstall_like(&a.name))
+                .map(|(i, a)| (a.stamp, i))
+                .collect();
+            newest.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            newest.truncate(NEWEST_ROWS);
+            let top: Vec<usize> = newest.into_iter().map(|(_, i)| i).collect();
             let opened = OPENED.with_borrow(|o| o.clone());
-            let mut out = Vec::with_capacity(v.len());
+            let mut out = Vec::with_capacity(v.len() + NEWEST_ROWS + 1);
+            out.extend(top.iter().map(|&ai| Entry::App(ai)));
+            if !top.is_empty() {
+                out.push(Entry::Sep);
+            }
             for (_, e) in v {
+                if let Entry::App(ai) = e {
+                    if top.contains(&ai) {
+                        continue; // already on top; one app, one row
+                    }
+                }
                 out.push(e);
                 if let Entry::Grp(gi) = e {
                     if opened.contains(&gi) {
@@ -731,7 +932,7 @@ fn filter_build(q: &str) -> Vec<Entry> {
                 Entry::App(apps.iter().position(|a| a.target == w).unwrap_or_else(|| {
                     let stem = std::path::Path::new(p).file_stem().unwrap_or_default().to_string_lossy().to_string();
                     let name: String = stem.chars().take(1).flat_map(char::to_uppercase).chain(stem.chars().skip(1)).collect();
-                    apps.push(App { name, target: w, group: NO_GROUP });
+                    apps.push(App { name, target: w, group: NO_GROUP, stamp: 0 });
                     apps.len() - 1
                 }))
             })
@@ -996,7 +1197,7 @@ fn size(k: Kind) -> (i32, i32) {
         Kind::Quick => (360, 252 + 84 + MEDIA_H + 44 * sliders()),
         Kind::Cal => (330, CAL_H + NOTES_H),
         Kind::Wifi => (360, wifi_rows().2),
-        Kind::Start => (800, 640),
+        Kind::Start => (760, 640),
         Kind::Menu => (MENU_W.get(), menu_rows().1),
     }
 }
@@ -1247,9 +1448,9 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             let f = filtered();
             let s = SCROLL.get();
             let mut v: Vec<_> = (0..ROWS)
-                .filter(|i| s + i < f.len())
+                .filter(|i| s + i < f.len() && f[s + i] != Entry::Sep)
                 .map(|i| {
-                    let rc = r(12, LIST_Y + 40 * i as i32, LIST_R, LIST_Y + 40 * (i as i32 + 1));
+                    let rc = r(12, LIST_Y + ROW_H * i as i32, LIST_R, LIST_Y + ROW_H * (i as i32 + 1));
                     let act = match f[s + i] {
                         Entry::Grp(_) => Act::Grp(s + i),
                         _ => Act::App(s + i),
@@ -1257,7 +1458,11 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                     (rc, act)
                 })
                 .collect();
-            v.push((r(20, 66, LIST_R, 118), Act::Store));
+            v.push((r(RECENT_X, STORE_Y, w - 16, STORE_Y + STORE_H), Act::Store)); // heads the right column
+            if let (Some(_), (t, b)) = (sb_thumb(), sb_track()) {
+                // the track is a little wider than the thumb it shows, so a press anywhere in the gutter lands on it
+                v.push((RECT { left: sc(SB_X - 3), top: t, right: sc(SB_X + SB_W + 3), bottom: b }, Act::Scroll));
+            }
             v.extend((0..4u8).map(|i| (r(w - 16 - 4 * 44 + 44 * i as i32, h - 52, w - 16 - 4 * 44 + 44 * (i as i32 + 1) - 4, h - 12), Act::Power(i))));
             v.push((r(w - 58, 24, w - 26, 52), Act::Keyboard)); // inside the search field, at its right end
             v.extend(recent_rects(w, h).into_iter().map(|(rc, i)| (rc, Act::Recent(i))));
@@ -1687,7 +1892,7 @@ pub fn toggle(k: Kind) {
         HV.with_borrow_mut(|m| m.retain(|k, _| *k < 1_000_000)); // flyout keys are >= 1_000_000: no stale glow from the last panel
         CTX.set(None);
         QUERY.set(String::new());
-        FILT_GEN.set(FILT_GEN.get() + 1);
+        FILT_GEN.fetch_add(1, Relaxed);
         SELALL.set(false);
         SCROLL.set(0);
         SEL.set(0);
@@ -1806,7 +2011,7 @@ unsafe fn activate(i: usize) -> bool {
             fold(gi);
             false
         }
-        None => false,
+        Some(Entry::Sep) | None => false,
     }
 }
 
@@ -1817,7 +2022,7 @@ fn fold(gi: usize) {
         Some(p) => drop(o.remove(p)),
         None => o.push(gi),
     });
-    FILT_GEN.set(FILT_GEN.get() + 1);
+    FILT_GEN.fetch_add(1, Relaxed);
     let n = filtered().len();
     SCROLL.set(SCROLL.get().min(n.saturating_sub(ROWS)));
     if n > 0 {
@@ -1881,7 +2086,7 @@ fn failed(name: &str) {
 unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
     let Some(ai) = filtered().get(i).and_then(|e| match e {
         Entry::App(ai) | Entry::Sub(ai) => Some(*ai),
-        Entry::Grp(_) => None, // a folder row has no shortcut of its own to open or pin
+        Entry::Grp(_) | Entry::Sep => None, // a folder row has no shortcut of its own to open or pin; the rule has no row
     }) else { return };
     let Some(lnk) = APPS.lock().unwrap().get(ai).map(|a| a.target.clone()) else { return };
     let m = CreatePopupMenu();
@@ -1952,6 +2157,7 @@ unsafe fn recent_menu(hw: HWND, i: usize, x: i32, y: i32) {
 
 unsafe fn run_act(a: Act, rect: RECT, x: i32) {
     match a {
+        Act::Scroll => {} // the press itself moves the list: it is handled where the button goes down
         Act::VolSlide | Act::BrightSlide => {
             DRAG.set(if a == Act::VolSlide { 1 } else { 2 });
             SetCapture(FH.get());
@@ -2239,6 +2445,8 @@ unsafe fn paint(hw: HWND, k: Kind) {
     let hot = |a: Act| over == Some(a);
     // hover highlight that fades; the key is the element's position (flyout keys start at 1_000_000)
     let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow_row(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
+    // the same for an element that is a card of its own: the ring takes its radius, not a row's lozenge
+    let gt = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow_tile(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
     let (vol, muted) = VOL.get();
 
     match k {
@@ -2287,7 +2495,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 let on = states[i];
                 let base = if on { mix(card, pal().accent, 0.12) } else { card };
                 surface(dc, full, base, sc(18));
-                g(Act::Tile(i as u8), inset(full, 1), base, mix(base, pal().text, 0.05), sc(16));
+                gt(Act::Tile(i as u8), inset(full, 1), base, mix(base, pal().text, 0.05), sc(16));
                 // the round icon badge: lit in the accent when on
                 let badge = r(tl + 12, tt + 12, tl + 44, tt + 44);
                 fill(dc, badge, if on { pal().accent } else { mix(card, pal().text, 0.08) }, sc(32));
@@ -2710,7 +2918,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             }
             SelectObject(dc, f_glyph);
             text(dc, "\u{E721}", r(28, 20, 56, 56), if focused { pal().accent } else { pal().dim }, DT_CENTER);
-            SelectObject(dc, f_txt);
+            SelectObject(dc, f_small); // the field reads at the list's size, not at the bar's
             let q = QUERY.with_borrow(|q| q.clone());
             if q.is_empty() {
                 // the caret sits at the left of the field: the placeholder shifts right to leave room for it
@@ -2721,24 +2929,24 @@ unsafe fn paint(hw: HWND, k: Kind) {
             }
             if focused && CARET.get() {
                 // a one-pixel caret where the next character would land (after the text; the field scrolls, so clamp at its edge)
-                let (tw, _) = text_size(dc, f_txt, if q.is_empty() { "" } else { &q });
+                let (tw, _) = text_size(dc, f_small, if q.is_empty() { "" } else { &q });
                 let left = boxr.left + sc(44) + if q.is_empty() { 0 } else { tw };
                 let x = left.min(boxr.right - sc(66));
                 fill(dc, RECT { left: x, top: boxr.top + sc(13), right: x + sc(2), bottom: boxr.bottom - sc(13) }, pal().accent, sc(1));
             }
             if let Some((kr, ka)) = rects(k).into_iter().find(|(_, a)| *a == Act::Keyboard) {
-                g(ka, kr, card, mix(card, pal().text, 0.1), sc(14));
+                gt(ka, kr, card, mix(card, pal().text, 0.1), sc(14));
                 SelectObject(dc, f_glyph);
                 text(dc, "\u{E765}", kr, if hot(ka) { pal().text } else { pal().dim }, DT_CENTER); // keyboard
                 SelectObject(dc, f_txt);
             }
             if let Some((sr, sa)) = rects(k).into_iter().find(|(_, a)| *a == Act::Store) {
                 let tint = mix(card, pal().accent, 0.16);
-                g(sa, sr, tint, mix(tint, pal().accent, 0.12), sc(12));
+                gt(sa, sr, tint, mix(tint, pal().accent, 0.12), sc(12));
                 fill(dc, RECT { left: sr.left, top: sr.top + sc(12), right: sr.left + sc(3), bottom: sr.bottom - sc(12) }, pal().accent, sc(3));
                 SelectObject(dc, f_glyph);
                 text(dc, "\u{E719}", RECT { left: sr.left + sc(14), right: sr.left + sc(46), ..sr }, pal().accent, DT_CENTER); // shopping bag
-                SelectObject(dc, f_txt);
+                SelectObject(dc, f_label); // a step smaller than the panel's own text, and still the heavier weight
                 text(dc, t!("Магазин модов", "Mod store", ja: "MOD ストア", pt: "Loja de mods", zh: "模组商店"), RECT { left: sr.left + sc(56), top: sr.top + sc(6), right: sr.right - sc(40), bottom: sr.top + sc(28) }, pal().text, DT_LEFT);
                 SelectObject(dc, f_small);
                 text(dc, t!("Фишки от сообщества, проверенные модератором", "Features from the community, checked by a moderator", ja: "コミュニティ製の機能、モデレーター確認済み", pt: "Recursos da comunidade, verificados por um moderador", zh: "社区制作的功能，经审核员审核"), RECT { left: sr.left + sc(56), top: sr.top + sc(27), right: sr.right - sc(40), bottom: sr.bottom - sc(6) }, pal().dim, DT_LEFT);
@@ -2746,6 +2954,16 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 text(dc, "›", RECT { left: sr.right - sc(36), right: sr.right - sc(12), ..sr }, pal().dim, DT_CENTER);
             }
             let f = filtered();
+            let sep = f.iter().position(|e| *e == Entry::Sep);
+            if let Some(sep) = sep {
+                // the rule sits in the middle of its own row, across the list's width; it scrolls with the rows
+                let row = sep as i32 - SCROLL.get() as i32;
+                if (0..ROWS as i32).contains(&row) {
+                    let y = LIST_Y + ROW_H * row + ROW_H / 2;
+                    // the rule reads on both palettes: `pal().line` is the card's own rim and vanishes inside the panel
+                    fill(dc, r(24, y, LIST_R - 16, y + 1), mix(card, pal().text, 0.22), 0);
+                }
+            }
             if f.is_empty() {
                 if q.is_empty() {
                     text(dc, t!("Здесь пока пусто", "Nothing here yet", ja: "まだ何もありません", pt: "Nada aqui ainda", zh: "这里还什么都没有"), r(24, LIST_Y, LIST_R, LIST_Y + 30), pal().text, DT_LEFT);
@@ -2759,7 +2977,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             // The rows' names and paths, copied out from under the locks: looking an icon up goes to the shell, and that
             // call can take a while (a slow disk, a busy shell). Holding the app list through it stalled every other
             // user of the list, the search's own filter among them — the panel froze while typing.
-            let mut rows: Vec<(usize, String, Vec<u16>, bool)> = Vec::new(); // row, name, .lnk, indented (inside a folder row)
+            let mut rows: Vec<(usize, String, Vec<u16>, bool, u64)> = Vec::new(); // row, name, .lnk, indented (inside a folder row), install stamp
             // row, name, how many apps it holds, opened, the folder to take the icon from, and the first app's .lnk for when
             // there is no folder of its own (a row folded by the program folder its shortcuts point into)
             let mut folders: Vec<(usize, String, usize, bool, Vec<u16>, Vec<u16>)> = Vec::new();
@@ -2776,7 +2994,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                                 _ => continue,
                             };
                             if let Some(ap) = apps.get(ai) {
-                                rows.push((i, ap.name.clone(), ap.target.clone(), ind));
+                                rows.push((i, ap.name.clone(), ap.target.clone(), ind, ap.stamp));
                             }
                         }
                         Act::Grp(i) => {
@@ -2793,7 +3011,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 match *a {
                     Act::App(i) => {
                         // the list is reloaded on a background thread: an index from a moment ago may be gone
-                        let Some((_, name, path, ind)) = rows.iter().find(|r| r.0 == i) else { continue };
+                        let Some((_, name, path, ind, stamp)) = rows.iter().find(|r| r.0 == i) else { continue };
                         let app = (name, path);
                         // the row that was just pinned pulses in the accent colour for a moment
                         let pulse = JUST.with_borrow(|j| {
@@ -2823,13 +3041,24 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         // an app shown under its folder row sits one step in, so the two are never read as siblings
                         let dx = if *ind { sc(26) } else { 0 };
                         if !ic.is_null() {
-                            DrawIconEx(dc, rc.left + sc(13) + dx, (rc.top + rc.bottom - icon_px()) / 2, ic, icon_px(), icon_px(), 0, null_mut(), DI_NORMAL); // at its loaded size: no stretching
+                            DrawIconEx(dc, rc.left + sc(30) + dx, (rc.top + rc.bottom - icon_px()) / 2, ic, icon_px(), icon_px(), 0, null_mut(), DI_NORMAL); // at its loaded size: no stretching
                         }
                         let store = wstr(app.1).starts_with("shell:");
-                        text(dc, app.0, RECT { left: rc.left + sc(52) + dx, top: rc.top, right: rc.right - sc(110), bottom: rc.bottom }, pal().text, DT_LEFT);
+                        SelectObject(dc, f_small); // the list reads at the small size, not at the bar's own
+                        text(dc, app.0, RECT { left: rc.left + sc(69) + dx, top: rc.top, right: rc.right - sc(110), bottom: rc.bottom }, pal().text, DT_LEFT);
                         SelectObject(dc, f_small);
-                        let kind = if sel && !q.is_empty() { "Enter ↵" } else if store { t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用") } else { "" };
-                        text(dc, kind, RECT { left: rc.right - sc(110), top: rc.top, right: rc.right - sc(14), bottom: rc.bottom }, pal().dim, DT_RIGHT);
+                        // the newest block dates itself on the right; every other row says what it is
+                        let newest = sep.is_some_and(|sep| i < sep);
+                        let kind: std::borrow::Cow<'static, str> = if newest {
+                            install_day(*stamp).into()
+                        } else if sel && !q.is_empty() {
+                            "Enter ↵".into()
+                        } else if store {
+                            t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用").into()
+                        } else {
+                            "".into()
+                        };
+                        text(dc, &kind, RECT { left: rc.right - sc(120), top: rc.top, right: rc.right - sc(14), bottom: rc.bottom }, pal().dim, DT_RIGHT);
                         SelectObject(dc, f_txt);
                     }
                     Act::Grp(i) => {
@@ -2851,10 +3080,10 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             }
                         };
                         if !ic.is_null() {
-                            DrawIconEx(dc, rc.left + sc(13), (rc.top + rc.bottom - icon_px()) / 2, ic, icon_px(), icon_px(), 0, null_mut(), DI_NORMAL);
+                            DrawIconEx(dc, rc.left + sc(30), (rc.top + rc.bottom - icon_px()) / 2, ic, icon_px(), icon_px(), 0, null_mut(), DI_NORMAL);
                         }
-                        SelectObject(dc, f_semi); // a folder row reads as a heading: same size, heavier weight
-                        text(dc, name, RECT { left: rc.left + sc(52), top: rc.top, right: rc.right - sc(78), bottom: rc.bottom }, pal().text, DT_LEFT);
+                        SelectObject(dc, f_small); // a folder row is no longer a heading: same weight as an app, just with its count
+                        text(dc, name, RECT { left: rc.left + sc(69), top: rc.top, right: rc.right - sc(78), bottom: rc.bottom }, pal().text, DT_LEFT);
                         SelectObject(dc, f_small);
                         text(dc, &n.to_string(), RECT { left: rc.right - sc(76), top: rc.top, right: rc.right - sc(44), bottom: rc.bottom }, pal().dim, DT_RIGHT);
                         SelectObject(dc, f_gs);
@@ -2870,6 +3099,42 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     _ => {}
                 }
             }
+            // the alphabet index down the left edge: the first row of each letter's run carries the letter, and a run whose
+            // first row has scrolled away shows its letter on the first row still on screen
+            if let Some(sep) = sep {
+                let s = SCROLL.get();
+                let mut last = '\0';
+                let mut marks: Vec<(i32, char)> = Vec::new();
+                {
+                    let apps = APPS.lock().unwrap();
+                    let groups = GROUPS.lock().unwrap();
+                    for i in (s.max(sep + 1))..(s + ROWS).min(f.len()) {
+                        let name = match f[i] {
+                            Entry::App(ai) => apps.get(ai).map(|a| a.name.clone()),
+                            Entry::Grp(gi) => groups.get(gi).map(|g| g.name.clone()),
+                            _ => None, // a folder's own apps sit under their row: they answer to its letter
+                        };
+                        let Some(name) = name else { continue };
+                        let ch = index_letter(&name);
+                        if ch != last {
+                            marks.push(((i - s) as i32, ch));
+                            last = ch;
+                        }
+                    }
+                }
+                SelectObject(dc, f_tiny);
+                for (row, ch) in marks {
+                    text(dc, &ch.to_string(), r(12, LIST_Y + ROW_H * row, 36, LIST_Y + ROW_H * (row + 1)), mix(pal().text, card, 0.35), DT_CENTER);
+                }
+                SelectObject(dc, f_txt);
+            }
+            // the list's own scrollbar: a faint track, and a thumb that grows clearer under the pointer
+            if let Some((top, height)) = sb_thumb() {
+                let (t, b) = sb_track();
+                fill(dc, RECT { left: sc(SB_X), top: t, right: sc(SB_X + SB_W), bottom: b }, mix(card, pal().text, 0.07), sc(3));
+                let hot_sb = OVER.get() == Some(Act::Scroll) || SBAR.get();
+                fill(dc, RECT { left: sc(SB_X), top, right: sc(SB_X + SB_W), bottom: top + height }, mix(card, pal().text, if hot_sb { 0.45 } else { 0.28 }), sc(3));
+            }
             // ---- the recent pane: one tile per app started from Start lately ----
             let card_rc = recent_card(w, h);
             surface(dc, card_rc, card, sc(12));
@@ -2884,7 +3149,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 let (name, key) = recent_view(path);
                 let a = Act::Recent(i);
                 let hv = hot(a);
-                g(a, tr, if hv { mix(card, pal().text, 0.08) } else { card }, mix(card, pal().text, 0.16), sc(8));
+                gt(a, tr, if hv { mix(card, pal().text, 0.08) } else { card }, mix(card, pal().text, 0.16), sc(12));
                 // the icon goes through the same cache the app rows use, and is fetched with the map left alone (see there)
                 let ic = match ICONS.with_borrow(|m| m.get(key.as_slice()).copied()) {
                     Some(ic) => ic,
@@ -2998,6 +3263,11 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             InvalidateRect(hw, null(), 0);
         }
         WM_MOUSEMOVE => {
+            if SBAR.get() {
+                // the scrollbar took the capture: the list follows the pointer even when it leaves the gutter
+                sb_jump(y);
+                InvalidateRect(hw, null(), 0);
+            }
             if let Some((t, down, _)) = TILE_GRAB.get() {
                 TILE_GRAB.set(Some((t, down, (x, y))));
                 InvalidateRect(hw, null(), 0);
@@ -3038,6 +3308,11 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 if let Act::Tile(i) = a {
                     TILE_GRAB.set(Some((i, (x, y), (x, y))));
                     SetCapture(hw);
+                } else if a == Act::Scroll {
+                    // the thumb jumps to the press, and then follows it while the button stays down
+                    SBAR.set(true);
+                    SetCapture(hw);
+                    sb_jump(y);
                 } else {
                     run_act(a, rc, x);
                 }
@@ -3064,6 +3339,9 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             InvalidateRect(hw, null(), 0);
         }
         WM_LBUTTONUP => {
+            if SBAR.replace(false) {
+                ReleaseCapture();
+            }
             if let Some(g) = TILE_GRAB.take() {
                 ReleaseCapture();
                 match tile_under(x, y) {
@@ -3107,10 +3385,20 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             InvalidateRect(hw, null(), 0);
         }
         WM_KEYDOWN if k == Kind::Start && (wp == VK_DOWN as usize || wp == VK_UP as usize) => {
-            // arrows move the row Enter opens; the list scrolls to keep it in view
-            let n = filtered().len();
+            // arrows move the row Enter opens; the list scrolls to keep it in view, and the rule between the newest installs
+            // and the rest is stepped over (it has no row to open)
+            let f = filtered();
+            let n = f.len();
             if n > 0 {
-                let s = if wp == VK_DOWN as usize { (SEL.get() + 1).min(n - 1) } else { SEL.get().saturating_sub(1) };
+                let step: isize = if wp == VK_DOWN as usize { 1 } else { -1 };
+                let mut s = SEL.get().min(n - 1);
+                let mut i = s as isize + step;
+                while i >= 0 && (i as usize) < n && f[i as usize] == Entry::Sep {
+                    i += step;
+                }
+                if i >= 0 && (i as usize) < n {
+                    s = i as usize;
+                }
                 SEL.set(s);
                 SCROLL.set(SCROLL.get().min(s).max((s + 1).saturating_sub(ROWS)));
                 InvalidateRect(hw, null(), 0);
@@ -3125,7 +3413,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                     PASS.set(None);
                 } else if k == Kind::Start && QUERY.with_borrow(|q| !q.is_empty()) {
                     QUERY.set(String::new()); // Esc clears the search first, the next one closes
-                    FILT_GEN.set(FILT_GEN.get() + 1);
+                    FILT_GEN.fetch_add(1, Relaxed);
                     SCROLL.set(0);
                     SEL.set(0);
                 } else {
@@ -3171,7 +3459,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                             q.push(ch);
                         }
                     });
-                    FILT_GEN.set(FILT_GEN.get() + 1); // the cached match list is for the old text
+                    FILT_GEN.fetch_add(1, Relaxed); // the cached match list is for the old text
                     SCROLL.set(0);
                     SEL.set(0);
                     find_loose_exes(hw);
